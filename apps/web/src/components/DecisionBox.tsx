@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { DecisionAction, PendingDecision } from "@kiln/protocol/web";
-import type { SubmitDecisionPayload } from "../api/types";
+import type { BootstrapTask, SubmitDecisionPayload } from "../api/types";
 import { fmtTime, stageMeta } from "../state/format";
+import { diagnoseDispatchErrorCard } from "../state/readiness";
+import { useKilnStore } from "../state/store";
 import { WarnCircleIcon } from "./Icons";
 import { MarkdownContent } from "./MarkdownContent";
 
@@ -14,11 +16,13 @@ const ACTION_DESC: Record<DecisionAction, string> = {
 
 export interface DecisionBoxProps {
   decision: PendingDecision;
+  task?: Pick<BootstrapTask, "id" | "stage" | "track" | "workflow">;
   onSubmit: (payload: SubmitDecisionPayload) => Promise<boolean>;
   onOpenResolve?: () => void;
 }
 
-export function DecisionBox({ decision, onSubmit, onOpenResolve }: DecisionBoxProps) {
+export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: DecisionBoxProps) {
+  const { store, state } = useKilnStore();
   const defaultOptId =
     decision.options.find((o) => o.recommended)?.id ?? decision.options[0]?.id ?? "";
   const optionsSig = decision.options
@@ -46,6 +50,14 @@ export function DecisionBox({ decision, onSubmit, onOpenResolve }: DecisionBoxPr
   const targetStageLabel = selectedOption?.target_stage
     ? stageMeta(selectedOption.target_stage).label
     : null;
+  const matchedTask = task ??
+    state.tasks.find((item) => item.id === decision.task_id) ?? {
+      stage: null,
+      track: "L2" as const,
+    };
+  const dispatchDiag = diagnoseDispatchErrorCard(state, matchedTask, decision);
+  const resumeBlockedByConfig =
+    dispatchDiag.kind === "needs_config" && selectedOption?.action === "resume";
 
   const handleSelectOption = (optionId: string): void => {
     setSelectedOptionId(optionId);
@@ -88,6 +100,43 @@ export function DecisionBox({ decision, onSubmit, onOpenResolve }: DecisionBoxPr
       <div className="decision-q">
         <MarkdownContent text={decision.question} />
       </div>
+      {dispatchDiag.kind === "needs_config" ? (
+        <div className="decision-config-guide" data-decision-config-guide="needs_config">
+          <div>
+            <b>{dispatchDiag.headline}</b>
+            <p>{dispatchDiag.nextStepHint}</p>
+          </div>
+          <div className="decision-config-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-light"
+              onClick={() =>
+                store.openConfigForBlockedTask(decision.task_id, dispatchDiag.primaryAction)
+              }
+            >
+              {dispatchDiag.primaryAction.label}
+            </button>
+            {dispatchDiag.secondaryAction ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  store.openConfigForBlockedTask(decision.task_id, dispatchDiag.secondaryAction!)
+                }
+              >
+                {dispatchDiag.secondaryAction.label}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : dispatchDiag.kind === "ready_to_resume" ? (
+        <div className="decision-config-guide is-ready" data-decision-config-guide="ready">
+          <div>
+            <b>{dispatchDiag.badgeLabel}</b>
+            <p>{dispatchDiag.nextStepHint}</p>
+          </div>
+        </div>
+      ) : null}
       <div className="options">
         {decision.options.map((opt) => {
           const checked = opt.id === selectedOption?.id;
@@ -155,11 +204,13 @@ export function DecisionBox({ decision, onSubmit, onOpenResolve }: DecisionBoxPr
 
       {selectedOption ? (
         <div className="decision-exec-hint">
-          {selectedOption.action === "resume"
-            ? `点击下方按钮将写入 decisions.md，并立即唤醒任务${
-                targetStageLabel ? `进入「${targetStageLabel}」` : "继续执行"
-              }。`
-            : `${ACTION_DESC[selectedOption.action]}（将写入 decisions.md）。`}
+          {resumeBlockedByConfig
+            ? "当前阶段执行配置尚未补齐，请先点击上方按钮前往设置或工作流配置就绪后再恢复任务（也可选择取消任务）。"
+            : selectedOption.action === "resume"
+              ? `点击下方按钮将写入 decisions.md，并立即唤醒任务${
+                  targetStageLabel ? `进入「${targetStageLabel}」` : "继续执行"
+                }。`
+              : `${ACTION_DESC[selectedOption.action]}（将写入 decisions.md）。`}
         </div>
       ) : null}
 
@@ -167,10 +218,14 @@ export function DecisionBox({ decision, onSubmit, onOpenResolve }: DecisionBoxPr
         <button
           type="button"
           className="btn btn-light"
-          disabled={!selectedOption || submitting}
+          disabled={!selectedOption || submitting || resumeBlockedByConfig}
           onClick={() => void handleConfirm()}
         >
-          {submitting ? "提交中..." : "确认执行"}
+          {submitting
+            ? "提交中..."
+            : dispatchDiag.kind === "ready_to_resume" && selectedOption?.action === "resume"
+              ? "恢复原卡"
+              : "确认执行"}
         </button>
         {onOpenResolve ? (
           <button type="button" className="btn" onClick={onOpenResolve}>

@@ -22,6 +22,7 @@ import { RosterRolePicker } from "../components/RosterRolePicker";
 import { SplitCardsPanel } from "../components/SplitCardsPanel";
 import { ViewFrame } from "../components/ViewFrame";
 import { WORKFLOW_PRESET_LABEL, fmtTime, stageMeta } from "../state/format";
+import { diagnoseIntakeReadiness, diagnoseWorkflowExecutionReadiness } from "../state/readiness";
 import {
   getProjectSpaces,
   isProjectSpace,
@@ -53,7 +54,6 @@ const LOOP_ROUNDS_OPTIONS = [1, 2, 3, 5] as const;
 
 export function IntakeView() {
   const { store, state } = useKilnStore();
-  const [chatInput, setChatInput] = useState("");
   const [editingBriefRaw, setEditingBriefRaw] = useState(false);
   const [contractEditOpen, setContractEditOpen] = useState(false);
   const [newNonGoalInput, setNewNonGoalInput] = useState("");
@@ -66,6 +66,7 @@ export function IntakeView() {
   const {
     intakeDraftId,
     intakeForm,
+    intakeComposerText,
     intakeRightTab,
     intakeProgressLogs,
     intakeMessages,
@@ -77,6 +78,8 @@ export function IntakeView() {
     spaces,
     draftOpen,
   } = state;
+  const chatInput = intakeComposerText;
+  const setChatInput = (next: string): void => store.setIntakeComposerText(next);
 
   const isProjectMode = intakeForm.mode === "project";
   const projectSpaces = getProjectSpaces(spaces);
@@ -131,6 +134,8 @@ export function IntakeView() {
   const rosterValidation = validateBlueprintAgainstRoster(effectiveWorkflow, state.roster.roster, {
     workspaceMode: effectiveWorkspaceMode,
   });
+  const intakeReadiness = diagnoseIntakeReadiness(state);
+  const execReadiness = diagnoseWorkflowExecutionReadiness(state, effectiveWorkflow);
   const agentStepNodes = flattenWorkflowSteps(effectiveWorkflow).filter(
     (node): node is WorkflowAgentNode => node.kind === "agent",
   );
@@ -481,6 +486,15 @@ export function IntakeView() {
             defaultAgentName="intake"
             onQuickReply={(text) => void handleSend(text)}
             onFillComposer={(text) => setChatInput(text)}
+            onMessageAction={(msg) => {
+              if (!msg.actionView) return;
+              store.navigateFromIntakeToConfig({
+                view: msg.actionView,
+                label: msg.actionLabel ?? "前往设置",
+                ...(msg.actionProviderId ? { providerId: msg.actionProviderId } : {}),
+              });
+            }}
+            onRetryMessage={(text) => void handleSend(text)}
             emptySlot={
               projectBlocked ? (
                 <div className="intake-empty">
@@ -518,6 +532,46 @@ export function IntakeView() {
                       onClick={() => store.setIntakeMode("local")}
                     >
                       改用本机 / 临时任务
+                    </button>
+                  </div>
+                </div>
+              ) : intakeReadiness.status === "blocked" ? (
+                <div
+                  className="intake-empty intake-empty-warn"
+                  data-intake-readiness={intakeReadiness.reason}
+                >
+                  <h3>{intakeReadiness.title}</h3>
+                  <p>{intakeReadiness.description}</p>
+                  <div className="intake-empty-actions">
+                    <button
+                      type="button"
+                      className="btn btn-light"
+                      onClick={() =>
+                        store.navigateFromIntakeToConfig(intakeReadiness.primaryAction)
+                      }
+                    >
+                      {intakeReadiness.primaryAction.label}
+                    </button>
+                    {intakeReadiness.secondaryAction ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() =>
+                          store.navigateFromIntakeToConfig(intakeReadiness.secondaryAction!)
+                        }
+                      >
+                        {intakeReadiness.secondaryAction.label}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        store.setIntakeRightTab("settings");
+                        store.toggleDraftOpen();
+                      }}
+                    >
+                      先手填立项单
                     </button>
                   </div>
                 </div>
@@ -1334,6 +1388,18 @@ export function IntakeView() {
           </div>
 
           <div className="draft-foot">
+            {!projectBlocked && rosterValidation.ok && execReadiness.status === "blocked" ? (
+              <div className="draft-exec-warn" data-exec-readiness={execReadiness.reason}>
+                <span>{execReadiness.message}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => store.navigateFromIntakeToConfig(execReadiness.primaryAction)}
+                >
+                  {execReadiness.primaryAction.label}
+                </button>
+              </div>
+            ) : null}
             {!isSplitMode ? (
               <button
                 type="button"

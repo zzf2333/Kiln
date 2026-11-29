@@ -433,6 +433,10 @@ export interface ChatMessage {
   at?: string;
   toolName?: string;
   questions?: ChatOptionQuestion[];
+  actionLabel?: string;
+  actionView?: "settings_providers" | "lineup";
+  actionProviderId?: string;
+  retryText?: string;
 }
 
 export interface TaskDetailResponse {
@@ -643,6 +647,9 @@ export interface TestProviderResponse {
   ok: true;
   status: ProviderRuntimeStatus;
   modelsCount?: number;
+  seededWorkflows?: WorkflowsConfig;
+  seededRoster?: RosterConfig;
+  seededRoles?: RolesConfig;
 }
 
 export interface ProviderSettingsResponse {
@@ -856,6 +863,7 @@ export type {
   RemotePairChallengeResponse,
   ResolveTaskChecklistRequest,
   RetroAttribution,
+  RolesConfig,
   RollbackCheckpointRequest,
   RosterConfig,
   RosterEntry,

@@ -129,6 +129,7 @@ import type {
   UpsertSpacePayload,
   UsageSnapshot,
 } from "../api/types";
+import { diagnoseIntakeReadiness, type ReadinessActionTarget } from "./readiness";
 import {
   applyThemeToDocument,
   readStoredThemePreference,
@@ -415,6 +416,7 @@ export interface KilnStoreState {
 
   intakeDraftId: string | null;
   intakeForm: IntakeFormState;
+  intakeComposerText: string;
   intakeRightTab: IntakeRightTab;
   intakeProgressLogs: IntakeProgressItem[];
   intakeMessages: ChatMessage[];
@@ -423,6 +425,9 @@ export interface KilnStoreState {
   attachmentUploadBusy: boolean;
   intakeActiveOpen: boolean;
   intakeHasUnreadReply: boolean;
+  focusProviderId: string | null;
+  returnToTaskId: string | null;
+  returnDockDismissedTaskId: string | null;
 
   spaceModalOpen: boolean;
   editingSpaceId: string | null;
@@ -717,6 +722,7 @@ const ACTIVE_INTAKE_LOCAL_KEY = "kiln.activeIntakeLocalDraft";
 interface LocalIntakeSnapshot {
   form: IntakeFormState;
   messages: ChatMessage[];
+  composerText?: string;
   updatedAt: string;
 }
 
@@ -800,6 +806,7 @@ function readLocalIntakeSnapshot(): LocalIntakeSnapshot | null {
     return {
       form: normalizeIntakeForm(parsed.form),
       messages: parsed.messages,
+      ...(typeof parsed.composerText === "string" ? { composerText: parsed.composerText } : {}),
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
     };
   } catch {
@@ -807,12 +814,17 @@ function readLocalIntakeSnapshot(): LocalIntakeSnapshot | null {
   }
 }
 
-function writeLocalIntakeSnapshot(form: IntakeFormState, messages: ChatMessage[]): void {
+function writeLocalIntakeSnapshot(
+  form: IntakeFormState,
+  messages: ChatMessage[],
+  composerText?: string,
+): void {
   writeStorageItem(
     ACTIVE_INTAKE_LOCAL_KEY,
     JSON.stringify({
       form,
       messages,
+      ...(composerText !== undefined ? { composerText } : {}),
       updatedAt: new Date().toISOString(),
     } satisfies LocalIntakeSnapshot),
   );
@@ -1175,6 +1187,7 @@ export class KilnWebStore {
   private refreshInFlight: Promise<void> | null = null;
   private refreshQueued = false;
   private mutationEpoch = 0;
+  private providerStatusesEpoch = 0;
   private authProbeInFlight: Promise<void> | null = null;
   private systemThemeCleanup: (() => void) | null = null;
   private intakeRestoredOnce = false;
@@ -1257,6 +1270,7 @@ export class KilnWebStore {
 
       intakeDraftId: null,
       intakeForm: createDefaultIntakeForm({}),
+      intakeComposerText: "",
       intakeRightTab: "brief",
       intakeProgressLogs: [],
       intakeMessages: defaultWelcomeIntakeMessages(),
@@ -1265,6 +1279,9 @@ export class KilnWebStore {
       attachmentUploadBusy: false,
       intakeActiveOpen: false,
       intakeHasUnreadReply: false,
+      focusProviderId: null,
+      returnToTaskId: null,
+      returnDockDismissedTaskId: null,
 
       spaceModalOpen: false,
       editingSpaceId: null,
@@ -1730,12 +1747,18 @@ export class KilnWebStore {
                 removeStorageItem(ACTIVE_INTAKE_DRAFT_KEY);
               }
               const localSnap = readLocalIntakeSnapshot();
-              if (localSnap && localSnap.messages.length > 1) {
+              if (
+                localSnap &&
+                (localSnap.messages.length > 1 || Boolean(localSnap.composerText?.trim()))
+              ) {
                 nextIntakeDraftId = null;
                 nextIntakeForm = localSnap.form;
                 nextIntakeMessages = localSnap.messages;
                 nextIntakeActiveOpen = true;
                 nextIntakeHasUnread = false;
+                if (typeof localSnap.composerText === "string") {
+                  this.setState({ intakeComposerText: localSnap.composerText });
+                }
               }
             }
           }
@@ -1778,6 +1801,10 @@ export class KilnWebStore {
                 space: "",
               };
             }
+          }
+
+          if (data.providers !== undefined) {
+            ++this.providerStatusesEpoch;
           }
 
           this.setState({
@@ -2028,6 +2055,7 @@ export class KilnWebStore {
             : p,
         );
         this.setState({ providerStatuses: nextStatuses });
+        ++this.providerStatusesEpoch;
       } else {
         void this.refreshProviders();
       }
@@ -2113,6 +2141,7 @@ export class KilnWebStore {
               : p,
           );
           this.setState({ providerStatuses: nextStatuses });
+          ++this.providerStatusesEpoch;
         }
       }
       const detail = this.state.taskDetails[event.taskId];
@@ -2729,6 +2758,93 @@ export class KilnWebStore {
     }
   }
 
+  setIntakeComposerText(text: string): void {
+    this.setState({ intakeComposerText: text });
+    if (
+      this.state.intakeActiveOpen ||
+      this.state.intakeMessages.length > 1 ||
+      text.trim().length > 0
+    ) {
+      writeLocalIntakeSnapshot(this.state.intakeForm, this.state.intakeMessages, text);
+    }
+  }
+
+  navigateToReadinessTarget(target: ReadinessActionTarget): void {
+    this.setState({ focusProviderId: target.providerId ?? null });
+    if (target.view === "settings_providers") {
+      this.go("settings", { settingsTab: "providers" });
+    } else {
+      this.go("lineup");
+    }
+  }
+
+  navigateFromIntakeToConfig(target: ReadinessActionTarget): void {
+    const hasOngoing =
+      Boolean(this.state.intakeDraftId) ||
+      this.state.intakeMessages.length > 1 ||
+      this.state.intakeForm.title.trim().length > 0 ||
+      this.state.intakeComposerText.trim().length > 0;
+    this.setState({
+      returnToTaskId: null,
+      ...(hasOngoing ? { intakeActiveOpen: true } : {}),
+    });
+    if (hasOngoing) {
+      writeLocalIntakeSnapshot(
+        this.state.intakeForm,
+        this.state.intakeMessages,
+        this.state.intakeComposerText,
+      );
+    }
+    this.navigateToReadinessTarget(target);
+  }
+
+  openConfigForBlockedTask(taskId: string, target: ReadinessActionTarget): void {
+    this.setState({
+      returnToTaskId: taskId,
+      returnDockDismissedTaskId: null,
+      focusProviderId: target.providerId ?? null,
+    });
+    if (target.view === "settings_providers") {
+      this.go("settings", { settingsTab: "providers" });
+    } else {
+      this.go("lineup");
+    }
+  }
+
+  clearReturnToTask(dismissTaskId?: string): void {
+    this.setState({
+      returnToTaskId: null,
+      ...(dismissTaskId !== undefined ? { returnDockDismissedTaskId: dismissTaskId } : {}),
+    });
+  }
+
+  clearFocusProviderId(): void {
+    this.setState({ focusProviderId: null });
+  }
+
+  async resumeBlockedTaskAndReturn(taskId: string): Promise<boolean> {
+    const decision = this.state.pendingDecisions.find((d) => d.task_id === taskId);
+    const resumeOpt = decision?.options.find((o) => o.action === "resume");
+    if (!decision || !resumeOpt) {
+      this.showToast("未找到可恢复的待决记录，正在刷新任务状态");
+      await this.bootstrap();
+      this.openTask(taskId);
+      return false;
+    }
+    const ok = await this.submitDecision(taskId, {
+      decision_id: decision.id,
+      option_id: resumeOpt.id,
+      action: resumeOpt.action,
+      apply_ledger_rule: false,
+    });
+    if (ok) {
+      this.setState({ returnToTaskId: null });
+      this.openTask(taskId);
+      this.showToast(`已恢复推进原卡 ${taskId}`);
+    }
+    return ok;
+  }
+
   setIntakeRightTab(tab: IntakeRightTab): void {
     this.setState({ intakeRightTab: tab });
   }
@@ -2737,7 +2853,7 @@ export class KilnWebStore {
     const nextForm = { ...this.state.intakeForm, ...patch };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages, this.state.intakeComposerText);
     }
   }
 
@@ -3549,6 +3665,7 @@ export class KilnWebStore {
         intakeBusy: false,
         intakeDraftId: null,
         intakeForm: createDefaultIntakeForm(this.state.spaces, preferred),
+        intakeComposerText: "",
         intakeRightTab: "brief",
         intakeProgressLogs: [],
         intakeMessages: defaultWelcomeIntakeMessages(),
@@ -3577,7 +3694,7 @@ export class KilnWebStore {
       this.state.intakeMessages.length <= 1
     ) {
       this.setState({ intakeMessages: msgs });
-      writeLocalIntakeSnapshot(this.state.intakeForm, msgs);
+      writeLocalIntakeSnapshot(this.state.intakeForm, msgs, this.state.intakeComposerText);
     }
   }
 
@@ -3588,6 +3705,7 @@ export class KilnWebStore {
     this.setState({
       intakeDraftId: null,
       intakeForm: createDefaultIntakeForm(this.state.spaces, preferred),
+      intakeComposerText: "",
       intakeRightTab: "brief",
       intakeProgressLogs: [],
       intakeMessages: defaultWelcomeIntakeMessages(),
@@ -3890,6 +4008,7 @@ export class KilnWebStore {
         intakeBusy: false,
         intakeDraftId: null,
         intakeForm: createDefaultIntakeForm(this.state.spaces, preferred),
+        intakeComposerText: "",
         intakeRightTab: "brief",
         intakeProgressLogs: [],
         intakeMessages: defaultWelcomeIntakeMessages(),
@@ -4125,21 +4244,43 @@ export class KilnWebStore {
         intakeActiveOpen: true,
         intakeHasUnreadReply: unread,
       });
-      writeLocalIntakeSnapshot(nextForm, nextMsgs);
+      writeLocalIntakeSnapshot(nextForm, nextMsgs, this.state.intakeComposerText);
       if (unread) {
         this.showToast("立项助手已回复，点击右下角窗口继续");
       }
       void this.bootstrap();
     } catch (err) {
+      const readiness = diagnoseIntakeReadiness(this.state);
+      const errAction =
+        readiness.status === "blocked"
+          ? readiness.primaryAction
+          : {
+              view: (this.state.authMode === "local" ? "settings_providers" : "lineup") as
+                | "settings_providers"
+                | "lineup",
+              label:
+                this.state.authMode === "local"
+                  ? "前往设置 → Providers 订阅底座"
+                  : "前往工作流配置",
+            };
+      const rawErrText = err instanceof Error ? err.message : "";
+      const errHint = rawErrText
+        ? `对话请求未完成（${rawErrText}）。${
+            readiness.status === "blocked"
+              ? readiness.description
+              : "你可以前往接入或检查可用底座，或直接在右侧填写立项字段并提交。"
+          }`
+        : "对话暂不可用，请先接入可用 Agent 底座或直接在右侧填写立项字段。";
       const errMsgs: ChatMessage[] = [
         ...this.state.intakeMessages,
         {
           who: "agent",
           name: "系统提示",
-          text:
-            err instanceof Error
-              ? `对话请求未完成（${err.message}），你也可以直接在右侧填写立项字段并提交。`
-              : "对话暂不可用，请直接在右侧填写立项字段。",
+          text: errHint,
+          actionLabel: errAction.label,
+          actionView: errAction.view,
+          ...(errAction.providerId ? { actionProviderId: errAction.providerId } : {}),
+          retryText: trimmed,
         },
       ];
       this.setState({
@@ -4148,7 +4289,7 @@ export class KilnWebStore {
         intakeMessages: errMsgs,
         intakeHasUnreadReply: this.state.view !== "intake",
       });
-      writeLocalIntakeSnapshot(this.state.intakeForm, errMsgs);
+      writeLocalIntakeSnapshot(this.state.intakeForm, errMsgs, this.state.intakeComposerText);
     }
   }
 
@@ -4346,9 +4487,16 @@ export class KilnWebStore {
         this.setState({
           providersConfig: res.data as ProvidersConfig,
           providersConfigLoaded: true,
+          ...(res.seededWorkflows ? { workflows: res.seededWorkflows } : {}),
+          ...(res.seededRoster ? { roster: res.seededRoster } : {}),
+          ...(res.seededRoles ? { roles: res.seededRoles } : {}),
         });
         void this.refreshProviders();
         void this.refreshAgents(true);
+        if (!res.seededWorkflows) {
+          void this.refreshWorkflows();
+          void this.refreshRoster();
+        }
       } else if (
         section === "workflows" &&
         res?.data &&
@@ -4394,9 +4542,10 @@ export class KilnWebStore {
   }
 
   async refreshProviders(): Promise<void> {
+    const epochAtStart = this.providerStatusesEpoch;
     try {
       const res = await apiFetchProviders();
-      if (Array.isArray(res?.providers)) {
+      if (Array.isArray(res?.providers) && this.providerStatusesEpoch === epochAtStart) {
         this.setState({ providerStatuses: res.providers });
       }
     } catch {
@@ -4408,15 +4557,27 @@ export class KilnWebStore {
     if (this.state.authMode !== "local") return null;
     try {
       const res = await apiDetectProviders();
+      ++this.providerStatusesEpoch;
       this.setState({
         providersConfig: res.data,
         providersConfigLoaded: true,
         providerStatuses: res.providers,
+        ...(res.seededWorkflows ? { workflows: res.seededWorkflows } : {}),
+        ...(res.seededRoster ? { roster: res.seededRoster } : {}),
+        ...(res.seededRoles ? { roles: res.seededRoles } : {}),
       });
       void this.refreshAgents(true);
+      if (!res.seededWorkflows) {
+        void this.refreshWorkflows();
+        void this.refreshRoster();
+      }
       const enabledCount = res.data.providers.filter((p) => p.enabled).length;
       const disabledCount = res.data.providers.length - enabledCount;
-      this.showToast(`已按本机探测同步：启用 ${enabledCount} 项，关闭 ${disabledCount} 项`);
+      this.showToast(
+        res.seededWorkflows
+          ? `已探测并启用 ${enabledCount} 项，并自动完成默认工作流绑定`
+          : `已按本机探测同步：启用 ${enabledCount} 项，关闭 ${disabledCount} 项`,
+      );
       return res.data;
     } catch (err) {
       this.showToast(err instanceof Error ? err.message : "重新探测 Providers 失败");
@@ -4472,6 +4633,7 @@ export class KilnWebStore {
     try {
       const res = await apiTestProvider(providerId);
       const next = res.status;
+      ++this.providerStatusesEpoch;
       const exists = this.state.providerStatuses.some((p) => p.provider_id === next.provider_id);
       const nextStatuses = exists
         ? this.state.providerStatuses.map((p) => (p.provider_id === next.provider_id ? next : p))
@@ -4479,10 +4641,21 @@ export class KilnWebStore {
       this.setState({
         providerStatuses: nextStatuses,
         providerTestBusyId: null,
+        ...(res.seededWorkflows ? { workflows: res.seededWorkflows } : {}),
+        ...(res.seededRoster ? { roster: res.seededRoster } : {}),
+        ...(res.seededRoles ? { roles: res.seededRoles } : {}),
       });
       const label = next.label || providerId;
       if (next.status === "ready") {
-        this.showToast(`${label} 已就绪${next.version ? ` (v${next.version})` : ""}`);
+        if (!res.seededWorkflows) {
+          void this.refreshWorkflows();
+          void this.refreshRoster();
+        }
+        this.showToast(
+          res.seededWorkflows
+            ? `${label} 已就绪，并已自动绑定默认工作流`
+            : `${label} 已就绪${next.version ? ` (v${next.version})` : ""}`,
+        );
       } else {
         this.showToast(`${label}：${next.detail ?? next.status}`);
       }

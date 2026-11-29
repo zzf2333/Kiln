@@ -170,6 +170,15 @@ export function SettingsView() {
   }, [providersConfig]);
 
   useEffect(() => {
+    if (settingsTab !== "providers" || !state.focusProviderId) return;
+    const targetId = state.focusProviderId;
+    if (providersDraft.providers.some((p) => p.id === targetId)) {
+      setExpandedProviderId(targetId);
+    }
+    store.clearFocusProviderId();
+  }, [settingsTab, state.focusProviderId, providersDraft.providers, store]);
+
+  useEffect(() => {
     setLimitsDraft({ ...limits });
   }, [limits]);
 
@@ -352,8 +361,20 @@ export function SettingsView() {
       }),
     });
 
+    const readyProvidersCount = providerStatuses.filter((p) => p.status === "ready").length;
+    const authPendingProviders = providerStatuses.filter((p) => p.status === "auth_required");
+
     return (
       <>
+        {readyProvidersCount === 0 ? (
+          <div className="sync-line" data-providers-onboarding-tip="true">
+            <span>
+              {authPendingProviders.length > 0
+                ? `检测到 ${authPendingProviders.map((p) => p.label).join("、")} 已安装但需登录：第 1 步在终端完成登录，第 2 步点击对应项右侧「测试连通」即可自动配流。`
+                : "首次接入只需两步：第 1 步在本地安装并登录任一受支持 CLI（如 Codex / Claude Code / Gemini CLI / Pi），第 2 步点击右侧「重新探测」或开启对应项后「测试连通」。"}
+            </span>
+          </div>
+        ) : null}
         <div className="sync-line">
           <span>
             自动检测本机已安装 CLI 并开关对应订阅底座（无则关闭）；点击项标题可折叠或展开详细参数与
@@ -506,7 +527,17 @@ export function SettingsView() {
                         className="btn btn-sm"
                         disabled={isTesting || !p.enabled}
                         title={!p.enabled ? "请先启用该订阅底座后再测试连通" : undefined}
-                        onClick={() => void store.testProvider(p.id)}
+                        onClick={async () => {
+                          if (providersDirty) {
+                            const saved = await store.saveSettingsSection(
+                              "providers",
+                              sanitizeForSave(providersDraft),
+                            );
+                            if (!saved) return;
+                            setProvidersDirty(false);
+                          }
+                          await store.testProvider(p.id);
+                        }}
                       >
                         {isTesting ? "测试中…" : "测试连通"}
                       </button>

@@ -598,11 +598,36 @@ export function UsagePanel() {
         ) : null}
 
         {totalSubsCount > 0 ? (
-          <span className="sb-seg sb-seg-ready mono">
-            {readyProvidersCount > 0
-              ? `${readyProvidersCount}/${totalSubsCount} 订阅`
-              : `${totalSubsCount} 订阅`}
-          </span>
+          readyProvidersCount === 0 ? (
+            state.authMode === "local" ? (
+              <button
+                type="button"
+                className="sb-seg sb-seg-ready is-alert mono"
+                title={`当前可用 Agent 为 0（内置 ${totalSubsCount} 个订阅模板均未就绪），点击前往接入`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeAll();
+                  store.go("settings", { settingsTab: "providers" });
+                }}
+              >
+                0 可用 · 去接入
+              </button>
+            ) : (
+              <span
+                className="sb-seg sb-seg-ready is-alert mono"
+                title={`当前可用 Agent 为 0（内置 ${totalSubsCount} 个订阅模板均未就绪，请在本机桌面端接入）`}
+              >
+                0 可用
+              </span>
+            )
+          ) : (
+            <span
+              className="sb-seg sb-seg-ready mono"
+              title={`已就绪 ${readyProvidersCount} 个 / 共 ${totalSubsCount} 个订阅底座`}
+            >
+              {readyProvidersCount} 可用
+            </span>
+          )
         ) : null}
       </div>
 
@@ -790,7 +815,22 @@ export function UsagePanel() {
                     <span className="mono up-pop-sec-meta">{subscriptions.length} 份</span>
                   </div>
                   {subscriptions.length === 0 ? (
-                    <div className="up-pop-empty">暂无已启用订阅或调用记录</div>
+                    <div className="up-pop-empty">
+                      <span>暂无可用订阅或调用记录</span>
+                      {state.authMode === "local" ? (
+                        <button
+                          type="button"
+                          className="up-pop-link"
+                          style={{ marginLeft: "8px" }}
+                          onClick={() => {
+                            closeAll();
+                            store.go("settings", { settingsTab: "providers" });
+                          }}
+                        >
+                          去接入 →
+                        </button>
+                      ) : null}
+                    </div>
                   ) : (
                     <div className="up-pop-list">
                       {subscriptions.map((sub) => {

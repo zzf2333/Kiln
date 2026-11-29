@@ -59,6 +59,7 @@ import type {
   RevokeDeviceResponse,
   RollbackCheckpointRequest,
   RollbackCheckpointResponse,
+  RolesConfig,
   RosterConfig,
   RosterSettingsResponse,
   RunSpaceScriptRequest,
@@ -612,7 +613,15 @@ export async function commitDraft(
 export async function updateSettings<K extends keyof SettingsSectionMap>(
   section: K,
   data: SettingsSectionMap[K],
-): Promise<{ ok: boolean; section: K; data: SettingsSectionMap[K]; roster?: RosterConfig }> {
+): Promise<{
+  ok: boolean;
+  section: K;
+  data: SettingsSectionMap[K];
+  roster?: RosterConfig;
+  seededWorkflows?: SettingsSectionMap["workflows"];
+  seededRoster?: RosterConfig;
+  seededRoles?: RolesConfig;
+}> {
   return await requestJson(`/api/settings/${encodeURIComponent(section)}`, {
     method: "PUT",
     body: JSON.stringify(data),
@@ -773,11 +782,17 @@ export async function detectProviders(): Promise<{
   ok: true;
   data: ProviderSettingsResponse["data"];
   providers: ProvidersStatusResponse["providers"];
+  seededWorkflows?: SettingsSectionMap["workflows"];
+  seededRoster?: RosterConfig;
+  seededRoles?: RolesConfig;
 }> {
   return await requestJson<{
     ok: true;
     data: ProviderSettingsResponse["data"];
     providers: ProvidersStatusResponse["providers"];
+    seededWorkflows?: SettingsSectionMap["workflows"];
+    seededRoster?: RosterConfig;
+    seededRoles?: RolesConfig;
   }>("/api/providers/detect", {
     method: "POST",
     body: JSON.stringify({}),

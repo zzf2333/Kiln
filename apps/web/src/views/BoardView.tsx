@@ -16,7 +16,8 @@ import {
   summarizeDecisionQuestion,
 } from "../state/format";
 import { computeTaskCostUsd } from "../state/pricing";
-import { useKilnStore, type PeriodFilter } from "../state/store";
+import { diagnoseDispatchErrorCard, summarizeProviderReadiness } from "../state/readiness";
+import { getProjectSpaces, useKilnStore, type PeriodFilter } from "../state/store";
 
 const PERIOD_OPTIONS: ReadonlyArray<[PeriodFilter, string]> = [
   ["week", "本周"],
@@ -84,6 +85,13 @@ export function BoardView() {
   const taskStatusById = new Map(tasks.map((task) => [task.id, task.status]));
   const globalWaitingCount = tasks.filter((task) => task.status === "waiting").length;
   const mergeQueueByTaskId = new Map(mergeQueue.map((entry) => [entry.task_id, entry]));
+  const providerSummary = summarizeProviderReadiness(state.providerStatuses);
+  const projectSpaces = getProjectSpaces(spaces);
+  const showZeroReadyBanner =
+    tasks.length === 0 &&
+    state.bootstrapLoaded &&
+    providerSummary.hasTelemetry &&
+    providerSummary.readyCount === 0;
 
   const parentIds = new Set<string>();
   for (const t of tasks) {
@@ -216,11 +224,18 @@ export function BoardView() {
 
     if (t.status === "waiting") {
       const dec = decisionByTask.get(t.id);
-      const recOpt = dec?.options.find((o) => o.recommended) ?? dec?.options[0];
+      const dispatchDiag = diagnoseDispatchErrorCard(state, t, dec);
+      const isConfigDispatch = dispatchDiag.kind !== "normal";
+      const recOpt = isConfigDispatch
+        ? dec?.options.find((o) => o.recommended)
+        : (dec?.options.find((o) => o.recommended) ?? dec?.options[0]);
       const waitAnchorIso = dec?.created_at ?? t.waiting_since ?? t.updated_at;
       const waitMs = Date.now() - Date.parse(waitAnchorIso);
       const isOverdue = Number.isFinite(waitMs) && waitMs >= 30 * 60_000;
-      const categoryText = waitingCategoryLabel(dec?.category ?? t.waiting_reason);
+      const categoryText =
+        dispatchDiag.kind !== "normal"
+          ? dispatchDiag.badgeLabel
+          : waitingCategoryLabel(dec?.category ?? t.waiting_reason);
       const askSummary = summarizeDecisionQuestion(dec ? dec.question : t.waiting_reason);
       return (
         <article key={t.id} className={`card${p0Class}`} onClick={() => store.openTask(t.id)}>
@@ -240,18 +255,69 @@ export function BoardView() {
           </div>
           <h3 className="card-title">{t.title}</h3>
           <div className="ask-box">
-            <div className="ask-q">{askSummary.headline}</div>
-            {askSummary.detailHint ? <div className="ask-meta">{askSummary.detailHint}</div> : null}
-            {dec && recOpt ? (
-              <div className="ask-rec">
-                <span className="rec">推荐</span>
-                {recOpt.label}
-              </div>
-            ) : null}
+            {dispatchDiag.kind === "needs_config" ? (
+              <>
+                <div className="ask-q">{dispatchDiag.headline}</div>
+                <div className="ask-meta">{dispatchDiag.nextStepHint}</div>
+                <div className="ask-rec">
+                  <span className="rec">下一步</span>
+                  {dispatchDiag.primaryAction.label}
+                </div>
+              </>
+            ) : dispatchDiag.kind === "ready_to_resume" ? (
+              <>
+                <div className="ask-q">执行配置已补齐</div>
+                <div className="ask-meta">{dispatchDiag.nextStepHint}</div>
+                <div className="ask-rec">
+                  <span className="rec">就绪</span>
+                  恢复推进原卡
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="ask-q">{askSummary.headline}</div>
+                {askSummary.detailHint ? (
+                  <div className="ask-meta">{askSummary.detailHint}</div>
+                ) : null}
+                {dec && recOpt ? (
+                  <div className="ask-rec">
+                    <span className="rec">推荐</span>
+                    {recOpt.label}
+                  </div>
+                ) : null}
+              </>
+            )}
           </div>
           <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
           <div className="card-actions">
-            {dec && recOpt ? (
+            {dispatchDiag.kind === "needs_config" ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-light"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  store.openConfigForBlockedTask(t.id, dispatchDiag.primaryAction);
+                }}
+              >
+                {dispatchDiag.primaryAction.label}
+              </button>
+            ) : dispatchDiag.kind === "ready_to_resume" && dec ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-light"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void store.submitDecision(t.id, {
+                    decision_id: dec.id,
+                    option_id: dispatchDiag.resumeOptionId,
+                    action: "resume",
+                    apply_ledger_rule: false,
+                  });
+                }}
+              >
+                恢复原卡
+              </button>
+            ) : dec && recOpt ? (
               <button
                 type="button"
                 className="btn btn-sm btn-light"
@@ -564,6 +630,54 @@ export function BoardView() {
         </div>
       ) : (
         <div className="board-wrap">
+          {showZeroReadyBanner ? (
+            <section className="board-setup-banner" aria-label="首次使用环境引导">
+              <div className="board-setup-copy">
+                <span className="board-setup-badge">当前可用 Agent：0 个</span>
+                <span className="board-setup-text">
+                  {providerSummary.authRequiredProviders.length > 0
+                    ? `检测到 ${providerSummary.authRequiredProviders
+                        .map((p) => p.label)
+                        .join(
+                          "、",
+                        )} 待登录认证；请先在终端完成登录并在设置测试连通，即可自动分配默认工作流。`
+                    : "尚未检测到已安装并就绪的本机 Agent CLI（已内置 7 个订阅模板，当前均未启用）。先接入一个可用底座，即可开始自动立项与交付。"}
+                </span>
+              </div>
+              <div className="board-setup-actions">
+                {state.authMode === "local" ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-light"
+                    onClick={() =>
+                      store.navigateToReadinessTarget({
+                        view: "settings_providers",
+                        label: "接入 Agent 底座",
+                        ...(providerSummary.authRequiredProviders[0]?.provider_id
+                          ? { providerId: providerSummary.authRequiredProviders[0].provider_id }
+                          : {}),
+                      })
+                    }
+                  >
+                    接入 Agent 底座
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-sm" onClick={() => store.go("lineup")}>
+                    查看工作流
+                  </button>
+                )}
+                {projectSpaces.length === 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => store.openAddSpaceModal(false)}
+                  >
+                    + 绑定本地项目
+                  </button>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
           {state.mergeQueue.length > 0 ? (
             <div className="merge-queue-bar" aria-label="串行合并队列">
               <span className="merge-queue-title">串行合并队列</span>

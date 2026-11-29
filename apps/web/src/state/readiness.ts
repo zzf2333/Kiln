@@ -1,0 +1,607 @@
+import {
+  flattenWorkflowSteps,
+  type PendingDecision,
+  type ProviderRuntimeStatus,
+  type RoleAssignment,
+  type RolesConfig,
+  type RosterConfig,
+  type StageId,
+  type WorkflowAgentNode,
+  type WorkflowBindingKey,
+  type WorkflowBlueprint,
+  type WorkflowsConfig,
+} from "@kiln/protocol/web";
+import type { AgentDescriptorInfo, BootstrapTask } from "../api/types";
+
+export interface ProviderReadinessSummary {
+  hasTelemetry: boolean;
+  totalCount: number;
+  readyCount: number;
+  cooldownCount: number;
+  authRequiredProviders: ProviderRuntimeStatus[];
+  readyProviders: ProviderRuntimeStatus[];
+}
+
+export interface ReadinessActionTarget {
+  view: "settings_providers" | "lineup";
+  label: string;
+  providerId?: string;
+}
+
+export type IntakeReadinessDiagnosis =
+  | { status: "loading" }
+  | { status: "ready" }
+  | {
+      status: "blocked";
+      reason: "no_cli" | "auth_required" | "provider_unavailable" | "role_unconfigured";
+      title: string;
+      description: string;
+      primaryAction: ReadinessActionTarget;
+      secondaryAction?: ReadinessActionTarget;
+    };
+
+export type WorkflowExecutionReadinessDiagnosis =
+  | { status: "loading" }
+  | { status: "ready" }
+  | {
+      status: "blocked";
+      reason:
+        | "no_cli"
+        | "auth_required"
+        | "provider_unavailable"
+        | "role_unconfigured"
+        | "heterogeneous_conflict";
+      stage: StageId;
+      stageLabel: string;
+      message: string;
+      primaryAction: ReadinessActionTarget;
+      secondaryAction?: ReadinessActionTarget;
+    };
+
+export type DispatchErrorCardDiagnosis =
+  | { kind: "normal" }
+  | {
+      kind: "needs_config";
+      badgeLabel: string;
+      headline: string;
+      nextStepHint: string;
+      primaryAction: ReadinessActionTarget;
+      secondaryAction?: ReadinessActionTarget;
+    }
+  | {
+      kind: "ready_to_resume";
+      badgeLabel: string;
+      nextStepHint: string;
+      resumeOptionId: string;
+    };
+
+export interface ReadinessStateSlice {
+  bootstrapLoaded: boolean;
+  authMode: "local" | "remote";
+  providerStatuses: readonly ProviderRuntimeStatus[];
+  agents: readonly AgentDescriptorInfo[];
+  roles: RolesConfig;
+  roster: RosterConfig;
+  workflows: WorkflowsConfig;
+}
+
+const DEFAULT_ROSTER_KEY_BY_STAGE: Readonly<Record<StageId, string>> = {
+  intake: "pm",
+  research: "researcher",
+  plan: "architect",
+  advise: "advisor",
+  implement: "main_dev",
+  verify: "tester",
+  review: "reviewer",
+  accept: "verifier",
+  triage: "triage",
+  deliver: "deliverer",
+};
+
+const WORKFLOW_BINDING_KEY_BY_STAGE: Partial<Record<StageId, WorkflowBindingKey>> = {
+  intake: "intake",
+  research: "research",
+  plan: "plan",
+  implement: "implement",
+  review: "review",
+  accept: "accept",
+  advise: "advisor",
+  triage: "triage",
+};
+
+const STAGE_LABEL_MAP: Readonly<Record<StageId, string>> = {
+  intake: "立项",
+  research: "调研",
+  plan: "方案",
+  implement: "实施",
+  verify: "验真",
+  review: "审查",
+  accept: "验收",
+  triage: "分诊",
+  advise: "顾问",
+  deliver: "交付",
+};
+
+export function summarizeProviderReadiness(
+  providerStatuses: readonly ProviderRuntimeStatus[],
+): ProviderReadinessSummary {
+  const readyProviders = providerStatuses.filter((p) => p.status === "ready");
+  const authRequiredProviders = providerStatuses.filter((p) => p.status === "auth_required");
+  const cooldownCount = providerStatuses.filter((p) => p.status === "cooldown").length;
+  return {
+    hasTelemetry: providerStatuses.length > 0,
+    totalCount: providerStatuses.length,
+    readyCount: readyProviders.length,
+    cooldownCount,
+    authRequiredProviders,
+    readyProviders,
+  };
+}
+
+function isProviderSelectable(
+  providerId: string,
+  state: ReadinessStateSlice,
+): { ok: true } | { ok: false; status: "auth_required" | "unavailable"; label: string } {
+  if (state.providerStatuses.length === 0) {
+    if (state.agents.length === 0 || state.agents.some((a) => a.id === providerId)) {
+      return { ok: true };
+    }
+    return { ok: false, status: "unavailable", label: providerId };
+  }
+
+  const st = state.providerStatuses.find((p) => p.provider_id === providerId);
+  if (!st) {
+    return state.agents.some((a) => a.id === providerId)
+      ? { ok: true }
+      : { ok: false, status: "unavailable", label: providerId };
+  }
+  if (st.status === "ready" || st.status === "cooldown") {
+    return { ok: true };
+  }
+  return {
+    ok: false,
+    status: st.status === "auth_required" ? "auth_required" : "unavailable",
+    label: st.label || providerId,
+  };
+}
+
+function getExplicitBindingForStage(
+  state: ReadinessStateSlice,
+  stage: StageId,
+  explicitRosterRoleId?: string,
+): { provider: string; model: string } | null {
+  if (explicitRosterRoleId) {
+    const entry = state.roster.roster[explicitRosterRoleId];
+    if (entry?.enabled && entry.mode === "agent" && entry.primary) {
+      return { provider: entry.primary.provider, model: entry.primary.model };
+    }
+  }
+
+  const wfKey = WORKFLOW_BINDING_KEY_BY_STAGE[stage];
+  if (wfKey) {
+    const wfBinding = state.workflows.stage_bindings[wfKey];
+    if (wfBinding) {
+      return { provider: wfBinding.provider, model: wfBinding.model };
+    }
+  }
+
+  const defaultRosterKey = DEFAULT_ROSTER_KEY_BY_STAGE[stage];
+  const rosterEntry = state.roster.roster[defaultRosterKey];
+  if (rosterEntry?.enabled && rosterEntry.mode === "agent" && rosterEntry.primary) {
+    return { provider: rosterEntry.primary.provider, model: rosterEntry.primary.model };
+  }
+
+  const legacyRoleKey: keyof RolesConfig["roles"] | null =
+    stage === "intake"
+      ? "intake"
+      : stage === "implement"
+        ? "worker"
+        : stage === "review"
+          ? "reviewer"
+          : stage === "accept"
+            ? "verifier"
+            : stage === "advise" || stage === "plan" || stage === "research"
+              ? "advisor"
+              : stage === "triage"
+                ? "triage"
+                : null;
+  if (legacyRoleKey) {
+    const legacy: RoleAssignment | undefined = state.roles.roles[legacyRoleKey];
+    if (legacy) {
+      return { provider: legacy.agent, model: legacy.model };
+    }
+  }
+
+  return null;
+}
+
+function hasAnyInteractiveAgent(state: ReadinessStateSlice): boolean {
+  if (state.agents.length > 0) {
+    return state.agents.some((a) => a.capabilities?.interactiveChat !== false);
+  }
+  const summary = summarizeProviderReadiness(state.providerStatuses);
+  return summary.readyCount > 0;
+}
+
+function providerSettingsAction(
+  state: ReadinessStateSlice,
+  label: string,
+  providerId?: string,
+): ReadinessActionTarget {
+  return state.authMode === "local"
+    ? {
+        view: "settings_providers",
+        label,
+        ...(providerId ? { providerId } : {}),
+      }
+    : {
+        view: "lineup",
+        label: "查看工作流配置",
+      };
+}
+
+/**
+ * Evaluates whether the intake chat assistant can currently run on this host, distinguishing
+ * missing CLI, pending CLI login, unavailable bound provider, and missing interactive agent.
+ */
+export function diagnoseIntakeReadiness(state: ReadinessStateSlice): IntakeReadinessDiagnosis {
+  if (!state.bootstrapLoaded) {
+    return { status: "loading" };
+  }
+
+  const summary = summarizeProviderReadiness(state.providerStatuses);
+  const explicitIntake = getExplicitBindingForStage(state, "intake");
+
+  if (!summary.hasTelemetry) {
+    if (state.agents.length > 0 || explicitIntake !== null) {
+      return { status: "ready" };
+    }
+    return {
+      status: "blocked",
+      reason: "no_cli",
+      title: "还没有可用的立项 Agent",
+      description:
+        "当前未检测到已就绪的 Agent CLI。可以先在右侧手动填写 8/8 立项字段创建任务，或前往设置接入 CLI。",
+      primaryAction: providerSettingsAction(state, "前往接入 Agent CLI"),
+    };
+  }
+
+  if (explicitIntake) {
+    const check = isProviderSelectable(explicitIntake.provider, state);
+    if (check.ok) {
+      return { status: "ready" };
+    }
+    if (check.status === "auth_required") {
+      return {
+        status: "blocked",
+        reason: "auth_required",
+        title: `立项助手绑定的 ${check.label} 需要先登录`,
+        description: `已检测到 ${check.label} CLI，但当前未完成登录认证。请先在终端完成登录，再到「设置 → Providers 订阅底座」点击「测试连通」；也可在下方先输入需求文字或手填右侧字段。`,
+        primaryAction: providerSettingsAction(
+          state,
+          `检查 ${check.label} 登录与连通`,
+          explicitIntake.provider,
+        ),
+        secondaryAction: { view: "lineup", label: "在工作流切换模型" },
+      };
+    }
+    if (summary.readyCount > 0) {
+      return {
+        status: "blocked",
+        reason: "provider_unavailable",
+        title: `立项助手绑定的 ${check.label} 当前未就绪`,
+        description: `当前已有其他可用底座（${summary.readyProviders.map((p) => p.label).join("、")}），你可以前往「工作流」切换立项阶段模型，或到设置检查 ${check.label}。`,
+        primaryAction: { view: "lineup", label: "前往工作流切换模型" },
+        secondaryAction: providerSettingsAction(
+          state,
+          "检查 Providers 底座",
+          explicitIntake.provider,
+        ),
+      };
+    }
+  } else if (hasAnyInteractiveAgent(state)) {
+    return { status: "ready" };
+  }
+
+  if (summary.authRequiredProviders.length > 0) {
+    const firstAuth = summary.authRequiredProviders[0]!;
+    return {
+      status: "blocked",
+      reason: "auth_required",
+      title: `检测到 ${firstAuth.label} 待登录认证`,
+      description: `本机已安装 ${firstAuth.label} CLI，请先在终端完成登录后前往「设置 → Providers 订阅底座」点击「测试连通」。输入中的需求文字会自动保留。`,
+      primaryAction: providerSettingsAction(
+        state,
+        `前往配置 ${firstAuth.label}`,
+        firstAuth.provider_id,
+      ),
+    };
+  }
+
+  if (summary.readyCount > 0) {
+    return {
+      status: "blocked",
+      reason: "role_unconfigured",
+      title: "立项助手尚未绑定可用对话底座",
+      description: "已有可用底座就绪，请前往「工作流」为立项阶段绑定一个支持对话的底座模型。",
+      primaryAction: { view: "lineup", label: "前往工作流绑定模型" },
+      secondaryAction: providerSettingsAction(state, "查看 Providers 底座"),
+    };
+  }
+
+  return {
+    status: "blocked",
+    reason: "no_cli",
+    title: "还没有接入可用的 Agent CLI",
+    description:
+      "当前没有就绪的本机订阅底座（0 个可用），直接发送需求会失败。请先安装并登录受支持的 Agent CLI 后点「重新探测」，也可先在右侧手填立项字段保存草稿。",
+    primaryAction: providerSettingsAction(state, "前往接入 Agent 底座"),
+  };
+}
+
+function checkStageReadiness(
+  state: ReadinessStateSlice,
+  node: WorkflowAgentNode | null,
+  stage: StageId,
+  required: boolean,
+): Extract<WorkflowExecutionReadinessDiagnosis, { status: "blocked" }> | null {
+  const summary = summarizeProviderReadiness(state.providerStatuses);
+  const explicitBinding = node?.binding
+    ? { provider: node.binding.provider, model: node.binding.model }
+    : getExplicitBindingForStage(state, stage, node?.roster_role);
+  const stageLabel = STAGE_LABEL_MAP[stage];
+
+  if (!explicitBinding) {
+    if (!required) {
+      return null;
+    }
+    if (summary.hasTelemetry && summary.readyCount === 0) {
+      if (summary.authRequiredProviders.length > 0) {
+        const authProv = summary.authRequiredProviders[0]!;
+        return {
+          status: "blocked",
+          reason: "auth_required",
+          stage,
+          stageLabel,
+          message: `检测到 ${authProv.label} 已安装但尚未登录，${stageLabel}阶段还不能自动执行。`,
+          primaryAction: providerSettingsAction(
+            state,
+            `前往配置 ${authProv.label}`,
+            authProv.provider_id,
+          ),
+          secondaryAction: { view: "lineup", label: "查看工作流" },
+        };
+      }
+      return {
+        status: "blocked",
+        reason: "no_cli",
+        stage,
+        stageLabel,
+        message: `当前可用 Agent 为 0 个，${stageLabel}阶段尚未配置执行底座；创建后任务会停在「等你决定」等待配置就绪。`,
+        primaryAction: providerSettingsAction(state, "前往接入 Agent 底座"),
+        secondaryAction: { view: "lineup", label: "查看工作流" },
+      };
+    }
+
+    return {
+      status: "blocked",
+      reason: "role_unconfigured",
+      stage,
+      stageLabel,
+      message: `「${stageLabel}」阶段尚未绑定执行模型，创建后将先暂停等待配置；可先在「工作流」分配模型。`,
+      primaryAction: { view: "lineup", label: "前往工作流绑定模型" },
+      secondaryAction: providerSettingsAction(state, "查看 Providers 底座"),
+    };
+  }
+
+  if (summary.hasTelemetry) {
+    const check = isProviderSelectable(explicitBinding.provider, state);
+    if (!check.ok) {
+      if (check.status === "auth_required") {
+        return {
+          status: "blocked",
+          reason: "auth_required",
+          stage,
+          stageLabel,
+          message: `「${stageLabel}」阶段绑定的 ${check.label} 尚未完成登录，请先终端登录并测试连通。`,
+          primaryAction: providerSettingsAction(
+            state,
+            `检查 ${check.label} 连通`,
+            explicitBinding.provider,
+          ),
+          secondaryAction: { view: "lineup", label: "切换模型" },
+        };
+      }
+      return {
+        status: "blocked",
+        reason: "provider_unavailable",
+        stage,
+        stageLabel,
+        message: `「${stageLabel}」阶段绑定的 ${check.label} 当前未就绪，请检查 CLI 安装与开关或切换可用模型。`,
+        primaryAction:
+          summary.readyCount > 0
+            ? { view: "lineup", label: "前往工作流切换模型" }
+            : providerSettingsAction(state, "前往接入 Agent 底座", explicitBinding.provider),
+        secondaryAction:
+          summary.readyCount > 0
+            ? providerSettingsAction(state, "检查 Providers 底座", explicitBinding.provider)
+            : { view: "lineup", label: "查看工作流" },
+      };
+    }
+  }
+
+  return null;
+}
+
+function checkReviewHeterogeneousConflict(
+  state: ReadinessStateSlice,
+  implementNode: WorkflowAgentNode | null,
+  reviewNode: WorkflowAgentNode | null,
+  planNode: WorkflowAgentNode | null,
+  includeDefaultImplementWhenNoNode: boolean,
+): Extract<WorkflowExecutionReadinessDiagnosis, { status: "blocked" }> | null {
+  const heterogeneousEnabled =
+    state.workflows.heterogeneous_review || state.roster.heterogeneous_review;
+  if (!heterogeneousEnabled || reviewNode?.binding) {
+    return null;
+  }
+
+  const peers: Array<{ provider: string; model: string }> = [];
+  const implBinding = implementNode?.binding
+    ? { provider: implementNode.binding.provider, model: implementNode.binding.model }
+    : implementNode || includeDefaultImplementWhenNoNode
+      ? getExplicitBindingForStage(state, "implement", implementNode?.roster_role)
+      : null;
+  if (implBinding) {
+    peers.push(implBinding);
+  }
+  const planBinding = planNode?.binding
+    ? { provider: planNode.binding.provider, model: planNode.binding.model }
+    : planNode
+      ? getExplicitBindingForStage(state, "plan", planNode.roster_role)
+      : null;
+  if (planBinding) {
+    peers.push(planBinding);
+  }
+
+  const revBinding = getExplicitBindingForStage(state, "review", reviewNode?.roster_role);
+  if (!revBinding || peers.length === 0) {
+    return null;
+  }
+
+  const reviewerFallbacks =
+    state.workflows.stage_fallbacks.review ??
+    state.roster.roster[reviewNode?.roster_role ?? "reviewer"]?.fallbacks ??
+    [];
+  const candidates = [revBinding, ...reviewerFallbacks];
+  const hasDistinctCandidate = candidates.some(
+    (cand) => !peers.some((peer) => peer.provider === cand.provider && peer.model === cand.model),
+  );
+  if (hasDistinctCandidate) {
+    return null;
+  }
+
+  return {
+    status: "blocked",
+    reason: "heterogeneous_conflict",
+    stage: "review",
+    stageLabel: "审查",
+    message: `已开启异构审查，但审查模型与实施/规划模型相同（${revBinding.provider} / ${revBinding.model}）。请为审查更换模型或关闭异构审查。`,
+    primaryAction: { view: "lineup", label: "前往工作流调整审查" },
+  };
+}
+
+/**
+ * Checks whether an intake task workflow (`implement` and optional `review` / `accept`)
+ * has executable role bindings and ready underlying providers before/during dispatch.
+ */
+export function diagnoseWorkflowExecutionReadiness(
+  state: ReadinessStateSlice,
+  blueprint: WorkflowBlueprint,
+): WorkflowExecutionReadinessDiagnosis {
+  if (!state.bootstrapLoaded) {
+    return { status: "loading" };
+  }
+
+  const agentNodes = flattenWorkflowSteps(blueprint).filter(
+    (node): node is WorkflowAgentNode => node.kind === "agent",
+  );
+  const implementNode = agentNodes.find((n) => n.stage === "implement") ?? null;
+  const planNode = agentNodes.find((n) => n.stage === "plan") ?? null;
+  const reviewNode = agentNodes.find((n) => n.stage === "review") ?? null;
+
+  const implErr = checkStageReadiness(state, implementNode, "implement", true);
+  if (implErr) return implErr;
+
+  if (reviewNode) {
+    const revErr = checkStageReadiness(state, reviewNode, "review", true);
+    if (revErr) return revErr;
+
+    const conflictErr = checkReviewHeterogeneousConflict(
+      state,
+      implementNode,
+      reviewNode,
+      planNode,
+      false,
+    );
+    if (conflictErr) return conflictErr;
+  }
+
+  return { status: "ready" };
+}
+
+function isConfigMissingDecision(decision: PendingDecision): boolean {
+  if (decision.reason !== "dispatch_error" && decision.category !== "dispatch_error") {
+    return false;
+  }
+  const hasExplicitRec = decision.options.some((o) => o.recommended);
+  if (!hasExplicitRec) {
+    return true;
+  }
+  return /not configured in roles\.yaml|No registered ExecutionBackend|No enabled provider adapter|Heterogeneous review conflict|缺少可用执行角色|尚未绑定执行角色模型|异构审查模型冲突|配置未就绪/i.test(
+    decision.question,
+  );
+}
+
+/**
+ * Classifies a `dispatch_error` pending decision card into:
+ * - `needs_config`: still missing CLI / login / stage binding -> steer user to settings instead of retry loop
+ * - `ready_to_resume`: previously blocked on missing config, now ready -> offer one-click resume
+ * - `normal`: transient runtime dispatch error (keep standard decision actions)
+ */
+export function diagnoseDispatchErrorCard(
+  state: ReadinessStateSlice,
+  task: Pick<BootstrapTask, "stage" | "track" | "workflow">,
+  decision: PendingDecision | undefined,
+): DispatchErrorCardDiagnosis {
+  if (
+    !decision ||
+    (decision.reason !== "dispatch_error" && decision.category !== "dispatch_error")
+  ) {
+    return { kind: "normal" };
+  }
+
+  const configIssue = isConfigMissingDecision(decision);
+  if (!configIssue) {
+    return { kind: "normal" };
+  }
+
+  const resumeOpt = decision.options.find((o) => o.action === "resume");
+  if (!resumeOpt) {
+    return { kind: "normal" };
+  }
+
+  const targetStage: StageId = resumeOpt.target_stage ?? task.stage ?? "implement";
+  const agentNodes = task.workflow
+    ? flattenWorkflowSteps(task.workflow).filter(
+        (node): node is WorkflowAgentNode => node.kind === "agent",
+      )
+    : [];
+  const targetNode = [...agentNodes].reverse().find((n) => n.stage === targetStage) ?? null;
+  const implementNode = [...agentNodes].reverse().find((n) => n.stage === "implement") ?? null;
+  const planNode = [...agentNodes].reverse().find((n) => n.stage === "plan") ?? null;
+
+  const stageCheck =
+    checkStageReadiness(state, targetNode, targetStage, true) ??
+    (targetStage === "review"
+      ? checkReviewHeterogeneousConflict(state, implementNode, targetNode, planNode, !task.workflow)
+      : null);
+
+  if (stageCheck?.status === "blocked") {
+    return {
+      kind: "needs_config",
+      badgeLabel: "待配执行环境",
+      headline: `「${stageCheck.stageLabel}」阶段暂无法派发`,
+      nextStepHint: stageCheck.message,
+      primaryAction: stageCheck.primaryAction,
+      ...(stageCheck.secondaryAction ? { secondaryAction: stageCheck.secondaryAction } : {}),
+    };
+  }
+
+  return {
+    kind: "ready_to_resume",
+    badgeLabel: "配置已就绪",
+    nextStepHint: "执行配置已就绪，点击「恢复原卡」即可继续推进任务。",
+    resumeOptionId: resumeOpt.id,
+  };
+}

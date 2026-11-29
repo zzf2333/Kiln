@@ -21,6 +21,8 @@ export interface ChatTimelineProps {
   emptySlot?: ReactNode;
   onQuickReply?: (text: string) => void;
   onFillComposer?: (text: string) => void;
+  onMessageAction?: (msg: ChatMessage) => void;
+  onRetryMessage?: (text: string) => void;
 }
 
 interface ParsedToolStep {
@@ -314,10 +316,14 @@ function AgentMessageCard({
   msg,
   roleLabel,
   defaultAgentName,
+  onMessageAction,
+  onRetryMessage,
 }: {
   msg: ChatMessage;
   roleLabel: string;
   defaultAgentName: string;
+  onMessageAction?: (msg: ChatMessage) => void;
+  onRetryMessage?: (text: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -350,6 +356,28 @@ function AgentMessageCard({
         </button>
       </header>
       <MarkdownContent text={msg.text} className="msg-md" />
+      {(msg.actionLabel && onMessageAction) || (msg.retryText && onRetryMessage) ? (
+        <div className="msg-inline-actions">
+          {msg.actionLabel && onMessageAction ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-light"
+              onClick={() => onMessageAction(msg)}
+            >
+              {msg.actionLabel}
+            </button>
+          ) : null}
+          {msg.retryText && onRetryMessage ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onRetryMessage(msg.retryText!)}
+            >
+              重新发送原消息
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -364,6 +392,8 @@ export function ChatTimeline({
   emptySlot,
   onQuickReply,
   onFillComposer,
+  onMessageAction,
+  onRetryMessage,
 }: ChatTimelineProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const liveRailRef = useRef<HTMLUListElement | null>(null);
@@ -483,6 +513,8 @@ export function ChatTimeline({
                 msg={seg.msg}
                 roleLabel={roleLabel}
                 defaultAgentName={defaultAgentName}
+                onMessageAction={onMessageAction}
+                onRetryMessage={onRetryMessage}
               />
             );
           })}
