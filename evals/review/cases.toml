@@ -203,3 +203,11 @@ fix = ["fd59a14e1b8728bd0ba7b4ed1e5ecee5fb7fec05"]
 risk = "medium"
 files = ["apps/web/src/state/store.ts"]
 defect = "resolveDraftTarget 直接以 extractWorkflowToggles(workflow).hostTwoPhase（任意单个交付节点标记如 final_accept_gate=true 即返回 true）判定 hasHostWorkflow，且 sendIntakeChat 无条件用其覆盖已选定的项目空间，导致项目立项对话回包偶带 final_accept_gate=true 时静默将草稿切回 local / host_scoped（host_op）。"
+
+[[cases]]
+id = "R26"
+intro = "376f4e1a03b6bc1a5627763b7d4fc819e00bcead"
+fix = ["5580275e8fb3611a144b0e2c55dd496d3cbe294d"]
+risk = "high"
+files = ["packages/kernel/src/server/http-api.ts", "packages/kernel/src/server/orchestrator.ts"]
+defect = "GET /api/bootstrap 先于 snapshotBackends() 构建 Provider 状态导致未登录 CLI 首屏误报 ready，且 dispatch_error 在缺少执行配置时仍默认 opt-retry.recommended=true、POST /api/tasks/:id/decide 未校验配置就绪即放行恢复，造成原卡重复失败死循环。"
