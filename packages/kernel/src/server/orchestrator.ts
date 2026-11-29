@@ -204,6 +204,112 @@ const RATE_LIMIT_MESSAGE_RE = /\b429\b|rate[_ -]?limit|too many requests|quota e
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 15_000;
 const MAX_IN_RUN_RECEIPT_CONTINUATIONS = 2;
 
+const STAGE_LABEL_ZH: Readonly<Record<StageId, string>> = {
+  intake: "立项",
+  plan: "技术方案",
+  advise: "技术顾问",
+  research: "调研",
+  implement: "实施",
+  verify: "门禁验证",
+  review: "独立审查",
+  accept: "真实验收",
+  triage: "故障诊断",
+  deliver: "交付合入",
+};
+
+function formatStageFailureQuestion(
+  title: string,
+  stage: StageId,
+  reason: string,
+  receiptBlocked: boolean,
+): string {
+  const stageLabel = STAGE_LABEL_ZH[stage] ?? stage;
+  if (receiptBlocked) {
+    return `任务 "${title}" 在「${stageLabel}」阶段多次未产出合规回执（${reason}）。当前绑定底座可能与只读/回执协议不兼容，建议先前往「工作流」切换阶段底座后再恢复推进（也可取消任务）。`;
+  }
+  return `任务 "${title}" 在「${stageLabel}」阶段多次失败待人工处理（${reason}），请选择后续处理方式。`;
+}
+
+function stripOuterMarkdownFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^```(?:markdown|md|yaml)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(trimmed);
+  return match?.[1] ? match[1].trim() : trimmed;
+}
+
+function buildAssistantTurnTexts(events: readonly RunEvent[]): string[] {
+  const texts: string[] = [];
+  let deltaBuf = "";
+  const flushDelta = () => {
+    if (deltaBuf.trim().length > 0) {
+      texts.push(deltaBuf);
+    }
+    deltaBuf = "";
+  };
+
+  for (const ev of events) {
+    if (ev.kind === "message") {
+      if (ev.delta) {
+        deltaBuf += ev.text;
+      } else {
+        flushDelta();
+        if (ev.text.trim().length > 0) {
+          texts.push(ev.text);
+        }
+      }
+    } else if (ev.kind === "tool" || ev.kind === "exit") {
+      flushDelta();
+    }
+  }
+  flushDelta();
+  return texts;
+}
+
+function extractCandidateReceiptMarkdowns(turnText: string): string[] {
+  const cleaned = stripOuterMarkdownFence(turnText).replace(
+    /([^\r\n])---\r?\n(?=run_id\s*:)/g,
+    "$1\n---\n",
+  );
+  const lines = cleaned.split(/\r?\n/);
+  const startLines: number[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.trim() !== "---") {
+      continue;
+    }
+    let hasRunId = false;
+    let hasClosingFence = false;
+    const lookaheadLimit = Math.min(lines.length, i + 28);
+    for (let j = i + 1; j < lookaheadLimit; j++) {
+      const lineTrim = lines[j]!.trim();
+      if (lineTrim === "---") {
+        hasClosingFence = true;
+        break;
+      }
+      if (/^run_id\s*:/.test(lineTrim)) {
+        hasRunId = true;
+      }
+    }
+    if (hasRunId && hasClosingFence) {
+      startLines.push(i);
+    }
+  }
+
+  if (startLines.length === 0) {
+    return [];
+  }
+
+  const candidates: string[] = [];
+  for (let k = 0; k < startLines.length; k++) {
+    const start = startLines[k]!;
+    const end = k + 1 < startLines.length ? startLines[k + 1]! : lines.length;
+    const slice = lines.slice(start, end).join("\n").trim();
+    if (slice.length > 0) {
+      candidates.push(slice);
+    }
+  }
+  return candidates;
+}
+
 function resolveReceiptKindForRole(role: RoleId): ReceiptKind | null {
   switch (role) {
     case "worker":
@@ -4666,8 +4772,16 @@ export class KilnOrchestrator {
               break;
             }
 
-            const rawReceipt = readOptionalText(this.store.paths.receiptMd(taskId, runDirName));
             const receiptKind = resolveReceiptKindForRole(runMeta.role);
+            let rawReceipt = readOptionalText(this.store.paths.receiptMd(taskId, runDirName));
+            if (rawReceipt === null) {
+              rawReceipt = this.tryMaterializeReadOnlyReceiptFromMessages(
+                taskId,
+                runDirName,
+                runMeta,
+                caps?.mcpInjection === true,
+              );
+            }
             let nudgeReason: string | null = null;
             if (rawReceipt === null) {
               nudgeReason = "尚未收到当前阶段的有效回执（RECEIPT.md 缺失）。";
@@ -5002,13 +5116,82 @@ export class KilnOrchestrator {
     return false;
   }
 
-  private readReceiptAndCommitLease(
+  private tryMaterializeReadOnlyReceiptFromMessages(
     taskId: string,
     runDirName: string,
     runMeta: RunMeta,
-  ): { ok: true; rawReceipt: string } | { ok: false; reason: "missing" | "lease_expired" } {
+    mcpEnabled: boolean,
+  ): string | null {
+    if (mcpEnabled || !isReadOnlyRole(runMeta.role)) {
+      return null;
+    }
+    const receiptKind = resolveReceiptKindForRole(runMeta.role);
+    if (receiptKind === null) {
+      return null;
+    }
     const receiptPath = this.store.paths.receiptMd(taskId, runDirName);
-    const rawReceipt = readOptionalText(receiptPath);
+    if (fs.existsSync(receiptPath)) {
+      return null;
+    }
+
+    const eventsPath = this.store.paths.runEventsNdjson(taskId, runDirName);
+    const events = fs.existsSync(eventsPath) ? readNdjsonValidated(eventsPath, RunEventSchema) : [];
+    const turnTexts = buildAssistantTurnTexts(events);
+    for (let t = turnTexts.length - 1; t >= 0; t--) {
+      const candidates = extractCandidateReceiptMarkdowns(turnTexts[t]!);
+      for (let c = candidates.length - 1; c >= 0; c--) {
+        const candidate = candidates[c]!;
+        const parsed = parseAndValidateReceipt(receiptKind, candidate);
+        if (
+          parsed.ok &&
+          parsed.frontmatter.run_id === runMeta.run_id &&
+          parsed.frontmatter.contract_version === runMeta.contract_version
+        ) {
+          writeFileAtomic(receiptPath, `${candidate.trim()}\n`);
+          return `${candidate.trim()}\n`;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async resolveMcpEnabledForRun(runMeta: RunMeta): Promise<boolean> {
+    const cached = this.agentCapabilitiesMap.get(runMeta.agent);
+    if (cached !== undefined) {
+      return cached.mcpInjection === true;
+    }
+    const backend = this.backendRegistry.get(runMeta.backend_id);
+    if (!backend) {
+      // Fail closed when capabilities are unavailable so MCP-capable roles keep disk receipt discipline.
+      return true;
+    }
+    try {
+      const caps = await backend.capabilities(runMeta.agent);
+      this.agentCapabilitiesMap.set(runMeta.agent, caps);
+      return caps.mcpInjection === true;
+    } catch {
+      return true;
+    }
+  }
+
+  private async readReceiptAndCommitLease(
+    taskId: string,
+    runDirName: string,
+    runMeta: RunMeta,
+  ): Promise<
+    { ok: true; rawReceipt: string } | { ok: false; reason: "missing" | "lease_expired" }
+  > {
+    const receiptPath = this.store.paths.receiptMd(taskId, runDirName);
+    let rawReceipt = readOptionalText(receiptPath);
+    if (rawReceipt === null) {
+      const mcpEnabled = await this.resolveMcpEnabledForRun(runMeta);
+      rawReceipt = this.tryMaterializeReadOnlyReceiptFromMessages(
+        taskId,
+        runDirName,
+        runMeta,
+        mcpEnabled,
+      );
+    }
     if (rawReceipt === null) {
       return { ok: false, reason: "missing" };
     }
@@ -5500,6 +5683,10 @@ export class KilnOrchestrator {
       return false;
     }
 
+    if (card.contract.require_review && skippedSlice.some((n) => n.stage === "review")) {
+      return false;
+    }
+
     const canSkipAll =
       ff.reason === "docs_only"
         ? skippedSlice.every((n) => n.stage === "review" || n.stage === "accept")
@@ -5587,6 +5774,7 @@ export class KilnOrchestrator {
       }
     }
 
+    const receiptBlocked = /Missing .*RECEIPT\.md|receipt/i.test(decision.reason);
     const pending = PendingDecisionSchema.parse({
       id: `dec-${randomUUID().slice(0, 8)}`,
       task_id: taskId,
@@ -5594,14 +5782,22 @@ export class KilnOrchestrator {
       contract_version: card.contract_version,
       reason: decision.reason,
       category: "stage_failure_escalation",
-      question: `任务 "${card.title}" 在阶段 ${stage} 触发异常升级 (${decision.reason})，请选择后续处理方式。`,
+      question: formatStageFailureQuestion(card.title, stage, decision.reason, receiptBlocked),
       options: [
         {
           id: "opt-retry-stage",
-          label: `重试 ${stage} 阶段`,
+          label: receiptBlocked
+            ? `切换底座后重试「${STAGE_LABEL_ZH[stage] ?? stage}」`
+            : `重试「${STAGE_LABEL_ZH[stage] ?? stage}」阶段`,
           action: "resume",
           target_stage: stage,
-          recommended: true,
+          ...(receiptBlocked
+            ? {
+                cost_note:
+                  "当前底座连续未能产出合规回执，建议先前往「工作流」将该阶段切换为其他可用底座后再恢复推进",
+              }
+            : {}),
+          recommended: !receiptBlocked,
         },
         {
           id: "opt-cancel",
@@ -5646,7 +5842,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    const receiptLoad = this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok) {
       if (receiptLoad.reason === "lease_expired") {
         this.syncCaffeinate();
@@ -6802,7 +6998,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    const receiptLoad = this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok) {
       this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
       if (receiptLoad.reason === "lease_expired") {
@@ -7084,7 +7280,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    const receiptLoad = this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     const card = this.store.readTaskCard(taskId);
     const acceptEntry = capturedAcceptEntry ?? this.resolveEffectiveAcceptEntry(card);
     const workspaceMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
@@ -7270,7 +7466,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    const receiptLoad = this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     const card = this.store.readTaskCard(taskId);
     const workspaceMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
     if (workspaceMutated) {
@@ -7475,7 +7671,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    const receiptLoad = this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok && receiptLoad.reason === "lease_expired") {
       this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
       this.syncCaffeinate();
@@ -7753,7 +7949,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    const receiptLoad = this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok && receiptLoad.reason === "lease_expired") {
       this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
       this.syncCaffeinate();
@@ -8118,7 +8314,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    const receiptLoad = this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok) {
       if (receiptLoad.reason === "lease_expired") {
         this.syncCaffeinate();

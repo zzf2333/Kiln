@@ -17,8 +17,10 @@ import {
   extractRetryAfterSec,
   isRateLimitMessage,
   probeCliBinary,
+  probeLoopbackHttpReachability,
   resolveCliBinary,
   type ProbeCliBinaryOptions,
+  type ProbeLoopbackFn,
   type SpawnProcessFn,
 } from "./stdio-rpc.js";
 import {
@@ -86,6 +88,7 @@ export interface CodexAppServerBackendOptions {
   rpcTimeoutMs?: number;
   spawnFn?: SpawnProcessFn;
   probeOptions?: ProbeCliBinaryOptions;
+  probeLoopbackFn?: ProbeLoopbackFn;
 }
 
 const CODEX_SHARED_FILES = [
@@ -473,6 +476,77 @@ function mergeCustomModels(
   return out;
 }
 
+function parseTomlStringValue(rawLine: string, key: string): string | null {
+  const match = new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(rawLine);
+  return (match?.[1] ?? match?.[2] ?? "").trim() || null;
+}
+
+function extractCodexLoopbackBaseUrl(env: NodeJS.ProcessEnv, codexHome?: string): string | null {
+  const fromEnv = env.OPENAI_BASE_URL?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  if (!codexHome) {
+    return null;
+  }
+  const configPath = path.join(codexHome, "config.toml");
+  try {
+    if (!fs.existsSync(configPath)) {
+      return null;
+    }
+    const raw = fs.readFileSync(configPath, "utf8");
+    let currentSection = "";
+    let topModelProvider: string | null = null;
+    let topOpenAiBaseUrl: string | null = null;
+    let topBaseUrl: string | null = null;
+    const providerBaseUrls = new Map<string, string>();
+
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        continue;
+      }
+      if (trimmed.startsWith("[")) {
+        const secMatch = /^\[\s*([^\]]+?)\s*\](?:\s*(?:#.*)?)?$/.exec(trimmed);
+        if (secMatch?.[1]) {
+          currentSection = secMatch[1].trim();
+        }
+        continue;
+      }
+      if (currentSection === "") {
+        topModelProvider ??= parseTomlStringValue(rawLine, "model_provider");
+        topOpenAiBaseUrl ??= parseTomlStringValue(rawLine, "openai_base_url");
+        topBaseUrl ??= parseTomlStringValue(rawLine, "base_url");
+      } else {
+        const providerSecMatch = /^model_providers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))$/.exec(
+          currentSection,
+        );
+        const providerName =
+          providerSecMatch?.[1] ?? providerSecMatch?.[2] ?? providerSecMatch?.[3] ?? null;
+        if (providerName) {
+          const url = parseTomlStringValue(rawLine, "base_url");
+          if (url && !providerBaseUrls.has(providerName)) {
+            providerBaseUrls.set(providerName, url);
+          }
+        }
+      }
+    }
+
+    if (topOpenAiBaseUrl) {
+      return topOpenAiBaseUrl;
+    }
+    if (topBaseUrl) {
+      return topBaseUrl;
+    }
+    if (topModelProvider) {
+      return providerBaseUrls.get(topModelProvider) ?? null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Direct `codex app-server` JSONL adapter grounded on P1 probe findings.
  */
@@ -487,6 +561,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
   private readonly rpcTimeoutMs: number;
   private readonly spawnFn: SpawnProcessFn | undefined;
   private readonly probeOptions: ProbeCliBinaryOptions | undefined;
+  private readonly probeLoopbackFn: ProbeLoopbackFn | undefined;
 
   private readonly sessions = new Map<string, CodexSessionState>();
   private readonly approvalHandlers = new Set<ApprovalHandler>();
@@ -504,6 +579,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
     this.spawnFn = options.spawnFn;
     this.probeOptions = options.probeOptions;
+    this.probeLoopbackFn = options.probeLoopbackFn;
   }
 
   private resolveCodexProcessEnv(runEnv?: Record<string, string>): {
@@ -546,7 +622,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
   async probeProvider(): Promise<ProviderProbeSnapshot> {
     this.assertNotDisposed();
     const { command, args } = this.getCommandAndArgs();
-    const { env } = this.resolveCodexProcessEnv();
+    const { env, codexHome } = this.resolveCodexProcessEnv();
     const binaryProbe = await probeCliBinary(command, {
       env,
       ...(this.probeOptions ?? {}),
@@ -593,6 +669,30 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
       const discovered = mapCodexModelList(modelListRes);
       this.cachedModels = mergeCustomModels(discovered, this.provider.custom_models);
 
+      const configuredBaseUrl = extractCodexLoopbackBaseUrl(env, codexHome);
+      if (configuredBaseUrl) {
+        const loopback = await (this.probeLoopbackFn ?? probeLoopbackHttpReachability)(
+          configuredBaseUrl,
+        );
+        if (loopback.isLoopback && !loopback.reachable) {
+          const detail = `Codex 本地推理服务未启动或无法连接 (${loopback.hostPort})`;
+          this.healthTracker?.setAvailability(this.provider.id, {
+            available: false,
+            authRequired: false,
+            version: binaryProbe.version,
+            detail,
+          });
+          return {
+            available: false,
+            authRequired: false,
+            version: binaryProbe.version,
+            modelsCount: this.cachedModels.length,
+            detail,
+            capabilities: { ...CODEX_APP_SERVER_CAPABILITIES },
+          };
+        }
+      }
+
       let nativeQuota: ProviderNativeQuota | null = null;
       try {
         const rateRes = await proc.request("account/rateLimits/read", null, {
@@ -601,8 +701,45 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
         });
         nativeQuota = normalizeCodexRateLimit(rateRes);
         this.healthTracker?.setNativeQuota(this.provider.id, nativeQuota);
-      } catch {
-        // Non-fatal if account rateLimits endpoint is unavailable.
+      } catch (rateErr) {
+        const rateMsg = rateErr instanceof Error ? rateErr.message : String(rateErr);
+        const hasEnvApiKey = Boolean(env.OPENAI_API_KEY?.trim());
+        if (!hasEnvApiKey && /auth|login|unauthorized|api[_ -]?key|token/i.test(rateMsg)) {
+          let unauthenticated = false;
+          try {
+            const acctRes = (await proc.request(
+              "account/read",
+              { refreshToken: false },
+              { includeJsonRpcField: false, timeoutMs: 2_000 },
+            )) as { account?: unknown; requiresOpenaiAuth?: unknown } | null;
+            if (acctRes && acctRes.requiresOpenaiAuth !== false && !acctRes.account) {
+              unauthenticated = true;
+            }
+          } catch (acctErr) {
+            const acctMsg = acctErr instanceof Error ? acctErr.message : String(acctErr);
+            if (/auth|login|unauthorized|api[_ -]?key|token/i.test(acctMsg)) {
+              unauthenticated = true;
+            }
+          }
+          if (unauthenticated) {
+            const detail = "Codex CLI 已安装，但尚未完成登录认证（请运行 codex login）";
+            this.healthTracker?.setAvailability(this.provider.id, {
+              available: false,
+              authRequired: true,
+              version: binaryProbe.version,
+              detail,
+            });
+            return {
+              available: false,
+              authRequired: true,
+              version: binaryProbe.version,
+              modelsCount: this.cachedModels.length,
+              detail,
+              capabilities: { ...CODEX_APP_SERVER_CAPABILITIES },
+            };
+          }
+        }
+        // Non-fatal if account rateLimits endpoint is unavailable on custom/API-key endpoints.
       }
 
       this.healthTracker?.setAvailability(this.provider.id, {

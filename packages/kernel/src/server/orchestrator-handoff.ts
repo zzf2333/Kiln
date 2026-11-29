@@ -20,6 +20,7 @@ import {
   type TaskCard,
   type VerifierCapability,
 } from "@kiln/protocol";
+import { isReadOnlyRole } from "../backend/index.js";
 import type { KilnStore } from "../store/index.js";
 import { parseContextMapHeader } from "./context-map.js";
 import { selectActiveLedgerEntriesForHandoff } from "./improvements.js";
@@ -589,6 +590,11 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
       ? `- 若遇到纯技术选型、架构/数据结构取舍或界面排版歧义（不改变产品目标、外部行为、\`contract.scope\` 与人类红线），请将 \`category\` 设为 \`technical_ambiguity\`（或 \`design_tradeoff\` / \`layout_ambiguity\`），内核将优先交由技术顾问决策；若涉及改需求目标、扩范围或高风险外部动作，请使用对应人类审批类别直接交由用户拍板。`
       : "";
 
+  const readOnlyOutputFallbackNote =
+    !mcpEnabled && isReadOnlyRole(role)
+      ? `- 若当前只读会话禁用了文件写入工具（例如 Pi 只读模式），无法直接落盘 \`RECEIPT.md\`，请在**最终回复正文**中直接原样输出完整的 YAML frontmatter（\`---\` 开头）与正文 Markdown；\`kilnd\` 将自动校验并持久化回执。`
+      : null;
+
   // Layer 0: cross-task static protocol & receipt schema (zero per-task/per-run volatile fields)
   const genericProtocolNote = mcpEnabled
     ? [
@@ -598,6 +604,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     : [
         `当前执行环境未注入 MCP，请严格遵守文件降级协议：`,
         `- 将阶段回执写入下文「本轮执行指令」指定的 RECEIPT.md 路径。`,
+        ...(readOnlyOutputFallbackNote ? [readOnlyOutputFallbackNote] : []),
         `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
         ...(advisorRoutingHint ? [advisorRoutingHint] : []),
       ].join("\n");

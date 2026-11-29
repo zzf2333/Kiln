@@ -43,7 +43,7 @@ export function mapDomainError(err: unknown): {
       statusCode: 400,
       payload: {
         error: err.code,
-        message: err.message,
+        message: err.zhMessage,
       },
     };
   }

@@ -13,6 +13,10 @@ export interface SseStreamOptions {
   signal?: AbortSignal;
   /** Paired remote device ID owning this SSE connection (absent for local connections). */
   deviceId?: string;
+  /** Subscribe to ephemeral `catalog.changed` cache-invalidation hints (Web UI passes `?includeCatalog=1`). */
+  includeCatalog?: boolean;
+  /** Whether this SSE connection was opened via the remote (`:4311`) listener. */
+  isRemote?: boolean;
 }
 
 export type SseListener = (event: SseEvent, frame: string) => void;
@@ -28,6 +32,9 @@ const DEFAULT_BUFFER_CAPACITY = 500;
  * Formats an `SseEvent` into a standard SSE wire frame (`id`, `event`, `data`).
  */
 export function formatSseFrame(event: SseEvent): string {
+  if (event.seq === 0) {
+    return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+  }
   return `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
@@ -65,6 +72,15 @@ export class SseHub {
    * stores it in the bounded ring buffer, and broadcasts it to all active listeners.
    */
   publish(eventWithoutSeq: SseEventInput): SseEvent {
+    if (eventWithoutSeq.type === "catalog.changed") {
+      const event = SseEventSchema.parse({ ...eventWithoutSeq, seq: 0 });
+      const frame = formatSseFrame(event);
+      for (const listener of Array.from(this.listeners)) {
+        listener(event, frame);
+      }
+      return event;
+    }
+
     const candidate = { ...eventWithoutSeq, seq: this.nextSeq };
     const event = SseEventSchema.parse(candidate);
     this.nextSeq += 1;
@@ -181,7 +197,18 @@ export class SseHub {
           }
         }
 
-        unsubscribe = this.subscribe((_event, frame) => {
+        unsubscribe = this.subscribe((event, frame) => {
+          if (event.type === "catalog.changed") {
+            if (options.includeCatalog !== true) {
+              return;
+            }
+            if (
+              event.scope === "remote_devices" &&
+              (options.isRemote === true || options.deviceId !== undefined)
+            ) {
+              return;
+            }
+          }
           enqueueFrame(frame);
         });
       },

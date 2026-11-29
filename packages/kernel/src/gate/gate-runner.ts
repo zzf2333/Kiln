@@ -478,6 +478,14 @@ export async function runVerificationGate(
       scratchResult.emptyArtifacts.length === 0 &&
       scratchResult.invalidArtifacts.length === 0);
 
+  const acceptOutput =
+    !stagedOnlySkipped && commandResult !== null
+      ? [commandResult.stdout, commandResult.stderr]
+          .filter((part) => part.length > 0)
+          .join("\n")
+          .slice(0, 4000)
+      : undefined;
+
   const report = GateReportSchema.parse({
     schema_version: 1,
     run_id: runMeta.run_id,
@@ -489,6 +497,8 @@ export async function runVerificationGate(
     frozen_files_changed: frozenFilesChanged,
     accept_exit_code: acceptExitCode,
     accept_duration_ms: acceptDurationMs,
+    accept_cmd: card.contract.accept_cmd,
+    ...(acceptOutput !== undefined ? { accept_output: acceptOutput } : {}),
     escalated_to_l2: escalatedToL2,
     checked_at: checkedAt,
   });

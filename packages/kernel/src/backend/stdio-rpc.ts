@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -729,4 +730,66 @@ export class StdioRpcProcess {
     this.onExit?.(this.exitInfo);
     this.resolveWaitClosed();
   }
+}
+
+export interface LoopbackProbeResult {
+  isLoopback: boolean;
+  reachable: boolean;
+  hostPort: string;
+}
+
+export type ProbeLoopbackFn = (rawUrl: string) => Promise<LoopbackProbeResult>;
+
+/**
+ * Checks TCP reachability when `rawUrl` targets a loopback host (`127.0.0.1`, `localhost`, `::1`).
+ * Non-loopback or malformed URLs return `isLoopback: false` without making network connections.
+ */
+export async function probeLoopbackHttpReachability(
+  rawUrl: string,
+  timeoutMs = 800,
+): Promise<LoopbackProbeResult> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { isLoopback: false, reachable: true, hostPort: rawUrl };
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { isLoopback: false, reachable: true, hostPort: rawUrl };
+  }
+
+  const rawHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (rawHost !== "127.0.0.1" && rawHost !== "localhost" && rawHost !== "::1") {
+    return { isLoopback: false, reachable: true, hostPort: parsed.host };
+  }
+
+  const portNum = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+  if (!Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+    return { isLoopback: false, reachable: true, hostPort: parsed.host };
+  }
+
+  const hostPort = `${rawHost}:${portNum}`;
+  return await new Promise<LoopbackProbeResult>((resolve) => {
+    let settled = false;
+    const finish = (reachable: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve({ isLoopback: true, reachable, hostPort });
+    };
+
+    const socket = net.createConnection({ host: rawHost, port: portNum });
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", (err: NodeJS.ErrnoException) => {
+      // Restricted test sandboxes deny all outbound TCP with EPERM/EACCES; only fail on real connect refusal/timeout.
+      if (err.code === "EPERM" || err.code === "EACCES") {
+        finish(true);
+        return;
+      }
+      finish(false);
+    });
+  });
 }

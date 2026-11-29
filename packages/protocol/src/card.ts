@@ -284,6 +284,7 @@ export const CardContractSchema = z.object({
   accept_entry: AcceptEntryConfigSchema.optional(),
   deliver: DeliverConfigSchema,
   human_accept: z.boolean().default(false),
+  require_review: z.boolean().optional(),
   external_actions: z.literal("ask").default("ask"),
 });
 export type CardContract = z.infer<typeof CardContractSchema>;
@@ -614,6 +615,8 @@ export const GateReportSchema = z.object({
   frozen_files_changed: z.array(z.string()),
   accept_exit_code: z.number().int(),
   accept_duration_ms: z.number().int().nonnegative(),
+  accept_cmd: z.string().optional(),
+  accept_output: z.string().optional(),
   escalated_to_l2: z.boolean(),
   checked_at: z.string().min(1),
 });
@@ -793,6 +796,8 @@ export const TaskRetroMetricsSchema = z.object({
   track_escalated_to_l2: z.boolean(),
   steer_count: z.number().int().nonnegative(),
   contract_updates: z.number().int().nonnegative(),
+  dispatch_failures: z.number().int().nonnegative().optional(),
+  human_decisions: z.number().int().nonnegative().optional(),
   first_pass: z.boolean(),
   cache_hit_rate: z.number().min(0).max(1),
   total_cost_usd: z.number().nonnegative(),

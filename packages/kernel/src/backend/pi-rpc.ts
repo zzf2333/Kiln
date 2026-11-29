@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   type BackendCapabilities,
@@ -15,8 +16,10 @@ import {
   extractRetryAfterSec,
   isRateLimitMessage,
   probeCliBinary,
+  probeLoopbackHttpReachability,
   resolveCliBinary,
   type ProbeCliBinaryOptions,
+  type ProbeLoopbackFn,
   type SpawnProcessFn,
 } from "./stdio-rpc.js";
 import {
@@ -66,6 +69,7 @@ export interface PiRpcBackendOptions {
   rpcTimeoutMs?: number;
   spawnFn?: SpawnProcessFn;
   probeOptions?: ProbeCliBinaryOptions;
+  probeLoopbackFn?: ProbeLoopbackFn;
 }
 
 interface PiTurnState {
@@ -93,6 +97,7 @@ interface PiDiscoveredModel {
   fullId: string;
   provider?: string;
   modelId: string;
+  baseUrl?: string;
   descriptor: BackendModelDescriptor;
 }
 
@@ -103,7 +108,35 @@ function buildProcessEnv(
   return buildAgentCliEnv(providerEnv, runEnv);
 }
 
-function parsePiAvailableModels(raw: unknown): PiDiscoveredModel[] {
+function readPiProviderBaseUrls(env: NodeJS.ProcessEnv): Map<string, string> {
+  const out = new Map<string, string>();
+  const agentDir = env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
+  const modelsJsonPath = path.join(agentDir, "models.json");
+  try {
+    if (!fs.existsSync(modelsJsonPath)) {
+      return out;
+    }
+    const parsed = JSON.parse(fs.readFileSync(modelsJsonPath, "utf8")) as {
+      providers?: Record<string, { baseUrl?: unknown }>;
+    } | null;
+    if (!parsed?.providers || typeof parsed.providers !== "object") {
+      return out;
+    }
+    for (const [provName, cfg] of Object.entries(parsed.providers)) {
+      if (cfg && typeof cfg.baseUrl === "string" && cfg.baseUrl.trim()) {
+        out.set(provName, cfg.baseUrl.trim());
+      }
+    }
+  } catch {
+    // Ignore malformed local models.json
+  }
+  return out;
+}
+
+function parsePiAvailableModels(
+  raw: unknown,
+  providerBaseUrls: ReadonlyMap<string, string> = new Map(),
+): PiDiscoveredModel[] {
   const obj = raw as { models?: unknown; data?: { models?: unknown } } | null;
   const rawList = Array.isArray(obj?.models)
     ? obj.models
@@ -124,6 +157,9 @@ function parsePiAvailableModels(raw: unknown): PiDiscoveredModel[] {
     if (seen.has(fullId)) continue;
     seen.add(fullId);
 
+    const directBaseUrl = typeof rec.baseUrl === "string" ? rec.baseUrl.trim() : "";
+    const baseUrl = directBaseUrl || (provider ? providerBaseUrls.get(provider) : undefined);
+
     const reasoning = rec.reasoning === true;
     const thinkingOptions: BackendModelDescriptor["thinkingOptions"] = reasoning
       ? ["low", "medium", "high"]
@@ -133,6 +169,7 @@ function parsePiAvailableModels(raw: unknown): PiDiscoveredModel[] {
       fullId,
       ...(provider ? { provider } : {}),
       modelId: rawId,
+      ...(baseUrl ? { baseUrl } : {}),
       descriptor: {
         id: fullId,
         label: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : fullId,
@@ -217,6 +254,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
   private readonly rpcTimeoutMs: number;
   private readonly spawnFn: SpawnProcessFn | undefined;
   private readonly probeOptions: ProbeCliBinaryOptions | undefined;
+  private readonly probeLoopbackFn: ProbeLoopbackFn | undefined;
 
   private readonly sessions = new Map<string, PiSessionState>();
   private discoveredModels: PiDiscoveredModel[] | null = null;
@@ -231,6 +269,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
     this.spawnFn = options.spawnFn;
     this.probeOptions = options.probeOptions;
+    this.probeLoopbackFn = options.probeLoopbackFn;
   }
 
   private getBaseCommand(): string {
@@ -278,8 +317,65 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
         id: "probe-models",
         timeoutMs: 8_000,
       });
-      this.discoveredModels = parsePiAvailableModels(modelsRes);
+      const providerBaseUrls = readPiProviderBaseUrls(env);
+      this.discoveredModels = parsePiAvailableModels(modelsRes, providerBaseUrls);
       const merged = mergePiModels(this.discoveredModels, this.provider.custom_models);
+
+      if (merged.length === 0) {
+        const detail =
+          "Pi CLI 已安装，但未检测到可用模型或认证凭证（请完成登录或配置 models.json）";
+        this.healthTracker?.setAvailability(this.provider.id, {
+          available: false,
+          authRequired: true,
+          version: binaryProbe.version,
+          detail,
+        });
+        return {
+          available: false,
+          authRequired: true,
+          version: binaryProbe.version,
+          modelsCount: 0,
+          detail,
+          capabilities: { ...PI_RPC_CAPABILITIES },
+          nativeQuota: null,
+        };
+      }
+
+      if (this.discoveredModels.length > 0 && this.provider.custom_models.length === 0) {
+        const uniqueUrls = Array.from(
+          new Set(
+            this.discoveredModels
+              .map((m) => m.baseUrl?.trim())
+              .filter((u): u is string => Boolean(u)),
+          ),
+        );
+        const allHaveBaseUrl = this.discoveredModels.every((m) => Boolean(m.baseUrl?.trim()));
+        if (allHaveBaseUrl && uniqueUrls.length > 0) {
+          const probes = await Promise.all(
+            uniqueUrls.map((url) => (this.probeLoopbackFn ?? probeLoopbackHttpReachability)(url)),
+          );
+          const allLoopback = probes.every((p) => p.isLoopback);
+          const anyReachable = probes.some((p) => p.reachable);
+          if (allLoopback && !anyReachable) {
+            const detail = `Pi 本地推理服务未启动或无法连接 (${probes.map((p) => p.hostPort).join(", ")})`;
+            this.healthTracker?.setAvailability(this.provider.id, {
+              available: false,
+              authRequired: false,
+              version: binaryProbe.version,
+              detail,
+            });
+            return {
+              available: false,
+              authRequired: false,
+              version: binaryProbe.version,
+              modelsCount: merged.length,
+              detail,
+              capabilities: { ...PI_RPC_CAPABILITIES },
+              nativeQuota: null,
+            };
+          }
+        }
+      }
 
       this.healthTracker?.setAvailability(this.provider.id, {
         available: true,

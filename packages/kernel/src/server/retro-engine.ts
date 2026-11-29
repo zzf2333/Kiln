@@ -36,7 +36,7 @@ function renderRetroMarkdown(report: TaskRetroReport): string {
     ``,
     `- **终态**: ${report.terminal_status} (${report.mode === "ai_enriched" ? "0-Token 扫描 + AI 深度归因" : "0-Token 事实提取"})`,
     `- **高信号判定**: ${report.high_signal ? `是 (${report.signals.join(", ")})` : "否（顺滑通过）"}`,
-    `- **关键指标**: 执行轮次=${m.total_runs} · 返工=${m.rework_rounds} · 门禁重试=${m.retries_count} · 审查打回=${m.review_rejections} · 验收失败=${m.accept_failures} · 升档=${m.escalations_count} · Steer=${m.steer_count} · 缓存命中=${(m.cache_hit_rate * 100).toFixed(1)}% · 费用=$${m.total_cost_usd.toFixed(4)}`,
+    `- **关键指标**: 执行轮次=${m.total_runs} · 返工=${m.rework_rounds} · 门禁重试=${m.retries_count} · 审查打回=${m.review_rejections} · 验收失败=${m.accept_failures} · 升档=${m.escalations_count} · 派发阻断=${m.dispatch_failures ?? 0} · 人工拍板=${m.human_decisions ?? 0} · Steer=${m.steer_count} · 缓存命中=${(m.cache_hit_rate * 100).toFixed(1)}% · 费用=$${m.total_cost_usd.toFixed(4)}`,
     ``,
     `## 核心结论`,
     report.summary,
@@ -143,6 +143,10 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
   const steerEvents = events.filter((e) => e.type === "steered");
   const steerCount = steerEvents.length;
   const contractUpdates = events.filter((e) => e.type === "contract_updated").length;
+  const dispatchFailures = events.filter(
+    (e) => e.type === "waiting" && e.reason === "dispatch_error",
+  ).length;
+  const humanDecisions = events.filter((e) => e.type === "decided").length;
 
   const usageTurns = store.listUsageTurns({ taskId });
   const pricing = store.readConfig("pricing");
@@ -156,7 +160,8 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
     reworkRounds === 0 &&
     retriesCount === 0 &&
     acceptFailures === 0 &&
-    escalationsCount === 0;
+    escalationsCount === 0 &&
+    dispatchFailures === 0;
 
   const signals: string[] = [];
   if (retriesCount >= 2) signals.push(`retries=${retriesCount}`);
@@ -289,6 +294,8 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
     track_escalated_to_l2: trackEscalatedToL2,
     steer_count: steerCount,
     contract_updates: contractUpdates,
+    dispatch_failures: dispatchFailures,
+    human_decisions: humanDecisions,
     first_pass: firstPass,
     cache_hit_rate: cacheHitRate,
     total_cost_usd: Number(usageSnap.costUsd.toFixed(6)),
@@ -300,7 +307,9 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
   const existingRetro = readYamlOptional(store.paths.retroYaml(taskId), TaskRetroReportSchema);
   const summary = highSignal
     ? `检测到 ${signals.length} 个高信号事件（${signals.join("、")}），已完成结构化根因提取并生成 ${savedProposals.length} 条改进提案。`
-    : `任务一次顺滑通过（${runDirs.length} 次执行，缓存命中 ${(cacheHitRate * 100).toFixed(1)}%），无需额外 AI 复盘。`;
+    : dispatchFailures > 0
+      ? `执行阶段一次通过（${runDirs.length} 次运行，缓存命中 ${(cacheHitRate * 100).toFixed(1)}%），期间曾经历 ${dispatchFailures} 次启动前派发阻断与 ${humanDecisions} 次人工恢复。`
+      : `任务一次顺滑通过（${runDirs.length} 次执行，缓存命中 ${(cacheHitRate * 100).toFixed(1)}%），无需额外 AI 复盘。`;
 
   const report = TaskRetroReportSchema.parse({
     schema_version: 1,

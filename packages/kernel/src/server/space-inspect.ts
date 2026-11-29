@@ -31,10 +31,12 @@ const execFileAsync = promisify(execFile);
 
 export class InvalidSpacePathError extends Error {
   readonly code = "invalid_repo_path";
+  readonly zhMessage: string;
 
-  constructor(message: string) {
+  constructor(message: string, zhMessage = message) {
     super(message);
     this.name = "InvalidSpacePathError";
+    this.zhMessage = zhMessage;
   }
 }
 
@@ -236,7 +238,10 @@ function detectSuggestedAcceptEntry(repoPath: string): AcceptEntryConfig | undef
 export async function inspectGitSpacePath(rawPath: string): Promise<InspectedSpaceInfo> {
   const expanded = expandTildePath(rawPath);
   if (expanded.length === 0) {
-    throw new InvalidSpacePathError("Repository path cannot be empty");
+    throw new InvalidSpacePathError(
+      "Space path cannot be empty",
+      "项目路径不能为空，请填写本地 Git 仓库目录或改选「本机 / 临时任务」",
+    );
   }
 
   const resolved = path.resolve(expanded);
@@ -244,10 +249,16 @@ export async function inspectGitSpacePath(rawPath: string): Promise<InspectedSpa
   try {
     stat = fs.statSync(resolved);
   } catch {
-    throw new InvalidSpacePathError(`Directory does not exist: ${resolved}`);
+    throw new InvalidSpacePathError(
+      `Directory does not exist: ${resolved}`,
+      `目录不存在：${resolved}（请检查路径拼写或目录是否已创建）`,
+    );
   }
   if (!stat.isDirectory()) {
-    throw new InvalidSpacePathError(`Path is not a directory: ${resolved}`);
+    throw new InvalidSpacePathError(
+      `Path is not a directory: ${resolved}`,
+      `所选路径不是文件夹：${resolved}`,
+    );
   }
 
   const canonicalInput = realpathCanonical(resolved);
@@ -265,13 +276,15 @@ export async function inspectGitSpacePath(rawPath: string): Promise<InspectedSpa
     topLevel = stdout.trim();
   } catch {
     throw new InvalidSpacePathError(
-      `Directory "${canonicalInput}" is not inside a Git repository（所选目录不是 Git 仓库；项目空间需要 Git 仓库以支持 worktree 隔离，若只需运行临时任务请改选「本机 / 临时任务」）`,
+      `Path is not inside a Git repository: ${canonicalInput}`,
+      `所选目录不是 Git 仓库：${canonicalInput}（项目空间需要 Git 仓库以支持 worktree 隔离，若只需运行临时任务请改选「本机 / 临时任务」）`,
     );
   }
 
   if (topLevel.length === 0) {
     throw new InvalidSpacePathError(
-      `Unable to resolve Git repository root for "${canonicalInput}"`,
+      `Failed to resolve Git repository root for: ${canonicalInput}`,
+      `无法解析 Git 仓库根目录：${canonicalInput}`,
     );
   }
 

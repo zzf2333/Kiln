@@ -229,5 +229,11 @@ export const SseEventSchema = z.discriminatedUnion("type", [
     detail: z.string().optional(),
     at: z.string().min(1),
   }),
+  z.object({
+    seq: z.number().int().nonnegative(),
+    type: z.literal("catalog.changed"),
+    scope: z.enum(["spaces", "drafts", "remote_devices"]),
+    at: z.string().min(1),
+  }),
 ]);
 export type SseEvent = z.infer<typeof SseEventSchema>;

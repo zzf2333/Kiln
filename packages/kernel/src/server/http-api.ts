@@ -959,6 +959,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         secure: isSecureRequest(c),
       }),
     );
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "remote_devices",
+      at: new Date().toISOString(),
+    });
     return c.json({
       ok: true,
       device: result.device,
@@ -971,6 +976,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     if (device) {
       remoteAuth.revokeDevice(device.id);
       revokedDeviceId = device.id;
+      sseHub.publish({
+        type: "catalog.changed",
+        scope: "remote_devices",
+        at: new Date().toISOString(),
+      });
     }
     c.header("Set-Cookie", formatClearSessionCookieHeader({ secure: isSecureRequest(c) }));
     return c.json({
@@ -1049,6 +1059,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
 
   app.delete("/api/remote/devices/:id", (c) => {
     const res = remoteAuth.revokeDevice(c.req.param("id"));
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "remote_devices",
+      at: new Date().toISOString(),
+    });
     return c.json({
       ok: true,
       revoked: true,
@@ -1059,6 +1074,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
 
   app.post("/api/remote/devices/revoke-all", (c) => {
     const res = remoteAuth.revokeAllDevices();
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "remote_devices",
+      at: new Date().toISOString(),
+    });
     return c.json({
       ok: true,
       revokedCount: res.revokedCount,
@@ -1542,6 +1562,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     });
 
     store.writeSpace(space);
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "spaces",
+      at: new Date().toISOString(),
+    });
     return c.json({ ok: true, space }, existed ? 200 : 201);
   });
 
@@ -1575,6 +1600,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     }
 
     store.deleteSpace(spaceId);
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "spaces",
+      at: new Date().toISOString(),
+    });
     return c.json({ ok: true, deleted: true, id: spaceId });
   });
 
@@ -2145,6 +2175,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   app.delete("/api/drafts/:id", (c) => {
     const { draftId } = requireExistingDraft(c.req.param("id"));
     store.deleteDraft(draftId);
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "drafts",
+      at: new Date().toISOString(),
+    });
     return c.json({
       ok: true,
       deleted: true,
@@ -2254,6 +2289,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     if (input.brief_markdown !== undefined) {
       store.writeDraftBrief(draftId, input.brief_markdown);
     }
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "drafts",
+      at: new Date().toISOString(),
+    });
     return c.json({ ok: true, draft: serializeDraftWithBrief(draft) }, existing ? 200 : 201);
   });
 
@@ -2373,6 +2413,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     if (created.state.status === "queued") {
       onTaskQueued?.(created.card.id);
     }
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "drafts",
+      at: new Date().toISOString(),
+    });
 
     return c.json(
       {
@@ -2406,6 +2451,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         cards: parsed.cards,
       },
     );
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "drafts",
+      at: new Date().toISOString(),
+    });
     return c.json(res, 201);
   });
 
@@ -2413,6 +2463,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     const { draftId } = requireExistingDraft(c.req.param("id"));
     const upload = await readAttachmentUploadPayload(c);
     const saved = saveDraftAttachment(store, draftId, upload);
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "drafts",
+      at: new Date().toISOString(),
+    });
     return c.json(
       {
         ok: true,
@@ -2426,6 +2481,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   app.delete("/api/drafts/:id/attachments/:attachmentId", (c) => {
     const { draftId } = requireExistingDraft(c.req.param("id"));
     const nextDraft = deleteDraftAttachment(store, draftId, c.req.param("attachmentId"));
+    sseHub.publish({
+      type: "catalog.changed",
+      scope: "drafts",
+      at: new Date().toISOString(),
+    });
     return c.json({
       ok: true,
       deleted: true,
@@ -3926,10 +3986,13 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
 
     const authenticatedDevice =
       listenerMode === "remote" ? authenticatedDevicesByRequest.get(c.req.raw) : undefined;
+    const includeCatalog = c.req.query("includeCatalog") === "1";
 
     const stream = sseHub.createEventStream({
       lastEventId,
       signal: c.req.raw.signal,
+      includeCatalog,
+      isRemote: listenerMode === "remote",
       ...(authenticatedDevice !== undefined ? { deviceId: authenticatedDevice.id } : {}),
     });
 
