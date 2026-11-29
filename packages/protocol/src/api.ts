@@ -366,6 +366,7 @@ export type UpdateTaskLimitsRequest = z.infer<typeof UpdateTaskLimitsRequestSche
 export const ImportGithubIssueRequestSchema = z.object({
   space: z.string().trim().min(1),
   issue: z.string().trim().min(1),
+  force_new: z.boolean().optional(),
 });
 export type ImportGithubIssueRequest = z.infer<typeof ImportGithubIssueRequestSchema>;
 

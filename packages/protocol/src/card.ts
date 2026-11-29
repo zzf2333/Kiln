@@ -719,6 +719,13 @@ export const AcceptVerificationReportSchema = z.object({
   scenarios: z.array(AcceptScenarioOutcomeSchema).default([]),
   console_errors_count: z.number().int().nonnegative().optional(),
   prepare_error: z.string().optional(),
+  command_error: z
+    .object({
+      command: z.string().min(1),
+      exit_code: z.number().int().nullable(),
+      detail: z.string(),
+    })
+    .optional(),
 });
 export type AcceptVerificationReport = z.infer<typeof AcceptVerificationReportSchema>;
 

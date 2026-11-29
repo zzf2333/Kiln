@@ -79,6 +79,10 @@ const RunEventBaseUnionSchema = z.discriminatedUnion("kind", [
     at: z.string().min(1),
     name: z.string().min(1),
     target: z.string().optional(),
+    phase: z.enum(["start", "end"]).optional(),
+    isError: z.boolean().optional(),
+    exitCode: z.number().int().optional(),
+    detail: z.string().optional(),
   }),
   z.object({
     kind: z.literal("file_write"),

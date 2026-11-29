@@ -1541,3 +1541,27 @@ export function applyAdvisorWorkflowPatch(
     resumeStage: flatPatched[k]!.stage,
   };
 }
+
+export type TaskAcceptanceMode = "none" | "human_approval" | "agent_verifier";
+
+/**
+ * Classifies how independent acceptance is configured for a task or frozen blueprint:
+ * Agent verifier (`agent_verifier`), human approval gate (`human_approval`), or disabled (`none`).
+ */
+export function describeTaskAcceptanceMode(input: {
+  track?: Track;
+  human_accept?: boolean;
+  workflow?: WorkflowBlueprint;
+}): TaskAcceptanceMode {
+  if (input.workflow !== undefined) {
+    const flat = flattenWorkflowSteps(input.workflow);
+    if (flat.some((step) => step.kind === "agent" && step.stage === "accept")) {
+      return "agent_verifier";
+    }
+    if (flat.some((step) => step.kind === "approval" && step.stage === "accept")) {
+      return "human_approval";
+    }
+    return "none";
+  }
+  return input.human_accept ? "human_approval" : "none";
+}
