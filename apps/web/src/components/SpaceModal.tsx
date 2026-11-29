@@ -1,5 +1,6 @@
 import { Dialog } from "radix-ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ApiError } from "../api/client";
 import type {
   AcceptEntryConfig,
   AcceptEntryKind,
@@ -91,6 +92,12 @@ export function SpaceModal() {
   const [quickBusyPath, setQuickBusyPath] = useState<string | null>(null);
   const [inspectInfo, setInspectInfo] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<{
+    message: string;
+    code?: string;
+    rawMessage?: string;
+  } | null>(null);
+  const repoPathInputRef = useRef<HTMLInputElement | null>(null);
   const [suggestedAcceptEntry, setSuggestedAcceptEntry] = useState<AcceptEntryConfig | null>(null);
   const [acceptKind, setAcceptKind] = useState<AcceptEntryKind>("none");
   const [acceptPrepareCmd, setAcceptPrepareCmd] = useState("");
@@ -130,11 +137,29 @@ export function SpaceModal() {
     }
   };
 
+  const captureSpaceError = (err: unknown, fallback: string): void => {
+    const message = err instanceof Error ? err.message : fallback;
+    const code = err instanceof ApiError ? err.code : undefined;
+    const rawMessage =
+      err instanceof ApiError && typeof err.payload?.raw_message === "string"
+        ? err.payload.raw_message
+        : err instanceof Error
+          ? err.message
+          : undefined;
+    setErrorMsg(message);
+    setErrorDetail({
+      message,
+      ...(code ? { code } : {}),
+      ...(rawMessage ? { rawMessage } : {}),
+    });
+  };
+
   const runInspect = async (targetPath: string, resetTouched = false): Promise<void> => {
     const raw = targetPath.trim();
     if (!raw) return;
     setInspectBusy(true);
     setErrorMsg(null);
+    setErrorDetail(null);
     setInspectInfo(null);
     try {
       const info = await store.inspectSpace(raw);
@@ -159,7 +184,7 @@ export function SpaceModal() {
         }）`,
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "识别 Git 仓库失败");
+      captureSpaceError(err, "识别 Git 仓库失败");
     } finally {
       setInspectBusy(false);
     }
@@ -170,6 +195,7 @@ export function SpaceModal() {
     setSearchQuery("");
     setInspectInfo(null);
     setErrorMsg(null);
+    setErrorDetail(null);
     setInspectBusy(false);
     setSaveBusy(false);
     setQuickBusyPath(null);
@@ -247,10 +273,11 @@ export function SpaceModal() {
     if (quickBusyPath || saveBusy) return;
     setQuickBusyPath(repo.repo_path);
     setErrorMsg(null);
+    setErrorDetail(null);
     try {
       await store.quickAddDiscoveredRepo(repo);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "添加项目空间失败");
+      captureSpaceError(err, "添加项目空间失败");
     } finally {
       setQuickBusyPath(null);
     }
@@ -349,6 +376,7 @@ export function SpaceModal() {
 
     setSaveBusy(true);
     setErrorMsg(null);
+    setErrorDetail(null);
     try {
       await store.saveSpace(cleanId, {
         name: cleanName,
@@ -363,7 +391,7 @@ export function SpaceModal() {
         ...(hasScripts ? { scripts: cleanScripts } : {}),
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "保存项目空间失败");
+      captureSpaceError(err, "保存项目空间失败");
     } finally {
       setSaveBusy(false);
     }
@@ -536,6 +564,7 @@ export function SpaceModal() {
                 <label htmlFor="spaceRepoPath">仓库路径</label>
                 <div className="modal-row">
                   <input
+                    ref={repoPathInputRef}
                     id="spaceRepoPath"
                     aria-label="仓库路径"
                     className="input mono"
@@ -562,9 +591,51 @@ export function SpaceModal() {
 
               {inspectInfo ? <p className="modal-ok">{inspectInfo}</p> : null}
               {errorMsg ? (
-                <p className="warn-line" role="alert" style={{ marginTop: "0" }}>
-                  {errorMsg}
-                </p>
+                <div style={{ marginTop: "0" }}>
+                  <p className="warn-line" role="alert" style={{ marginTop: "0" }}>
+                    {errorMsg}
+                  </p>
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: "8px",
+                      flexWrap: "wrap",
+                      marginTop: "6px",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        repoPathInputRef.current?.focus();
+                      }}
+                    >
+                      聚焦修改路径
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        store.closeSpaceModal();
+                        store.go("intake");
+                      }}
+                    >
+                      改去本机临时任务
+                    </button>
+                  </div>
+                  <details
+                    className="decision-raw-details muted"
+                    data-space-tech-details="true"
+                    style={{ marginTop: "6px", fontSize: "12px" }}
+                  >
+                    <summary style={{ cursor: "pointer" }}>展开技术详情</summary>
+                    <div className="mono" style={{ marginTop: "4px", whiteSpace: "pre-wrap" }}>
+                      {`error=${errorDetail?.code ?? "invalid_space_path"}\n${
+                        errorDetail?.rawMessage ?? errorMsg
+                      }\n目标配置文件：spaces/${spaceId.trim() || "<id>"}.yaml`}
+                    </div>
+                  </details>
+                </div>
               ) : null}
 
               <div className="modal-grid">

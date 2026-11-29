@@ -1,8 +1,10 @@
 import { useState } from "react";
 import {
+  describeTaskAcceptanceMode,
   extractWorkflowToggles,
   flattenWorkflowSteps,
   validateBlueprintAgainstRoster,
+  type DraftCard,
   type Priority,
   type Track,
   type WorkflowAgentNode,
@@ -21,7 +23,12 @@ import { MarkdownContent } from "../components/MarkdownContent";
 import { RosterRolePicker } from "../components/RosterRolePicker";
 import { SplitCardsPanel } from "../components/SplitCardsPanel";
 import { ViewFrame } from "../components/ViewFrame";
-import { WORKFLOW_PRESET_LABEL, fmtTime, stageMeta } from "../state/format";
+import {
+  WORKFLOW_PRESET_LABEL,
+  fmtTime,
+  formatAcceptanceModeSummary,
+  stageMeta,
+} from "../state/format";
 import { diagnoseIntakeReadiness, diagnoseWorkflowExecutionReadiness } from "../state/readiness";
 import {
   getProjectSpaces,
@@ -62,6 +69,13 @@ export function IntakeView() {
   const [ghIssueInput, setGhIssueInput] = useState("");
   const [ghBusy, setGhBusy] = useState(false);
   const [ghError, setGhError] = useState<string | null>(null);
+  const [ghDuplicateDraft, setGhDuplicateDraft] = useState<{
+    draft: DraftCard & { brief_markdown?: string };
+    repo: string;
+    number: number;
+    issueText: string;
+    spaceId: string;
+  } | null>(null);
 
   const {
     intakeDraftId,
@@ -167,8 +181,13 @@ export function IntakeView() {
       wfToggles.hostTwoPhase ? "验真(仅暂存)" : "验真",
     );
   }
+  const acceptModeDesc = formatAcceptanceModeSummary(
+    describeTaskAcceptanceMode({ workflow: effectiveWorkflow }),
+  );
   if (wfToggles.includeAccept) {
-    workflowPreviewParts.push(wfToggles.acceptMode === "approval" ? "人工验收" : "独立验收");
+    workflowPreviewParts.push(
+      wfToggles.acceptMode === "approval" ? "独立验收（人工审批）" : "独立验收（Agent）",
+    );
   }
   if (wfToggles.deliverApproval) {
     workflowPreviewParts.push("交付审批");
@@ -450,12 +469,24 @@ export function IntakeView() {
                 onClick={async () => {
                   setGhBusy(true);
                   setGhError(null);
+                  setGhDuplicateDraft(null);
+                  const issueText = ghIssueInput.trim();
                   try {
                     const res = await importGithubIssue({
                       space: selectedProject.id,
-                      issue: ghIssueInput.trim(),
+                      issue: issueText,
                     });
                     await store.bootstrap();
+                    if (res.duplicate) {
+                      setGhDuplicateDraft({
+                        draft: res.draft,
+                        repo: res.issue.repo,
+                        number: res.issue.number,
+                        issueText,
+                        spaceId: selectedProject.id,
+                      });
+                      return;
+                    }
                     await store.loadDraftIntoIntake(res.draft);
                     setGhOpen(false);
                     setGhIssueInput("");
@@ -470,6 +501,66 @@ export function IntakeView() {
                 {ghBusy ? "导入中…" : "导入"}
               </button>
               {ghError ? <span className="retro-err">{ghError}</span> : null}
+              {ghDuplicateDraft ? (
+                <div
+                  className="draft-exec-warn"
+                  data-gh-duplicate-prompt="true"
+                  style={{ width: "100%", marginTop: "6px" }}
+                >
+                  <span>
+                    Issue {ghDuplicateDraft.repo}#{ghDuplicateDraft.number} 已有对应草稿「
+                    {ghDuplicateDraft.draft.title || ghDuplicateDraft.draft.id}」（
+                    {ghDuplicateDraft.draft.id}）。
+                  </span>
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-light"
+                      onClick={async () => {
+                        const target = ghDuplicateDraft;
+                        setGhDuplicateDraft(null);
+                        await store.loadDraftIntoIntake(target.draft);
+                        setGhOpen(false);
+                        setGhIssueInput("");
+                        store.showToast(`已打开已有草稿 ${target.draft.id}`);
+                      }}
+                    >
+                      直接打开已有草稿
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={ghBusy}
+                      onClick={async () => {
+                        const target = ghDuplicateDraft;
+                        setGhBusy(true);
+                        setGhError(null);
+                        try {
+                          const forced = await importGithubIssue({
+                            space: target.spaceId,
+                            issue: target.issueText,
+                            force_new: true,
+                          });
+                          await store.bootstrap();
+                          await store.loadDraftIntoIntake(forced.draft);
+                          setGhDuplicateDraft(null);
+                          setGhOpen(false);
+                          setGhIssueInput("");
+                          store.showToast(
+                            `已另建新草稿 ${forced.draft.id}（${forced.issue.repo}#${forced.issue.number}）`,
+                          );
+                        } catch (err) {
+                          setGhError(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setGhBusy(false);
+                        }
+                      }}
+                    >
+                      仍另建新草稿
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -1018,7 +1109,9 @@ export function IntakeView() {
                             onClick={() =>
                               store.updateIntakeWorkflowToggles({
                                 includeAccept: !wfToggles.includeAccept,
-                                acceptMode: wfToggles.acceptMode ?? "verifier",
+                                acceptMode: !wfToggles.includeAccept
+                                  ? "verifier"
+                                  : wfToggles.acceptMode,
                               })
                             }
                           >
@@ -1064,6 +1157,50 @@ export function IntakeView() {
                                   {n} 轮
                                 </button>
                               ))}
+                            </div>
+                          </div>
+                        ) : null}
+
+                        {wfToggles.includeAccept ? (
+                          <div className="bp-rounds">
+                            <span className="bp-rounds-label">验收方式</span>
+                            <div
+                              className="seg seg-wrap"
+                              role="radiogroup"
+                              aria-label="独立验收方式"
+                            >
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={(wfToggles.acceptMode ?? "verifier") === "verifier"}
+                                data-accept-mode="verifier"
+                                className={
+                                  (wfToggles.acceptMode ?? "verifier") === "verifier" ? "on" : ""
+                                }
+                                onClick={() =>
+                                  store.updateIntakeWorkflowToggles({
+                                    includeAccept: true,
+                                    acceptMode: "verifier",
+                                  })
+                                }
+                              >
+                                Agent 独立验收
+                              </button>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={wfToggles.acceptMode === "approval"}
+                                data-accept-mode="approval"
+                                className={wfToggles.acceptMode === "approval" ? "on" : ""}
+                                onClick={() =>
+                                  store.updateIntakeWorkflowToggles({
+                                    includeAccept: true,
+                                    acceptMode: "approval",
+                                  })
+                                }
+                              >
+                                人工审批验收
+                              </button>
                             </div>
                           </div>
                         ) : null}
@@ -1422,6 +1559,18 @@ export function IntakeView() {
           </div>
 
           <div className="draft-foot">
+            <div
+              className="muted"
+              data-intake-accept-summary="true"
+              style={{
+                fontSize: "11.5px",
+                lineHeight: 1.45,
+                marginBottom: "6px",
+              }}
+            >
+              <b>验收模式：</b>
+              {acceptModeDesc.label} · {acceptModeDesc.detail}
+            </div>
             {!projectBlocked && rosterValidation.ok && execReadiness.status === "blocked" ? (
               <div className="draft-exec-warn" data-exec-readiness={execReadiness.reason}>
                 <span>{execReadiness.message}</span>

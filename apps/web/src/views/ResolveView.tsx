@@ -246,6 +246,7 @@ export function ResolveView() {
           <div className="resolve-panel" style={{ paddingTop: "12px" }}>
             <DecisionBox
               decision={pendingDecision}
+              currentAcceptCmd={detail?.card.contract.accept_cmd}
               onSubmit={(payload) => store.submitDecision(taskId, payload)}
             />
             <HostStagedDiffSection detail={detail} />

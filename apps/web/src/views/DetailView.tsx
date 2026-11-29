@@ -1,6 +1,6 @@
 import { Dialog } from "radix-ui";
 import { useEffect, useState } from "react";
-import type { GateReport, StageId } from "@kiln/protocol/web";
+import { describeTaskAcceptanceMode, type GateReport, type StageId } from "@kiln/protocol/web";
 import {
   acceptEvidenceUrl,
   fetchAcceptServiceLog,
@@ -45,6 +45,7 @@ import {
   fmtTime,
   fmtTokens,
   fmtUsd,
+  formatAcceptanceModeSummary,
   getPipelineStages,
   heatOf,
   isSafeHttpOrPaseoUrl,
@@ -65,6 +66,72 @@ interface NormalizedRun {
   visualState: RunVisualState;
   executorLabel: string;
   outLabel: string;
+}
+
+type RunToolEvent = Extract<TaskRunDetail["events"][number], { kind: "tool" }>;
+
+interface ObservedToolSummary {
+  shellToolCalls: number;
+  mcpToolCalls: number;
+  writePaths: string[];
+  failedToolEnds: RunToolEvent[];
+  repeatedFailure: { name: string; count: number } | null;
+}
+
+/**
+ * Summarize kernel-observed tool & confirmed write telemetry strictly from run events,
+ * keeping failed edit/tool attempts separate from confirmed `file_write` events.
+ */
+function summarizeObservedRunTools(
+  events: readonly TaskRunDetail["events"][number][],
+): ObservedToolSummary {
+  let shellToolCalls = 0;
+  let mcpToolCalls = 0;
+  const writePathSet = new Set<string>();
+  const failedToolEnds: RunToolEvent[] = [];
+  let streakName: string | null = null;
+  let streakCount = 0;
+  let bestRepeated: { name: string; count: number } | null = null;
+
+  for (const ev of events) {
+    if (ev.kind === "file_write") {
+      if (ev.path.trim()) writePathSet.add(ev.path.trim());
+      continue;
+    }
+    if (ev.kind !== "tool") continue;
+    const isStart = ev.phase === "start";
+    const isEnd = ev.phase === "end";
+    if (!isEnd) {
+      if (/(?:^|\.|__)(?:wb_|mcp)/i.test(ev.name)) {
+        mcpToolCalls += 1;
+      } else {
+        shellToolCalls += 1;
+      }
+    }
+    if (isEnd && ev.isError) {
+      failedToolEnds.push(ev);
+      if (streakName === ev.name) {
+        streakCount += 1;
+      } else {
+        streakName = ev.name;
+        streakCount = 1;
+      }
+      if (streakCount >= 3 && (!bestRepeated || streakCount > bestRepeated.count)) {
+        bestRepeated = { name: ev.name, count: streakCount };
+      }
+    } else if (isEnd && !isStart && !ev.isError) {
+      streakName = null;
+      streakCount = 0;
+    }
+  }
+
+  return {
+    shellToolCalls,
+    mcpToolCalls,
+    writePaths: Array.from(writePathSet),
+    failedToolEnds,
+    repeatedFailure: bestRepeated,
+  };
 }
 
 function parseStageFromDir(dirName: string): StageId {
@@ -1005,6 +1072,53 @@ export function DetailView() {
             null;
           const validImages =
             latestReport?.evidence_files.filter((ev) => ev.valid && ev.kind === "image") ?? [];
+          const acceptMode = describeTaskAcceptanceMode({
+            track: card.track,
+            human_accept: card.contract.human_accept,
+            workflow: card.workflow,
+          });
+          const acceptModeDesc = formatAcceptanceModeSummary(acceptMode);
+          let latestGate: GateReport | undefined;
+          for (let i = detail.runs.length - 1; i >= 0; i -= 1) {
+            const g = detail.runs[i]?.gate;
+            if (g) {
+              latestGate = g;
+              break;
+            }
+          }
+          const latestReviewRun = [...normalizedRuns].reverse().find((r) => r.stage === "review");
+          const hasReviewStage = pipelineStages.includes("review");
+          const gateMatrixStatus = latestGate
+            ? latestGate.accept_exit_code === 0 && latestGate.schema_ok && latestGate.scope_ok
+              ? "通过"
+              : `失败 (exit ${latestGate.accept_exit_code})`
+            : "待执行";
+          const reviewMatrixStatus = !hasReviewStage
+            ? "未启用"
+            : !latestReviewRun
+              ? "待执行"
+              : latestReviewRun.visualState === "done"
+                ? "已审查"
+                : latestReviewRun.visualState === "active"
+                  ? "进行中"
+                  : "待决策/退回";
+          const acceptMatrixStatus = latestReport?.command_error
+            ? "命令执行异常"
+            : latestReport
+              ? latestReport.verdict === "pass" && latestReport.gate_ok
+                ? "通过"
+                : latestReport.verdict === "blocked"
+                  ? "已拦截（防假门禁）"
+                  : "未通过"
+              : acceptMode === "human_approval"
+                ? taskState.status === "waiting" && taskState.stage === "accept"
+                  ? "等待人工审批"
+                  : taskState.status === "done"
+                    ? "已审批通过"
+                    : "待人工审批"
+                : acceptMode === "none"
+                  ? "仅门禁核验"
+                  : "待执行";
 
           const openEvidenceLightbox = (
             runDir: string,
@@ -1058,6 +1172,45 @@ export function DetailView() {
 
           return (
             <>
+              <section
+                className="accept-svc-bar"
+                data-accept-matrix="true"
+                aria-label="验真与验收矩阵"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                  gap: "8px",
+                }}
+              >
+                <div className="accept-svc-pill" style={{ justifyContent: "space-between" }}>
+                  <span>隔离门禁（verify）</span>
+                  <span
+                    className={`chip ${latestGate && gateMatrixStatus === "通过" ? "is-ok" : ""}`}
+                  >
+                    {gateMatrixStatus}
+                  </span>
+                </div>
+                <div className="accept-svc-pill" style={{ justifyContent: "space-between" }}>
+                  <span>代码审查（review）</span>
+                  <span className="chip">{reviewMatrixStatus}</span>
+                </div>
+                <div className="accept-svc-pill" style={{ justifyContent: "space-between" }}>
+                  <span>验收：{acceptModeDesc.label}</span>
+                  <span
+                    className={`chip ${
+                      acceptMatrixStatus === "通过" || acceptMatrixStatus === "已审批通过"
+                        ? "is-ok"
+                        : acceptMatrixStatus === "命令执行异常" ||
+                            acceptMatrixStatus === "已拦截（防假门禁）" ||
+                            acceptMatrixStatus === "未通过"
+                          ? "is-bad"
+                          : ""
+                    }`}
+                  >
+                    {acceptMatrixStatus}
+                  </span>
+                </div>
+              </section>
               {displayedServices.length > 0 ? (
                 <section className="accept-svc-bar" aria-label="被测服务状态">
                   <div className="accept-svc-pills">
@@ -1138,16 +1291,20 @@ export function DetailView() {
                       </b>
                       <span
                         className={`chip ${
-                          latestReport.verdict === "pass" && latestReport.gate_ok
+                          !latestReport.command_error &&
+                          latestReport.verdict === "pass" &&
+                          latestReport.gate_ok
                             ? "is-ok"
                             : "is-bad"
                         }`}
                       >
-                        {latestReport.verdict === "pass" && latestReport.gate_ok
-                          ? "真实验收通过"
-                          : latestReport.verdict === "blocked"
-                            ? "防假验收拦截"
-                            : "验收未通过"}
+                        {latestReport.command_error
+                          ? "命令执行异常"
+                          : latestReport.verdict === "pass" && latestReport.gate_ok
+                            ? "真实验收通过"
+                            : latestReport.verdict === "blocked"
+                              ? "防假验收拦截"
+                              : "验收未通过"}
                       </span>
                       {latestReport.entry_mode ? (
                         <span className="chip">{latestReport.entry_mode}</span>
@@ -1170,6 +1327,20 @@ export function DetailView() {
                     ) : null}
                   </div>
 
+                  {latestReport.command_error ? (
+                    <div
+                      className="warn-line"
+                      data-accept-command-error="true"
+                      style={{ marginTop: "8px" }}
+                    >
+                      验收命令执行异常（{latestReport.command_error.command}
+                      {typeof latestReport.command_error.exit_code === "number"
+                        ? ` · exit=${latestReport.command_error.exit_code}`
+                        : ""}
+                      ）：{latestReport.command_error.detail}
+                    </div>
+                  ) : null}
+
                   {latestReport.scenarios.length > 0 ? (
                     <div className="accept-scenario-list">
                       {latestReport.scenarios.map((sc, sIdx) => (
@@ -1181,6 +1352,28 @@ export function DetailView() {
                           title={sc.note}
                         >
                           {sc.status === "pass" ? "✓" : sc.status === "fail" ? "✕" : "-"} {sc.name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {latestReport.evidence_files.length > 0 ? (
+                    <div
+                      data-accept-evidence-files="true"
+                      style={{
+                        display: "flex",
+                        gap: "6px",
+                        flexWrap: "wrap",
+                        marginTop: "6px",
+                      }}
+                    >
+                      {latestReport.evidence_files.map((ev) => (
+                        <span
+                          key={`ev-meta-${ev.rel_path}`}
+                          className={`chip mono ${ev.valid ? "is-ok" : "is-bad"}`}
+                          title={ev.error}
+                        >
+                          {ev.rel_path} · {ev.valid ? "有效" : `无效(${ev.error ?? "校验失败"})`}
                         </span>
                       ))}
                     </div>
@@ -1527,6 +1720,7 @@ export function DetailView() {
                     {taskState.status === "waiting" && pendingDecision ? (
                       <DecisionBox
                         decision={pendingDecision}
+                        currentAcceptCmd={card.contract.accept_cmd}
                         onSubmit={(payload) => store.submitDecision(card.id, payload)}
                         onOpenResolve={() => store.openResolve(card.id)}
                       />
@@ -1883,6 +2077,101 @@ export function DetailView() {
                           </div>
                         ) : null}
 
+                        {(() => {
+                          const toolSummary = summarizeObservedRunTools(selectedRun.raw.events);
+                          const hasAnyTool =
+                            toolSummary.shellToolCalls > 0 ||
+                            toolSummary.mcpToolCalls > 0 ||
+                            toolSummary.writePaths.length > 0 ||
+                            toolSummary.failedToolEnds.length > 0;
+                          if (!hasAnyTool) return null;
+                          return (
+                            <div className="block" data-observed-tool-trace="true">
+                              <h4>内核观测工具轨迹（事件流实测）</h4>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: "6px",
+                                  flexWrap: "wrap",
+                                  marginBottom: "6px",
+                                }}
+                              >
+                                {toolSummary.shellToolCalls === 0 &&
+                                toolSummary.mcpToolCalls > 0 ? (
+                                  <span className="chip">
+                                    仅调用 MCP 工具，未执行本机 Shell 命令（MCP{" "}
+                                    {toolSummary.mcpToolCalls} 次）
+                                  </span>
+                                ) : toolSummary.shellToolCalls === 0 &&
+                                  toolSummary.mcpToolCalls === 0 ? (
+                                  <span className="chip">未观测到任何工具调用</span>
+                                ) : (
+                                  <span className="chip">
+                                    Shell/工作区工具 {toolSummary.shellToolCalls} 次 · MCP{" "}
+                                    {toolSummary.mcpToolCalls} 次
+                                  </span>
+                                )}
+                                <span
+                                  className={`chip ${
+                                    toolSummary.writePaths.length > 0 ? "is-ok" : ""
+                                  }`}
+                                  title={toolSummary.writePaths.join(", ")}
+                                >
+                                  实际写入文件 {toolSummary.writePaths.length} 个
+                                </span>
+                                {toolSummary.failedToolEnds.length > 0 ? (
+                                  <span className="chip is-bad">
+                                    工具执行失败 {toolSummary.failedToolEnds.length} 次
+                                  </span>
+                                ) : null}
+                              </div>
+                              {toolSummary.writePaths.length > 0 ? (
+                                <div className="muted mono" style={{ fontSize: "11.5px" }}>
+                                  已确认写入：{toolSummary.writePaths.join("、")}
+                                </div>
+                              ) : null}
+                              {toolSummary.repeatedFailure ? (
+                                <div
+                                  className="warn-line"
+                                  data-repeated-tool-failure="true"
+                                  style={{ marginTop: "6px" }}
+                                >
+                                  检测到工具 {toolSummary.repeatedFailure.name} 连续失败{" "}
+                                  {toolSummary.repeatedFailure.count}{" "}
+                                  次，请重点核查下方失败详情与门禁实测。
+                                </div>
+                              ) : null}
+                              {toolSummary.failedToolEnds.length > 0 ? (
+                                <details
+                                  data-failed-tools-details="true"
+                                  style={{ marginTop: "6px", fontSize: "12px" }}
+                                >
+                                  <summary style={{ cursor: "pointer" }}>
+                                    查看失败工具详情（{toolSummary.failedToolEnds.length}）
+                                  </summary>
+                                  <div
+                                    className="code"
+                                    style={{ marginTop: "4px", whiteSpace: "pre-wrap" }}
+                                  >
+                                    {toolSummary.failedToolEnds
+                                      .map((ev) => {
+                                        const exitPart =
+                                          typeof ev.exitCode === "number"
+                                            ? ` exit=${ev.exitCode}`
+                                            : "";
+                                        const targetPart = ev.target ? ` -> ${ev.target}` : "";
+                                        return `${ev.name}${targetPart}${exitPart}${
+                                          ev.detail ? `: ${ev.detail}` : ""
+                                        }`;
+                                      })
+                                      .join("\n")}
+                                  </div>
+                                </details>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
+
                         {selectedRun.raw.receipt
                           ? (() => {
                               const { metaLines, body } = splitFrontmatter(selectedRun.raw.receipt);
@@ -1936,7 +2225,14 @@ export function DetailView() {
                                       return `[session] ${ev.providerSessionId}${ev.providerSessionPath ? ` (${ev.providerSessionPath})` : ""}`;
                                     }
                                     if (ev.kind === "tool") {
-                                      return `[tool] ${ev.name}${ev.target ? ` -> ${ev.target}` : ""}`;
+                                      const phaseTag = ev.phase ? `:${ev.phase}` : "";
+                                      const errTag = ev.isError ? ":error" : "";
+                                      const exitTag =
+                                        typeof ev.exitCode === "number"
+                                          ? ` (exit=${ev.exitCode})`
+                                          : "";
+                                      const detailTag = ev.detail ? ` — ${ev.detail}` : "";
+                                      return `[tool${phaseTag}${errTag}] ${ev.name}${ev.target ? ` -> ${ev.target}` : ""}${exitTag}${detailTag}`;
                                     }
                                     if (ev.kind === "file_write") {
                                       return `[write] ${ev.path}`;

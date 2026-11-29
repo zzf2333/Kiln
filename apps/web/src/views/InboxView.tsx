@@ -1,5 +1,5 @@
 import { PRIORITY_RANK } from "@kiln/protocol/web";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DecisionBox } from "../components/DecisionBox";
 import { InboxIcon } from "../components/Icons";
 import { MarkdownContent } from "../components/MarkdownContent";
@@ -21,6 +21,17 @@ export function InboxView() {
 
   const selectedTask = waitingTasks.find((t) => t.id === selectedTaskId) ?? waitingTasks[0] ?? null;
   const selectedDecision = selectedTask ? decisionByTask.get(selectedTask.id) : undefined;
+  const selectedTaskDetail = selectedTask ? state.taskDetails[selectedTask.id] : undefined;
+
+  useEffect(() => {
+    if (
+      selectedTask &&
+      selectedDecision?.reason === "accept_command_execution_error" &&
+      !state.taskDetails[selectedTask.id]
+    ) {
+      void store.loadTaskDetail(selectedTask.id);
+    }
+  }, [selectedTask?.id, selectedDecision?.reason, state.taskDetails, store]);
 
   return (
     <ViewFrame
@@ -107,6 +118,7 @@ export function InboxView() {
               {selectedDecision ? (
                 <DecisionBox
                   decision={selectedDecision}
+                  currentAcceptCmd={selectedTaskDetail?.card.contract.accept_cmd}
                   onSubmit={(payload) => store.submitDecision(selectedTask.id, payload)}
                   onOpenResolve={() => store.openResolve(selectedTask.id)}
                 />

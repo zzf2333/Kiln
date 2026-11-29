@@ -129,7 +129,11 @@ import type {
   UpsertSpacePayload,
   UsageSnapshot,
 } from "../api/types";
-import { diagnoseIntakeReadiness, type ReadinessActionTarget } from "./readiness";
+import {
+  diagnoseIntakeReadiness,
+  planSingleProviderWorkflowInit,
+  type ReadinessActionTarget,
+} from "./readiness";
 import {
   applyThemeToDocument,
   readStoredThemePreference,
@@ -404,6 +408,8 @@ export interface KilnStoreState {
   liveTotals: { costUsd: number; tokPerSec: number } | null;
   sseStatus: "connecting" | "connected" | "reconnecting" | "closed";
   lastConnectedAt: string | null;
+  lastSyncedAt: string | null;
+  lastReconnectError: string | null;
   networkOffline: boolean;
   retryingConnection: boolean;
 
@@ -1189,6 +1195,7 @@ export class KilnWebStore {
   private readonly listeners = new Set<() => void>();
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private sseCleanup: (() => void) | null = null;
+  private networkListenersCleanup: (() => void) | null = null;
   private refreshInFlight: Promise<void> | null = null;
   private refreshQueued = false;
   private mutationEpoch = 0;
@@ -1262,6 +1269,8 @@ export class KilnWebStore {
       liveTotals: null,
       sseStatus: "connecting",
       lastConnectedAt: null,
+      lastSyncedAt: null,
+      lastReconnectError: null,
       networkOffline: false,
       retryingConnection: false,
 
@@ -1372,20 +1381,45 @@ export class KilnWebStore {
       this.sseCleanup = null;
       cleanup();
     }
+    if (this.networkListenersCleanup) {
+      const cleanup = this.networkListenersCleanup;
+      this.networkListenersCleanup = null;
+      cleanup();
+    }
   }
 
   private connectSse(): void {
     this.disconnectSse();
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      const onOffline = () => {
+        this.setState({ networkOffline: true, lastReconnectError: null });
+      };
+      const onOnline = () => {
+        if (this.state.authAuthenticated && this.state.bootstrapLoaded) {
+          void this.retryConnection();
+        }
+      };
+      window.addEventListener("offline", onOffline);
+      window.addEventListener("online", onOnline);
+      this.networkListenersCleanup = () => {
+        window.removeEventListener("offline", onOffline);
+        window.removeEventListener("online", onOnline);
+      };
+    }
     this.setState({ sseStatus: "connecting" });
     this.sseCleanup = subscribeSseEvents({
       onEvent: (event) => this.handleSseEvent(event),
       onStatusChange: (sseStatus) => {
         if (sseStatus === "connected") {
+          const wasOffline = this.state.networkOffline || this.state.sseStatus === "reconnecting";
           this.setState({
             sseStatus,
             lastConnectedAt: new Date().toISOString(),
-            networkOffline: false,
+            ...(!wasOffline ? { networkOffline: false, lastReconnectError: null } : {}),
           });
+          if (wasOffline && this.state.bootstrapLoaded) {
+            void this.bootstrap();
+          }
         } else if (sseStatus === "reconnecting") {
           this.setState({ sseStatus, networkOffline: true });
           if (this.state.authMode === "remote" && this.state.authAuthenticated) {
@@ -1813,13 +1847,17 @@ export class KilnWebStore {
             ++this.providerStatusesEpoch;
           }
 
+          const syncedNowIso = new Date().toISOString();
           this.setState({
             bootstrapping: false,
             bootstrapLoaded: true,
             bootstrapError: null,
             daemonVersion: data.version ?? null,
-            lastConnectedAt: new Date().toISOString(),
-            ...(this.state.sseStatus !== "reconnecting" ? { networkOffline: false } : {}),
+            lastConnectedAt: syncedNowIso,
+            lastSyncedAt: syncedNowIso,
+            ...(this.state.sseStatus !== "reconnecting"
+              ? { networkOffline: false, lastReconnectError: null }
+              : {}),
             tasks: data.tasks ?? [],
             pendingDecisions: data.pendingDecisions ?? [],
             drafts: nextDrafts,
@@ -1895,7 +1933,14 @@ export class KilnWebStore {
           err.status === 504;
         this.setState({
           bootstrapping: false,
-          ...(isOfflineError ? { networkOffline: true } : {}),
+          ...(isOfflineError
+            ? {
+                networkOffline: true,
+                ...(this.state.bootstrapLoaded
+                  ? { lastReconnectError: "重连后服务器仍不可达，当前继续展示上次同步状态" }
+                  : {}),
+              }
+            : {}),
           ...(!this.state.bootstrapLoaded
             ? {
                 bootstrapError: err instanceof Error ? err.message : "加载工作台失败",
@@ -2565,6 +2610,10 @@ export class KilnWebStore {
         taskDetails: nextDetails,
         taskDetailLoading: false,
         taskDetailError: null,
+        lastSyncedAt: new Date().toISOString(),
+        ...(this.state.sseStatus !== "reconnecting"
+          ? { networkOffline: false, lastReconnectError: null }
+          : {}),
       };
       let taskStatusChanged = false;
       const existingIdx = this.state.tasks.findIndex((t) => t.id === taskId);
@@ -2610,9 +2659,20 @@ export class KilnWebStore {
         void this.bootstrap();
       }
     } catch (err) {
+      const isOfflineError =
+        !(err instanceof ApiError) ||
+        err.status === 502 ||
+        err.status === 503 ||
+        err.status === 504;
       this.setState({
         taskDetailLoading: false,
         taskDetailError: err instanceof Error ? err.message : "加载任务详情失败",
+        ...(isOfflineError
+          ? {
+              networkOffline: true,
+              lastReconnectError: "无法连接服务器，当前显示上次同步详情",
+            }
+          : {}),
       });
     }
   }
@@ -4686,6 +4746,26 @@ export class KilnWebStore {
       this.setState({ providerTestBusyId: null });
       this.showToast(err instanceof Error ? err.message : `检测 ${providerId} 失败`);
     }
+  }
+
+  async initSingleProviderWorkflow(providerId: string): Promise<boolean> {
+    const providerEntry = this.state.providersConfig?.providers.find((p) => p.id === providerId);
+    const plan = planSingleProviderWorkflowInit({
+      providerId,
+      workflows: this.state.workflows,
+      agents: this.state.agents,
+      customModels: providerEntry?.custom_models ?? [],
+    });
+    if (plan.bindableKeys.length === 0 && !plan.hasSingleProviderCollision) {
+      return true;
+    }
+    const ok = await this.saveSettingsSection("workflows", plan.nextWorkflows);
+    if (ok) {
+      const label =
+        this.state.providerStatuses.find((p) => p.provider_id === providerId)?.label ?? providerId;
+      this.showToast(`已使用 ${label} 初始化工作流绑定`);
+    }
+    return ok;
   }
 
   async toggleSpacePin(spaceId: string): Promise<void> {

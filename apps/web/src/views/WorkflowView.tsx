@@ -42,6 +42,7 @@ import { KilnSelect } from "../components/KilnSelect";
 import { ProviderAvatar } from "../components/ProviderAvatar";
 import { ViewFrame } from "../components/ViewFrame";
 import { fmtUsd } from "../state/format";
+import { planSingleProviderWorkflowInit } from "../state/readiness";
 import { useKilnStore } from "../state/store";
 
 type SlotZone = "pre_implement" | "in_implement" | "in_review" | "post_loop";
@@ -408,6 +409,8 @@ export function WorkflowView() {
 
   const [refreshBusy, setRefreshBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
+  const [batchPreviewOpen, setBatchPreviewOpen] = useState(false);
+  const [batchSaveBusy, setBatchSaveBusy] = useState(false);
 
   const [customModelDraft, setCustomModelDraft] = useState("");
   const [fbAddProvider, setFbAddProvider] = useState("");
@@ -975,12 +978,44 @@ export function WorkflowView() {
   const deliverNum = seqCounter++;
 
   const renderPoolBar = () => {
-    const readyCount = visibleProviders.filter((p) => p.status === "ready").length;
+    const readyProviders = visibleProviders.filter((p) => p.status === "ready");
+    const readyCount = readyProviders.length;
+    const singleReadyProvider = readyProviders.length === 1 ? readyProviders[0]! : null;
+    const batchPlan = singleReadyProvider
+      ? planSingleProviderWorkflowInit({
+          providerId: singleReadyProvider.provider_id,
+          workflows: draft,
+          agents,
+          customModels: customModelsByProvider.get(singleReadyProvider.provider_id) ?? [],
+        })
+      : null;
+    const hasBatchActions = Boolean(
+      batchPlan && (batchPlan.bindableKeys.length > 0 || batchPlan.hasSingleProviderCollision),
+    );
+
     return (
       <div className="wf-pool-bar">
         <div className="wf-pool-meta">
           <CpuIcon />
-          <span>订阅池 ({readyCount} 就绪)</span>
+          <span>
+            {readyCount === 0
+              ? visibleProviders.length > 0
+                ? `订阅池 (0 个可用 · 共 ${visibleProviders.length} 项)`
+                : "订阅池 (0 个可用)"
+              : `订阅池 (${readyCount} 个可用)`}
+          </span>
+          {singleReadyProvider && batchPlan && hasBatchActions ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-light"
+              data-batch-bind-btn="true"
+              onClick={() => setBatchPreviewOpen((prev) => !prev)}
+            >
+              {batchPlan.bindableKeys.length > 0
+                ? `一键补齐未绑定阶段 (${batchPlan.bindableKeys.length})`
+                : "一键消除单底座审查撞车"}
+            </button>
+          ) : null}
           {authMode === "local" ? (
             <button
               type="button"
@@ -991,6 +1026,81 @@ export function WorkflowView() {
             </button>
           ) : null}
         </div>
+        {batchPreviewOpen && singleReadyProvider && batchPlan && hasBatchActions ? (
+          <div
+            data-batch-bind-preview="true"
+            style={{
+              margin: "8px 0",
+              padding: "10px 12px",
+              border: "1px solid var(--line)",
+              borderRadius: "8px",
+              background: "var(--surface-2, var(--panel))",
+              fontSize: "12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            }}
+          >
+            <div>
+              <b>
+                预览批量绑定（使用唯一就绪订阅：{singleReadyProvider.label} /{" "}
+                <span className="mono">{batchPlan.model}</span>）
+              </b>
+              <div className="muted" style={{ marginTop: "4px" }}>
+                {batchPlan.bindableKeys.length > 0
+                  ? `将仅补齐以下 ${batchPlan.bindableKeys.length} 个未绑定阶段：${batchPlan.bindableKeys.map((k) => STAGE_META[k].title).join("、")}（已有自定义绑定保持不变）。`
+                  : "全部兼容阶段均已有绑定（将保留现有自定义绑定）。"}
+              </div>
+              {batchPlan.skippedStages.length > 0 ? (
+                <div className="muted" data-batch-bind-skipped="true" style={{ marginTop: "4px" }}>
+                  以下阶段因底座能力限制跳过绑定：
+                  {batchPlan.skippedStages
+                    .map((item) => `${STAGE_META[item.key].title}（${item.reason}）`)
+                    .join("；")}
+                </div>
+              ) : null}
+              {batchPlan.willDisableHeteroReview ? (
+                <div className="muted" data-batch-bind-hetero="true" style={{ marginTop: "4px" }}>
+                  将同步关闭「异构审查强制避让」，避免单底座在实施与审查阶段撞模型。
+                </div>
+              ) : null}
+            </div>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-light"
+                disabled={batchSaveBusy || saveBusy}
+                onClick={async () => {
+                  if (batchSaveBusy || saveBusy) return;
+                  setBatchSaveBusy(true);
+                  try {
+                    const ok = await store.saveSettingsSection(
+                      "workflows",
+                      batchPlan.nextWorkflows,
+                    );
+                    if (ok) {
+                      setDraft(cloneWorkflowsConfig(batchPlan.nextWorkflows));
+                      setDirty(false);
+                      setBatchPreviewOpen(false);
+                    }
+                  } finally {
+                    setBatchSaveBusy(false);
+                  }
+                }}
+              >
+                {batchSaveBusy ? "绑定并保存中…" : "确认绑定并保存"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={batchSaveBusy}
+                onClick={() => setBatchPreviewOpen(false)}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        ) : null}
         {visibleProviders.length === 0 ? (
           <div className="muted" style={{ fontSize: "12px" }}>
             暂无可用本机订阅，请到「设置 → Providers 订阅底座」检查 CLI。
@@ -1024,6 +1134,15 @@ export function WorkflowView() {
                 labelRight = `今日折算 ${fmtUsd(localCost)}`;
               }
 
+              const diagSummary =
+                p.status === "ready"
+                  ? "CLI 已装 · 认证通过 · 服务就绪"
+                  : p.status === "auth_required"
+                    ? "CLI 已装 · 需登录认证"
+                    : p.status === "cooldown"
+                      ? "CLI 已装 · 429 冷却"
+                      : `${p.version ? "CLI 已装" : "CLI 未就绪"} · 服务不可用`;
+
               return (
                 <div
                   key={p.provider_id}
@@ -1034,7 +1153,16 @@ export function WorkflowView() {
                   <div className="wf-ptile-info">
                     <div className="wf-ptile-top">
                       <b>{p.label}</b>
-                      <span className={isCooldown ? "bad-txt" : "muted"}>{labelRight}</span>
+                      <span className={isCooldown || isDown ? "bad-txt" : "muted"}>
+                        {labelRight}
+                      </span>
+                    </div>
+                    <div
+                      className="muted"
+                      data-provider-diag={p.provider_id}
+                      style={{ fontSize: "10.5px", marginTop: "2px" }}
+                    >
+                      {diagSummary}
                     </div>
                     <div className="meter" style={{ height: "3px" }}>
                       <i className={barCls} style={{ width: `${pct}%` }} />
@@ -1058,12 +1186,19 @@ export function WorkflowView() {
       );
     }
     const provLabel = statusByProvider.get(binding.provider)?.label ?? binding.provider;
+    const provStatus = statusByProvider.get(binding.provider)?.status;
+    const bindingBlocked = provStatus === "unavailable" || provStatus === "auth_required";
     return (
       <span className="wf-binding-bar wf-binding-card">
         <span className="wf-binding-top">
           <ProviderAvatar providerId={binding.provider} />
           <span className="wf-node-prov">{provLabel}</span>
           <span className="sp" />
+          {bindingBlocked ? (
+            <span className="chip chip-bad" data-binding-unavailable={binding.provider}>
+              {provStatus === "auth_required" ? "不可派发（需登录）" : "不可派发（未就绪）"}
+            </span>
+          ) : null}
           {binding.effort ? <span className="wf-effort">{binding.effort}</span> : null}
         </span>
         <span className="mono wf-node-model" title={binding.model}>
@@ -2532,7 +2667,7 @@ export function WorkflowView() {
         <div className="wf-canvas-main">
           <div className="wf-canvas-toolbar">
             <span className="muted" style={{ fontSize: "12px" }}>
-              单线推进 · 点任意连接线「+」插入步骤 · 真实验收必经
+              单线推进 · 点任意连接线「+」插入步骤 · 独立验收按模板与任务开关启用
             </span>
             <div className="wf-stage-toggles" role="group" aria-label="可选阶段开关">
               <button

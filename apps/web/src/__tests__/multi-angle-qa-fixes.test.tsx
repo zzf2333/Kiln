@@ -708,4 +708,888 @@ describe("MULTI-ANGLE QA UI fixes", () => {
     expect(screen.getByRole("button", { name: "前往工作流切换底座" })).toBeTruthy();
     expect(screen.getByText("return_external")).toBeTruthy();
   });
+
+  it("Items 05 & 15: IntakeView uses radiogroup for Agent vs Human accept mode with 0 selects and shows duplicate GitHub issue guard", async () => {
+    const now = "2026-11-29T10:00:00.000Z";
+    const dupDraft = {
+      schema_version: 1 as const,
+      id: "draft-gh-1",
+      space: "demo",
+      title: "Issue #15 Existing",
+      priority: "P2" as const,
+      track: "L2" as const,
+      workspace_mode: "git_worktree" as const,
+      depends_on: [],
+      workflow: buildWorkflowPreset("full_delivery"),
+      contract: {
+        goal: "Fix gh duplicate",
+        end: "done",
+        accept_cmd: "pnpm test",
+        scope: ["apps/web"],
+        non_goals: [],
+        require_review: true,
+        human_accept: false,
+        accept_files_hash: "pending-v1",
+        external_actions: "ask" as const,
+        deliver: { mode: "merge_main" as const, cmd: null },
+      },
+      open_questions: [],
+      created_at: now,
+      updated_at: now,
+      github_issue: {
+        repo: "acme/demo",
+        number: 15,
+        url: "https://github.com/acme/demo/issues/15",
+        title: "Existing",
+      },
+      brief_markdown: "# Brief",
+    };
+
+    const boot = makeBootstrap({ drafts: [dupDraft] });
+    const importBodies: unknown[] = [];
+
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url === "/api/github/import-issue") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { force_new?: boolean };
+        importBodies.push(parsed);
+        return jsonResponse({
+          ok: true,
+          duplicate: parsed.force_new ? false : true,
+          draft: parsed.force_new ? { ...dupDraft, id: "draft-gh-2", title: "New Copy" } : dupDraft,
+          issue: {
+            repo: "acme/demo",
+            number: 15,
+            title: "Existing",
+            body: "body",
+            url: "https://github.com/acme/demo/issues/15",
+            labels: [],
+            author: "alice",
+          },
+        });
+      }
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=intake";
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText("从 GitHub Issue 导入")).toBeTruthy();
+    });
+
+    // 0 native <select> in .converse & acceptance mode radiogroup switches cleanly
+    expect(document.querySelectorAll(".converse select").length).toBe(0);
+    fireEvent.click(screen.getByRole("tab", { name: /立项设置/ }));
+    const toggleAcceptBtn = await screen.findByRole("button", { name: "独立验收" });
+    if (toggleAcceptBtn.getAttribute("aria-pressed") !== "true") {
+      fireEvent.click(toggleAcceptBtn);
+    }
+    await waitFor(() => {
+      expect(document.querySelector('[data-intake-accept-summary="true"]')).toBeTruthy();
+    });
+    expect(document.querySelectorAll(".converse select").length).toBe(0);
+    expect(screen.getByRole("radiogroup", { name: "独立验收方式" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "人工审批验收" }));
+    expect(document.querySelector('[data-intake-accept-summary="true"]')?.textContent).toContain(
+      "人工审批验收",
+    );
+
+    // Duplicate GitHub issue prompts user instead of silent overwrite
+    fireEvent.click(screen.getByRole("button", { name: "从 GitHub Issue 导入" }));
+    const ghInput = screen.getByLabelText("GitHub Issue 编号或链接");
+    fireEvent.change(ghInput, { target: { value: "#15" } });
+    fireEvent.click(screen.getByRole("button", { name: "导入" }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-gh-duplicate-prompt="true"]')).toBeTruthy();
+    });
+    expect(screen.getByRole("button", { name: "直接打开已有草稿" })).toBeTruthy();
+    const forceBtn = screen.getByRole("button", { name: "仍另建新草稿" });
+    fireEvent.click(forceBtn);
+    await waitFor(() => {
+      expect(importBodies).toHaveLength(2);
+    });
+    expect(importBodies[1]).toMatchObject({ force_new: true });
+  });
+
+  it("Items 01 & 08: WorkflowView shows 0 个可用, flags auth_required stage bindings, and batch-binds unbound stages when 1 provider is ready", async () => {
+    const base = makeBootstrap();
+    // Case A: 0 ready providers + stage bound to auth_required provider
+    const zeroReadyBoot: BootstrapResponse = {
+      ...base,
+      providers: [
+        {
+          provider_id: "codex",
+          label: "Codex CLI",
+          adapter: "codex_app_server",
+          status: "auth_required",
+          version: "0.170.0",
+        },
+      ],
+      workflows: {
+        ...base.workflows!,
+        stage_bindings: {
+          intake: { provider: "codex", model: "gpt-5.4" },
+          implement: { provider: "codex", model: "gpt-5.4" },
+        },
+      },
+    };
+
+    installMockFetch(async (url) => {
+      if (url === "/api/bootstrap") return jsonResponse(zeroReadyBoot);
+      if (url === "/api/providers")
+        return jsonResponse({ ok: true, providers: zeroReadyBoot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: [] });
+      if (url === "/api/settings/providers")
+        return jsonResponse({ ok: true, config: makeProvidersConfig() });
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=lineup";
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/订阅池 \(0 个可用/)).toBeTruthy();
+    });
+    expect(document.querySelector('[data-binding-unavailable="codex"]')?.textContent).toContain(
+      "不可派发（需登录）",
+    );
+
+    // Case B: single ready provider -> batch-bind button & preview preserving existing custom binding
+    cleanup();
+    const singleReadyBoot: BootstrapResponse = {
+      ...base,
+      providers: [
+        {
+          provider_id: "pi",
+          label: "Pi Coding Agent",
+          adapter: "pi_rpc",
+          status: "ready",
+          version: "1.6.1",
+        },
+      ],
+      agents: [
+        {
+          id: "pi",
+          label: "Pi",
+          modes: [],
+          models: ["local/qwen3-4b"],
+          capabilities: {
+            interactiveChat: true,
+            approvals: false,
+            mcpInjection: false,
+            usageCacheBreakdown: true,
+            interrupt: true,
+          },
+        },
+      ],
+      workflows: {
+        ...base.workflows!,
+        stage_bindings: {
+          implement: { provider: "codex", model: "gpt-custom" },
+        },
+      },
+    };
+    let savedWorkflowsPayload: unknown = null;
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") return jsonResponse(singleReadyBoot);
+      if (url === "/api/providers")
+        return jsonResponse({ ok: true, providers: singleReadyBoot.providers });
+      if (url.startsWith("/api/agents"))
+        return jsonResponse({ ok: true, agents: singleReadyBoot.agents });
+      if (url === "/api/settings/providers")
+        return jsonResponse({ ok: true, config: makeProvidersConfig() });
+      if (url === "/api/settings/workflows" && init?.method === "PUT") {
+        savedWorkflowsPayload = JSON.parse(String(init.body));
+        return jsonResponse({ ok: true, config: savedWorkflowsPayload });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=lineup";
+    render(<App />);
+    await waitFor(() => {
+      expect(document.querySelector('[data-batch-bind-btn="true"]')).toBeTruthy();
+    });
+    fireEvent.click(document.querySelector('[data-batch-bind-btn="true"]')!);
+    await waitFor(() => {
+      expect(document.querySelector('[data-batch-bind-preview="true"]')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "确认绑定并保存" }));
+    await waitFor(() => {
+      expect(savedWorkflowsPayload).toBeTruthy();
+    });
+    const saved = savedWorkflowsPayload as {
+      stage_bindings: Record<string, { provider: string; model: string }>;
+    };
+    expect(saved.stage_bindings.implement).toEqual({ provider: "codex", model: "gpt-custom" });
+    expect(saved.stage_bindings.intake?.provider).toBe("pi");
+    expect(saved.stage_bindings.accept?.provider).toBe("pi");
+  });
+
+  it("Items 07, 09, 11 (BUG-008): DetailView shows accept matrix, observed tool trace (0 writes + repeated failure warning), and DecisionBox patches accept_cmd with auto hash", async () => {
+    const now = "2026-11-29T10:00:00.000Z";
+    const taskDetail: TaskDetailResponse = {
+      card: {
+        schema_version: 1,
+        id: "t-bug008-ui",
+        space: "demo",
+        parent: null,
+        title: "核查 tool trace 与 accept 命令修复",
+        priority: "P2",
+        track: "L2",
+        workspace_mode: "git_worktree",
+        workflow: buildWorkflowPreset("full_delivery"),
+        contract_version: 1,
+        depends_on: [],
+        created_at: now,
+        updated_at: now,
+        contract: {
+          goal: "Fix accept_cmd",
+          end: "passes",
+          accept_cmd: 'node -e "unclosed',
+          scope: ["README.md"],
+          non_goals: [],
+          require_review: true,
+          human_accept: false,
+          accept_files_hash: "abc",
+          external_actions: "ask",
+          deliver: { mode: "merge_main", cmd: null },
+        },
+        limits: {
+          retries_per_stage: 2,
+          review_rounds: 2,
+          advisor_calls: 1,
+          max_tokens: 250000,
+        },
+      },
+      state: {
+        status: "done",
+        stage: "accept",
+        round: 1,
+        activeRunId: null,
+        priority: "P2",
+        effectivePriority: "P2",
+        track: "L2",
+        contractVersion: 1,
+        updatedAt: now,
+      },
+      brief: "# Brief",
+      decisions: "",
+      stateEvents: [],
+      pendingDecision: null,
+      ledgerProposals: [],
+      usageTurns: [],
+      usage: {
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        byAgent: {},
+        byModel: {},
+      },
+      runs: [
+        {
+          dirName: "01-implement",
+          meta: {
+            schema_version: 1,
+            run_id: "run-impl",
+            task_id: "t-bug008-ui",
+            stage: "implement",
+            round: 1,
+            role: "worker",
+            contract_version: 1,
+            agent: "pi",
+            model: "local/qwen3-4b",
+            backend_id: "pi",
+            session_ref: { backendId: "pi", sessionId: "s-impl" },
+            cwd: "/tmp/demo",
+            started_at: now,
+          },
+          handoff: null,
+          gate: null,
+          receipt: "---\nrole: worker\n---\n自称已修改 README.md",
+          events: [
+            { kind: "tool", at: now, name: "edit", target: "README.md", phase: "start" },
+            {
+              kind: "tool",
+              at: now,
+              name: "edit",
+              target: "README.md",
+              phase: "end",
+              isError: true,
+              detail: "No match 1",
+            },
+            {
+              kind: "tool",
+              at: now,
+              name: "edit",
+              target: "README.md",
+              phase: "end",
+              isError: true,
+              detail: "No match 2",
+            },
+            {
+              kind: "tool",
+              at: now,
+              name: "edit",
+              target: "README.md",
+              phase: "end",
+              isError: true,
+              detail: "No match 3",
+            },
+          ],
+          eventsCount: 4,
+        },
+        {
+          dirName: "02-accept",
+          meta: {
+            schema_version: 1,
+            run_id: "run-acc",
+            task_id: "t-bug008-ui",
+            stage: "accept",
+            round: 1,
+            role: "verifier",
+            contract_version: 1,
+            agent: "codex",
+            model: "gpt-5.4",
+            backend_id: "codex",
+            session_ref: { backendId: "codex", sessionId: "s-acc" },
+            cwd: "/tmp/demo",
+            started_at: now,
+          },
+          handoff: null,
+          gate: null,
+          receipt: null,
+          acceptReport: {
+            schema_version: 1,
+            run_id: "run-acc",
+            contract_version: 1,
+            checked_at: now,
+            entry_kind: "cli_binary",
+            verdict: "fail",
+            gate_ok: false,
+            rejection_reasons: [],
+            services: [],
+            traffic: { observed: false, total_requests: 0, unique_paths: [], error_responses: [] },
+            evidence_files: [],
+            scenarios: [],
+            command_error: {
+              command: 'node -e "unclosed',
+              exit_code: 2,
+              detail: "SyntaxError: unterminated string",
+            },
+          },
+          events: [{ kind: "tool", at: now, name: "kiln.wb_submit_receipt", phase: "start" }],
+          eventsCount: 1,
+        },
+        {
+          dirName: "03-implement-mixed",
+          meta: {
+            schema_version: 1,
+            run_id: "run-mixed",
+            task_id: "t-bug008-ui",
+            stage: "implement",
+            round: 2,
+            role: "worker",
+            contract_version: 1,
+            agent: "codex",
+            model: "gpt-5.4",
+            backend_id: "codex",
+            session_ref: { backendId: "codex", sessionId: "s-mixed" },
+            cwd: "/tmp/demo",
+            started_at: now,
+          },
+          handoff: null,
+          gate: null,
+          receipt: "---\nrole: worker\n---\n已通过",
+          events: [
+            {
+              kind: "tool",
+              at: now,
+              name: "commandExecution",
+              target: "cmd1",
+              phase: "end",
+              isError: true,
+              exitCode: 1,
+              detail: "e1",
+            },
+            {
+              kind: "tool",
+              at: now,
+              name: "commandExecution",
+              target: "cmd2",
+              phase: "end",
+              isError: true,
+              exitCode: 1,
+              detail: "e2",
+            },
+            {
+              kind: "tool",
+              at: now,
+              name: "commandExecution",
+              target: "cmd-ok",
+              phase: "end",
+              isError: false,
+              exitCode: 0,
+            },
+            {
+              kind: "tool",
+              at: now,
+              name: "commandExecution",
+              target: "cmd3",
+              phase: "end",
+              isError: true,
+              exitCode: 1,
+              detail: "e3",
+            },
+          ],
+          eventsCount: 4,
+        },
+      ],
+    };
+
+    const boot = makeBootstrap({
+      tasks: [
+        {
+          id: "t-bug008-ui",
+          space: "demo",
+          parent_id: null,
+          title: "核查 tool trace 与 accept 命令修复",
+          priority: "P2",
+          effective_priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildWorkflowPreset("full_delivery"),
+          status: "done",
+          stage: "accept",
+          round: 1,
+          active_run_id: null,
+          contract_version: 1,
+          depends_on: [],
+          created_at: now,
+          updated_at: now,
+          tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+          cost_usd: 0,
+        },
+      ],
+    });
+
+    installMockFetch(async (url) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url.startsWith("/api/tasks/t-bug008-ui")) return jsonResponse(taskDetail);
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=detail&task=t-bug008-ui";
+    render(<App />);
+    await waitFor(() => {
+      expect(document.querySelector('[data-accept-matrix="true"]')).toBeTruthy();
+    });
+    expect(document.querySelector('[data-accept-command-error="true"]')?.textContent).toContain(
+      "SyntaxError: unterminated string",
+    );
+
+    fireEvent.click(document.querySelectorAll("button.run")[2]!);
+    await waitFor(() => {
+      expect(document.querySelector('[data-observed-tool-trace="true"]')?.textContent).toContain(
+        "工具执行失败 3 次",
+      );
+    });
+    expect(document.querySelector('[data-repeated-tool-failure="true"]')).toBeNull();
+
+    fireEvent.click(document.querySelectorAll("button.run")[1]!);
+    await waitFor(() => {
+      expect(document.querySelector('[data-accept-command-error="true"]')?.textContent).toContain(
+        "SyntaxError: unterminated string",
+      );
+    });
+    expect(document.querySelector('[data-observed-tool-trace="true"]')?.textContent).toContain(
+      "仅调用 MCP 工具，未执行本机 Shell 命令",
+    );
+
+    fireEvent.click(document.querySelectorAll("button.run")[0]!);
+    await waitFor(() => {
+      expect(document.querySelector('[data-repeated-tool-failure="true"]')).toBeTruthy();
+    });
+    expect(document.querySelector('[data-observed-tool-trace="true"]')?.textContent).toContain(
+      "实际写入文件 0 个",
+    );
+    expect(document.querySelector('[data-observed-tool-trace="true"]')?.textContent).toContain(
+      "工具执行失败 3 次",
+    );
+
+    // DecisionBox accept_cmd inline fix submits contract_update with accept_files_hash: "auto"
+    cleanup();
+    const submittedPayloads: unknown[] = [];
+    const decStore = new KilnWebStore();
+    render(
+      <StoreContext.Provider value={decStore}>
+        <DecisionBox
+          currentAcceptCmd='node -e "unclosed'
+          decision={{
+            id: "dec-accept-cmd",
+            task_id: "t-bug008-ui",
+            contract_version: 1,
+            reason: "accept_command_execution_error",
+            category: "stage_failure_escalation",
+            question: "验收命令存在语法/启动异常，请修正后重试 accept。",
+            options: [
+              {
+                id: "opt-fix-cmd",
+                label: "更新验收命令并重跑",
+                action: "resume",
+                target_stage: "accept",
+                recommended: true,
+              },
+            ],
+            created_at: now,
+          }}
+          onSubmit={async (payload) => {
+            submittedPayloads.push(payload);
+            return true;
+          }}
+        />
+      </StoreContext.Provider>,
+    );
+
+    const cmdInput = document.querySelector(
+      '[data-decision-accept-cmd="true"]',
+    ) as HTMLInputElement;
+    expect(cmdInput).toBeTruthy();
+    fireEvent.change(cmdInput, { target: { value: 'node -e "console.log(42)"' } });
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
+    await waitFor(() => {
+      expect(submittedPayloads).toHaveLength(1);
+    });
+    expect(submittedPayloads[0]).toMatchObject({
+      action: "resume",
+      contract_update: {
+        contract_patch: { accept_cmd: 'node -e "console.log(42)"' },
+        affected_stages: ["accept"],
+        accept_files_hash: "auto",
+      },
+    });
+  });
+
+  it("Items 14, 17, 18: ViewFrame preserves reconnect failure details, SpaceModal retains path + shows tech details, CommandPalette marks unlaunched views", async () => {
+    // Item 14, 17, 18 via full <App /> public flows (no private setState calls)
+    const boot = makeBootstrap();
+    let failReconnect = false;
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") {
+        if (failReconnect) {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return jsonResponse(boot);
+      }
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      if (url === "/api/spaces/discover") return jsonResponse({ ok: true, repos: [] });
+      if (url.startsWith("/api/spaces") && (init?.method === "PUT" || init?.method === "POST")) {
+        return jsonResponse(
+          {
+            error: "invalid_repo_path",
+            message: "目录不是有效 Git 仓库",
+            raw_message: "fatal: not a git repository (or any of the parent directories): .git",
+          },
+          400,
+        );
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=settings&tab=spaces";
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "+ 添加项目空间" })).toBeTruthy();
+    });
+
+    // Item 14: offline -> online with failing /api/bootstrap keeps offline banner visible with reconnect error
+    failReconnect = true;
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+    await waitFor(() => {
+      expect(document.querySelector('[data-offline-banner="true"]')?.textContent).toContain(
+        "重连后服务器仍不可达",
+      );
+    });
+    failReconnect = false;
+
+    // Item 18: CommandPalette renders disabled 执行台 & 动态 (尚未开放)
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    await waitFor(() => {
+      expect(screen.getByText("执行台")).toBeTruthy();
+    });
+    const execBtn = screen.getByText("执行台").closest("button") as HTMLButtonElement;
+    const feedBtn = screen.getByText("动态").closest("button") as HTMLButtonElement;
+    expect(execBtn.disabled).toBe(true);
+    expect(feedBtn.disabled).toBe(true);
+    expect(screen.getAllByText("尚未开放").length).toBeGreaterThanOrEqual(2);
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Item 17: SpaceModal retains repoPath and renders [data-space-tech-details] on save error
+    fireEvent.click(screen.getByRole("button", { name: "+ 添加项目空间" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("仓库路径")).toBeTruthy();
+    });
+    const pathInput = screen.getByLabelText("仓库路径") as HTMLInputElement;
+    const idInput = screen.getByLabelText("空间标识") as HTMLInputElement;
+    const nameInput = screen.getByLabelText("显示名称") as HTMLInputElement;
+    fireEvent.change(pathInput, { target: { value: "/tmp/not-a-git-repo" } });
+    fireEvent.change(idInput, { target: { value: "bad-space" } });
+    fireEvent.change(nameInput, { target: { value: "Bad Space" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存空间" }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-space-tech-details="true"]')).toBeTruthy();
+    });
+    expect((screen.getByLabelText("仓库路径") as HTMLInputElement).value).toBe(
+      "/tmp/not-a-git-repo",
+    );
+    expect(document.querySelector('[data-space-tech-details="true"]')?.textContent).toContain(
+      "spaces/bad-space.yaml",
+    );
+    expect(screen.getByRole("button", { name: "聚焦修改路径" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "改去本机临时任务" })).toBeTruthy();
+  });
+
+  it("Decisions 1A & 3B: WorkflowView removes misleading accept copy and single-provider batch init preserves custom bindings, skips incompatible intake, and disables heterogeneous_review", async () => {
+    const boot = makeBootstrap();
+    boot.providers = [
+      {
+        provider_id: "codex",
+        label: "Codex CLI",
+        adapter: "codex_app_server",
+        status: "ready",
+        cooldown_until: null,
+        detail: "ready",
+        native_quota: null,
+        local_window_cost_usd: 0,
+        local_window_tokens: 0,
+      },
+      {
+        provider_id: "pi",
+        label: "Pi Coding Agent",
+        adapter: "pi_rpc",
+        status: "unavailable",
+        cooldown_until: null,
+        detail: "not installed",
+        native_quota: null,
+        local_window_cost_usd: 0,
+        local_window_tokens: 0,
+      },
+    ];
+    boot.agents = [
+      {
+        id: "codex",
+        label: "Codex CLI",
+        modes: [],
+        models: [{ id: "gpt-5.4", label: "gpt-5.4" }],
+        capabilities: {
+          interactiveChat: false,
+          approvals: true,
+          mcpInjection: true,
+          usageCacheBreakdown: true,
+          interrupt: true,
+        },
+      },
+    ];
+    boot.workflows = {
+      ...boot.workflows!,
+      heterogeneous_review: true,
+      stage_bindings: {
+        implement: { provider: "pi", model: "custom-pi", effort: "high" },
+      },
+    };
+    let savedWorkflows: unknown = null;
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      if (url === "/api/settings/workflows" && init?.method === "PUT") {
+        savedWorkflows = JSON.parse(String(init.body));
+        return jsonResponse({ ok: true, saved: true, settings: savedWorkflows });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=lineup";
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/独立验收按模板与任务开关启用/)).toBeTruthy();
+    });
+    expect(screen.queryByText(/真实验收必经/)).toBeNull();
+
+    const batchBtn = document.querySelector('[data-batch-bind-btn="true"]') as HTMLButtonElement;
+    expect(batchBtn).toBeTruthy();
+    fireEvent.click(batchBtn);
+    await waitFor(() => {
+      expect(document.querySelector('[data-batch-bind-preview="true"]')).toBeTruthy();
+    });
+    expect(document.querySelector('[data-batch-bind-skipped="true"]')?.textContent).toContain(
+      "立项与讨论（不支持交互式立项对话）",
+    );
+    expect(document.querySelector('[data-batch-bind-hetero="true"]')?.textContent).toContain(
+      "异构审查强制避让",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "确认绑定并保存" }));
+    await waitFor(() => {
+      expect(savedWorkflows).toBeTruthy();
+    });
+    const wf = savedWorkflows as {
+      heterogeneous_review: boolean;
+      stage_bindings: Record<string, { provider: string; model: string }>;
+    };
+    expect(wf.heterogeneous_review).toBe(false);
+    expect(wf.stage_bindings.intake).toBeUndefined();
+    expect(wf.stage_bindings.implement).toMatchObject({ provider: "pi", model: "custom-pi" });
+    expect(wf.stage_bindings.review).toMatchObject({ provider: "codex", model: "gpt-5.4" });
+  });
+
+  it("Decision 3B: SettingsView providers tab offers one-click single-provider workflow initialization", async () => {
+    const boot = makeBootstrap();
+    boot.settings!.providers = {
+      schema_version: 1,
+      providers: [
+        {
+          id: "codex",
+          label: "Codex CLI",
+          adapter: "codex_app_server",
+          enabled: true,
+          command: "codex",
+          args: ["app-server"],
+          env: {},
+          custom_models: ["gpt-5.4"],
+        },
+        {
+          id: "pi",
+          label: "Pi Coding Agent",
+          adapter: "pi_rpc",
+          enabled: false,
+          command: "pi",
+          args: ["--mode", "rpc"],
+          env: {},
+          custom_models: [],
+        },
+      ],
+    };
+    boot.providers = [
+      {
+        provider_id: "codex",
+        label: "Codex CLI",
+        adapter: "codex_app_server",
+        status: "ready",
+        cooldown_until: null,
+        detail: "ready",
+        native_quota: null,
+        local_window_cost_usd: 0,
+        local_window_tokens: 0,
+      },
+      {
+        provider_id: "pi",
+        label: "Pi Coding Agent",
+        adapter: "pi_rpc",
+        status: "unavailable",
+        cooldown_until: null,
+        detail: "disabled",
+        native_quota: null,
+        local_window_cost_usd: 0,
+        local_window_tokens: 0,
+      },
+    ];
+    boot.agents = [
+      {
+        id: "codex",
+        label: "Codex CLI",
+        modes: [],
+        models: [{ id: "gpt-5.4", label: "gpt-5.4" }],
+        capabilities: {
+          interactiveChat: true,
+          approvals: true,
+          mcpInjection: true,
+          usageCacheBreakdown: true,
+          interrupt: true,
+        },
+      },
+    ];
+    boot.workflows = {
+      ...boot.workflows!,
+      heterogeneous_review: true,
+      stage_bindings: {},
+    };
+    let savedWorkflows: unknown = null;
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      if (url === "/api/settings/workflows" && init?.method === "PUT") {
+        savedWorkflows = JSON.parse(String(init.body));
+        return jsonResponse({ ok: true, saved: true, settings: savedWorkflows });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=settings&tab=providers";
+    render(<App />);
+    await waitFor(() => {
+      expect(document.querySelector('[data-single-provider-init-guide="true"]')).toBeTruthy();
+    });
+    const initBtn = document.querySelector(
+      '[data-init-single-provider-workflow="true"]',
+    ) as HTMLButtonElement;
+    expect(initBtn).toBeTruthy();
+    fireEvent.click(initBtn);
+
+    await waitFor(() => {
+      expect(savedWorkflows).toBeTruthy();
+    });
+    const wf = savedWorkflows as {
+      heterogeneous_review: boolean;
+      stage_bindings: Record<string, { provider: string; model: string }>;
+    };
+    expect(wf.heterogeneous_review).toBe(false);
+    expect(wf.stage_bindings.implement).toMatchObject({ provider: "codex", model: "gpt-5.4" });
+    expect(wf.stage_bindings.review).toMatchObject({ provider: "codex", model: "gpt-5.4" });
+  });
+
+  it("Decision 4B: DecisionBox shows workflow switch button on write-tool empty-spin circuit breaker escalations", async () => {
+    const store = new KilnWebStore();
+    const openSpy = vi.spyOn(store, "openConfigForBlockedTask");
+    const now = new Date().toISOString();
+
+    render(
+      <StoreContext.Provider value={store}>
+        <DecisionBox
+          decision={{
+            id: "dec-write-spin",
+            task_id: "t-write-spin",
+            contract_version: 1,
+            category: "stage_failure_escalation",
+            question:
+              "开发实施失败：写入工具 edit 连续失败 8 次且实际成功写入为 0。内核已主动中止空转止损；建议先读取目标文件最新内容再修改，或切换模型底座。",
+            reason: "写入工具 edit 连续失败 8 次",
+            options: [
+              { id: "opt-retry", label: "重跑开发实施", action: "resume", recommended: true },
+              { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+            ],
+            created_at: now,
+          }}
+          onSubmit={async () => true}
+        />
+      </StoreContext.Provider>,
+    );
+
+    const switchBtn = screen.getByRole("button", { name: "前往工作流切换底座" });
+    expect(switchBtn).toBeTruthy();
+    fireEvent.click(switchBtn);
+    expect(openSpy).toHaveBeenCalledWith("t-write-spin", {
+      view: "lineup",
+      label: "前往工作流切换底座",
+    });
+  });
 });

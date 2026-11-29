@@ -1,5 +1,7 @@
 import {
+  ensureWorkflowAcceptStep,
   flattenWorkflowSteps,
+  normalizeWorkflowBlueprintSafety,
   type PendingDecision,
   type ProviderRuntimeStatus,
   type RoleAssignment,
@@ -9,6 +11,7 @@ import {
   type WorkflowAgentNode,
   type WorkflowBindingKey,
   type WorkflowBlueprint,
+  type WorkflowNodeBinding,
   type WorkflowsConfig,
 } from "@kiln/protocol/web";
 import type { AgentDescriptorInfo, BootstrapTask } from "../api/types";
@@ -603,5 +606,126 @@ export function diagnoseDispatchErrorCard(
     badgeLabel: "配置已就绪",
     nextStepHint: "执行配置已就绪，点击「恢复原卡」即可继续推进任务。",
     resumeOptionId: resumeOpt.id,
+  };
+}
+
+export interface SingleProviderWorkflowInitPlan {
+  providerId: string;
+  model: string;
+  binding: WorkflowNodeBinding;
+  bindableKeys: WorkflowBindingKey[];
+  preservedKeys: WorkflowBindingKey[];
+  skippedStages: Array<{ key: WorkflowBindingKey; reason: string }>;
+  willDisableHeteroReview: boolean;
+  hasSingleProviderCollision: boolean;
+  nextWorkflows: WorkflowsConfig;
+}
+
+const SINGLE_PROVIDER_CORE_STAGE_KEYS: readonly WorkflowBindingKey[] = [
+  "intake",
+  "research",
+  "plan",
+  "implement",
+  "review",
+  "accept",
+  "advisor",
+];
+
+const SINGLE_PROVIDER_READONLY_KEYS = new Set<WorkflowBindingKey>([
+  "intake",
+  "research",
+  "plan",
+  "review",
+  "accept",
+  "advisor",
+]);
+
+/**
+ * Plans safe single-provider workflow initialization without overwriting existing custom bindings,
+ * filtering incompatible stages (`interactiveChat=false` on intake, full-access-only on read-only stages),
+ * and disabling `heterogeneous_review` so single-provider `implement` + `review` never clash.
+ */
+export function planSingleProviderWorkflowInit(params: {
+  providerId: string;
+  workflows: WorkflowsConfig;
+  agents: readonly AgentDescriptorInfo[];
+  customModels?: readonly string[];
+}): SingleProviderWorkflowInitPlan {
+  const { providerId, workflows, agents, customModels = [] } = params;
+  const agent = agents.find((a) => a.id === providerId || a.backendId === providerId);
+  const discoveredModels = (agent?.models ?? [])
+    .map((m) => (typeof m === "string" ? m.trim() : m.id.trim()))
+    .filter(Boolean);
+  const firstCustom = customModels.map((m) => m.trim()).find(Boolean);
+  const model = discoveredModels[0] ?? firstCustom ?? "default";
+  const binding: WorkflowNodeBinding = {
+    provider: providerId,
+    model,
+    effort: "medium",
+  };
+
+  const isFullAccessOnly = Boolean(
+    agent?.modes &&
+    agent.modes.length > 0 &&
+    agent.modes.every((m) => m.isFullAccess === true || /full[-_\s]?access|bypass/i.test(m.id)),
+  );
+  const noInteractiveChat = agent?.capabilities?.interactiveChat === false;
+
+  const bindableKeys: WorkflowBindingKey[] = [];
+  const preservedKeys: WorkflowBindingKey[] = [];
+  const skippedStages: Array<{ key: WorkflowBindingKey; reason: string }> = [];
+  const nextBindings: WorkflowsConfig["stage_bindings"] = {
+    ...workflows.stage_bindings,
+  };
+
+  for (const key of SINGLE_PROVIDER_CORE_STAGE_KEYS) {
+    if (workflows.stage_bindings[key]) {
+      preservedKeys.push(key);
+      continue;
+    }
+    if (key === "intake" && noInteractiveChat) {
+      skippedStages.push({ key, reason: "不支持交互式立项对话" });
+      continue;
+    }
+    if (SINGLE_PROVIDER_READONLY_KEYS.has(key) && isFullAccessOnly) {
+      skippedStages.push({ key, reason: "仅支持全权限模式，不可绑定只读阶段" });
+      continue;
+    }
+    bindableKeys.push(key);
+    nextBindings[key] = { ...binding };
+  }
+
+  const implAfter = nextBindings.implement;
+  const revAfter = nextBindings.review;
+  const hasSingleProviderCollision = Boolean(
+    workflows.heterogeneous_review &&
+    implAfter &&
+    revAfter &&
+    implAfter.provider === revAfter.provider,
+  );
+  const willDisableHeteroReview =
+    Boolean(workflows.heterogeneous_review) &&
+    (bindableKeys.length > 0 || hasSingleProviderCollision);
+
+  const nextWorkflows: WorkflowsConfig = {
+    ...workflows,
+    ...(willDisableHeteroReview ? { heterogeneous_review: false } : {}),
+    stage_bindings: nextBindings,
+    templates: workflows.templates.map((tpl) => ({
+      ...tpl,
+      blueprint: normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(tpl.blueprint)),
+    })),
+  };
+
+  return {
+    providerId,
+    model,
+    binding,
+    bindableKeys,
+    preservedKeys,
+    skippedStages,
+    willDisableHeteroReview,
+    hasSingleProviderCollision,
+    nextWorkflows,
   };
 }

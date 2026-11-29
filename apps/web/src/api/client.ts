@@ -1081,6 +1081,7 @@ export async function updateTaskLimits(
 
 export async function importGithubIssue(body: ImportGithubIssueRequest): Promise<{
   ok: true;
+  duplicate?: boolean;
   draft: DraftCard & { brief_markdown?: string };
   issue: {
     repo: string;

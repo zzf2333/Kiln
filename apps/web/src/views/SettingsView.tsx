@@ -21,7 +21,18 @@ import { ProviderAvatar, formatAdapterLabel } from "../components/ProviderAvatar
 import { RemoteSettingsPanel } from "../components/RemoteSettingsPanel";
 import { ViewFrame } from "../components/ViewFrame";
 import { fmtTime } from "../state/format";
+import { planSingleProviderWorkflowInit } from "../state/readiness";
 import { isProjectSpace, useKilnStore, type SettingsTab } from "../state/store";
+
+const WORKFLOW_STAGE_LABELS: Record<string, string> = {
+  intake: "立项与讨论",
+  research: "前置调研",
+  plan: "方案设计",
+  implement: "开发实施",
+  review: "独立审查",
+  accept: "真实验收",
+  advisor: "顾问破局",
+};
 
 const BUILTIN_PROVIDER_IDS = new Set([
   "codex",
@@ -145,6 +156,7 @@ export function SettingsView() {
   const [newModelName, setNewModelName] = useState("");
   const [showExtraPricingModels, setShowExtraPricingModels] = useState(false);
   const [refreshBusy, setRefreshBusy] = useState(false);
+  const [singleInitBusy, setSingleInitBusy] = useState(false);
 
   useEffect(() => {
     if (providersDirtyRef.current) return;
@@ -363,6 +375,32 @@ export function SettingsView() {
 
     const readyProvidersCount = providerStatuses.filter((p) => p.status === "ready").length;
     const authPendingProviders = providerStatuses.filter((p) => p.status === "auth_required");
+    const hasProviderConfig = providersDraft.providers.length > 0;
+    const enabledProviderIds = new Set(
+      providersDraft.providers.filter((p) => p.enabled).map((p) => p.id),
+    );
+    const enabledReadyProviders = providerStatuses.filter(
+      (p) => p.status === "ready" && (!hasProviderConfig || enabledProviderIds.has(p.provider_id)),
+    );
+    const singleReadyProvider =
+      enabledReadyProviders.length === 1 ? enabledReadyProviders[0]! : null;
+    const singleCustomModels = singleReadyProvider
+      ? (providersDraft.providers.find((p) => p.id === singleReadyProvider.provider_id)
+          ?.custom_models ?? [])
+      : [];
+    const singleInitPlan = singleReadyProvider
+      ? planSingleProviderWorkflowInit({
+          providerId: singleReadyProvider.provider_id,
+          workflows,
+          agents,
+          customModels: singleCustomModels,
+        })
+      : null;
+    const showSingleProviderInitGuide = Boolean(
+      singleReadyProvider &&
+      singleInitPlan &&
+      (singleInitPlan.bindableKeys.length > 0 || singleInitPlan.hasSingleProviderCollision),
+    );
 
     return (
       <>
@@ -373,6 +411,64 @@ export function SettingsView() {
                 ? `检测到 ${authPendingProviders.map((p) => p.label).join("、")} 已安装但需登录：第 1 步在终端完成登录，第 2 步点击对应项右侧「测试连通」即可自动配流。`
                 : "首次接入只需两步：第 1 步在本地安装并登录任一受支持 CLI（如 Codex / Claude Code / Gemini CLI / Pi），第 2 步点击右侧「重新探测」或开启对应项后「测试连通」。"}
             </span>
+          </div>
+        ) : null}
+        {showSingleProviderInitGuide && singleReadyProvider && singleInitPlan ? (
+          <div
+            className="sync-line"
+            data-single-provider-init-guide="true"
+            style={{ flexWrap: "wrap", gap: "8px" }}
+          >
+            <div style={{ flex: "1 1 320px" }}>
+              <div>
+                检测到唯一可用订阅 <b>{singleReadyProvider.label}</b>（默认模型{" "}
+                <span className="mono">{singleInitPlan.model}</span>）：
+                {singleInitPlan.bindableKeys.length > 0
+                  ? `可一键补齐 ${singleInitPlan.bindableKeys.length} 个未绑定核心阶段（${singleInitPlan.bindableKeys.map((k) => WORKFLOW_STAGE_LABELS[k] ?? k).join("、")}），保留已有自定义绑定。`
+                  : "可一键关闭「异构审查强制避让」，消除单底座实施/审查撞车。"}
+              </div>
+              {singleInitPlan.skippedStages.length > 0 || singleInitPlan.willDisableHeteroReview ? (
+                <div className="muted" style={{ fontSize: "12px", marginTop: "4px" }}>
+                  {singleInitPlan.skippedStages.length > 0
+                    ? `跳过不兼容阶段：${singleInitPlan.skippedStages
+                        .map(
+                          (item) =>
+                            `${WORKFLOW_STAGE_LABELS[item.key] ?? item.key}（${item.reason}）`,
+                        )
+                        .join("；")}。`
+                    : ""}
+                  {singleInitPlan.willDisableHeteroReview
+                    ? " 将同步关闭「异构审查强制避让」。"
+                    : ""}
+                </div>
+              ) : null}
+            </div>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-light"
+                data-init-single-provider-workflow="true"
+                disabled={singleInitBusy}
+                onClick={async () => {
+                  if (singleInitBusy) return;
+                  setSingleInitBusy(true);
+                  try {
+                    await store.initSingleProviderWorkflow(singleReadyProvider.provider_id);
+                  } finally {
+                    setSingleInitBusy(false);
+                  }
+                }}
+              >
+                {singleInitBusy ? "初始化中…" : `一键用 ${singleReadyProvider.label} 初始化工作流`}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => store.go("lineup")}
+              >
+                前往工作流查看
+              </button>
+            </div>
           </div>
         ) : null}
         <div className="sync-line">

@@ -4,6 +4,8 @@ import { useKilnStore, type MvpView, type SettingsTab } from "../state/store";
 
 interface PaletteAction {
   label: string;
+  secondary?: string;
+  disabled?: boolean;
   run: () => void;
 }
 
@@ -135,6 +137,8 @@ export function CommandPalette() {
     { label: "等你决定", run: nav("inbox") },
     { label: "用量与费用", run: nav("usage") },
     { label: "决策账本", run: nav("ledger") },
+    { label: "执行台", secondary: "尚未开放", disabled: true, run: () => {} },
+    { label: "动态", secondary: "尚未开放", disabled: true, run: () => {} },
     { label: "设置 · Providers 订阅底座", run: nav("settings", "providers") },
     { label: "设置 · 项目空间", run: nav("settings", "spaces") },
     { label: "设置 · 模型单价", run: nav("settings", "pricing") },
@@ -174,8 +178,9 @@ export function CommandPalette() {
       id: `palette-action-${idx}`,
       key: `action:${a.label}`,
       primary: a.label,
-      secondary: "跳转",
+      secondary: a.secondary ?? "跳转",
       secondaryClass: "muted",
+      disabled: Boolean(a.disabled),
       run: a.run,
     })),
     ...filteredTasks.map((t) => ({
@@ -184,6 +189,7 @@ export function CommandPalette() {
       primary: t.title,
       secondary: t.id,
       secondaryClass: "mono muted",
+      disabled: false,
       run: () => {
         store.setPaletteOpen(false);
         store.openTask(t.id);
@@ -225,7 +231,7 @@ export function CommandPalette() {
       setActiveIndex(items.length - 1);
       return;
     }
-    if (e.key === "Enter" && activeItem) {
+    if (e.key === "Enter" && activeItem && !activeItem.disabled) {
       e.preventDefault();
       activeItem.run();
     }
@@ -285,9 +291,12 @@ export function CommandPalette() {
                     type="button"
                     role="option"
                     aria-selected={isActive}
-                    className={isActive ? "p-item is-active" : "p-item"}
+                    disabled={item.disabled}
+                    className={`${isActive ? "p-item is-active" : "p-item"}${item.disabled ? " is-disabled" : ""}`}
                     onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={item.run}
+                    onClick={() => {
+                      if (!item.disabled) item.run();
+                    }}
                   >
                     <span>{item.primary}</span>
                     <span className={item.secondaryClass}>{item.secondary}</span>

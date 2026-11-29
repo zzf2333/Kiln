@@ -1,6 +1,7 @@
 import type {
   Priority,
   StageId,
+  TaskAcceptanceMode,
   TaskStatus,
   Track,
   WorkflowBlueprint,
@@ -8,6 +9,31 @@ import type {
   WorkspaceMode,
 } from "@kiln/protocol/web";
 import { getWorkflowStages } from "@kiln/protocol/web";
+
+/**
+ * Format a `TaskAcceptanceMode` consistently for intake summaries and task detail matrices.
+ */
+export function formatAcceptanceModeSummary(mode: TaskAcceptanceMode): {
+  label: string;
+  detail: string;
+} {
+  if (mode === "agent_verifier") {
+    return {
+      label: "Agent 独立验收",
+      detail: "门禁命令核验 + 独立验收 Agent（verifier）从真实入口复验",
+    };
+  }
+  if (mode === "human_approval") {
+    return {
+      label: "人工审批验收",
+      detail: "门禁命令核验 + 由你亲自审批确认后交付",
+    };
+  }
+  return {
+    label: "未启用独立验收",
+    detail: "仅执行隔离门禁命令（verify）核验后交付",
+  };
+}
 
 export interface StageMeta {
   label: string;

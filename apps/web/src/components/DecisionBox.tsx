@@ -45,11 +45,18 @@ const ACTION_DESC: Record<DecisionAction, string> = {
 export interface DecisionBoxProps {
   decision: PendingDecision;
   task?: Pick<BootstrapTask, "id" | "stage" | "track" | "workflow">;
+  currentAcceptCmd?: string;
   onSubmit: (payload: SubmitDecisionPayload) => Promise<boolean>;
   onOpenResolve?: () => void;
 }
 
-export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: DecisionBoxProps) {
+export function DecisionBox({
+  decision,
+  task,
+  currentAcceptCmd,
+  onSubmit,
+  onOpenResolve,
+}: DecisionBoxProps) {
   const { store, state } = useKilnStore();
   const defaultOptId =
     decision.options.find((o) => o.recommended)?.id ?? decision.options[0]?.id ?? "";
@@ -60,15 +67,17 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
   const [selectedOptionId, setSelectedOptionId] = useState<string>(defaultOptId);
   const [applyLedgerRule, setApplyLedgerRule] = useState<boolean>(false);
   const [rationale, setRationale] = useState<string>(decision.resolution_summary ?? "");
+  const [acceptCmdDraft, setAcceptCmdDraft] = useState<string>(currentAcceptCmd ?? "");
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  const syncKey = `${decision.id}|${decision.updated_at ?? ""}|${decision.resolution_summary ?? ""}|${optionsSig}`;
+  const syncKey = `${decision.id}|${decision.updated_at ?? ""}|${decision.resolution_summary ?? ""}|${currentAcceptCmd ?? ""}|${optionsSig}`;
   const [lastSyncKey, setLastSyncKey] = useState<string>(syncKey);
   if (syncKey !== lastSyncKey) {
     setLastSyncKey(syncKey);
     setSelectedOptionId(defaultOptId);
     setApplyLedgerRule(false);
     setRationale(decision.resolution_summary ?? "");
+    setAcceptCmdDraft(currentAcceptCmd ?? "");
   }
 
   const selectedOption =
@@ -87,8 +96,17 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
   const resumeBlockedByConfig =
     dispatchDiag.kind === "needs_config" && selectedOption?.action === "resume";
   const receiptFailureEscalation =
-    decision.category === "stage_failure_escalation" && /RECEIPT|receipt/i.test(decision.reason);
+    decision.category === "stage_failure_escalation" &&
+    (/RECEIPT|receipt/i.test(decision.reason) ||
+      /连续失败|中止空转|切换模型底座/.test(`${decision.question} ${decision.reason}`));
+  const isAcceptCommandError = decision.reason === "accept_command_execution_error";
+  const showAcceptCmdEditor =
+    isAcceptCommandError &&
+    selectedOption?.action === "resume" &&
+    selectedOption?.target_stage === "accept";
+  const isDispatchError = decision.category === "dispatch_error";
   const hasRawTechTokens =
+    isDispatchError ||
     /roles\.yaml|dispatch_error|stage_failure_escalation|Missing .*RECEIPT\.md/i.test(
       `${decision.question} ${decision.reason} ${decision.category}`,
     );
@@ -101,6 +119,11 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
   const handleConfirm = async (): Promise<void> => {
     if (!selectedOption || submitting) return;
     setSubmitting(true);
+    const trimmedAcceptCmd = acceptCmdDraft.trim();
+    const shouldPatchAcceptCmd =
+      showAcceptCmdEditor &&
+      trimmedAcceptCmd.length > 0 &&
+      trimmedAcceptCmd !== (currentAcceptCmd ?? "").trim();
     try {
       await onSubmit({
         decision_id: decision.id,
@@ -108,6 +131,15 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
         action: selectedOption.action,
         ...(rationale.trim() ? { rationale: rationale.trim() } : {}),
         apply_ledger_rule: hasLedgerRule ? applyLedgerRule : false,
+        ...(shouldPatchAcceptCmd
+          ? {
+              contract_update: {
+                contract_patch: { accept_cmd: trimmedAcceptCmd },
+                affected_stages: ["accept"],
+                accept_files_hash: "auto",
+              },
+            }
+          : {}),
       });
     } finally {
       setSubmitting(false);
@@ -136,9 +168,11 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
         <MarkdownContent text={decision.question} />
         {hasRawTechTokens ? (
           <details style={{ marginTop: "6px", fontSize: "12px" }} className="muted">
-            <summary style={{ cursor: "pointer" }}>展开底层技术详情</summary>
+            <summary style={{ cursor: "pointer" }}>展开技术详情</summary>
             <div className="mono" style={{ marginTop: "4px", whiteSpace: "pre-wrap" }}>
-              {`category=${decision.category} | reason=${decision.reason}\n${decision.question}`}
+              {`category=${decision.category} | reason=${decision.reason}${
+                isDispatchError ? "\n相关配置：workflows.yaml / roster.yaml / roles.yaml" : ""
+              }\n${decision.question}`}
             </div>
           </details>
         ) : null}
@@ -235,6 +269,31 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
           />
           <span>同时将长期规则「{ledgerRuleText}」写入决策账本（ledger）</span>
         </label>
+      ) : null}
+
+      {showAcceptCmdEditor ? (
+        <div style={{ marginTop: "10px" }}>
+          <label
+            htmlFor="decision-accept-cmd"
+            className="muted"
+            style={{ display: "block", fontSize: "12px", marginBottom: "4px" }}
+          >
+            修正验收命令（可选）
+          </label>
+          <input
+            id="decision-accept-cmd"
+            type="text"
+            className="input mono"
+            data-decision-accept-cmd="true"
+            placeholder={'例如：node -e "console.log(1)"'}
+            value={acceptCmdDraft}
+            onChange={(e) => setAcceptCmdDraft((e.currentTarget as HTMLInputElement).value)}
+          />
+          <p className="muted" style={{ fontSize: "11.5px", margin: "4px 0 0" }}>
+            若原 `accept_cmd` 存在语法或启动错误，可直接在此修正；提交时将自动更新契约并刷新
+            accept_files_hash 后从 accept 阶段继续。
+          </p>
+        </div>
       ) : null}
 
       <div style={{ marginTop: "10px" }}>
