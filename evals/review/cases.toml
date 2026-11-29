@@ -270,3 +270,11 @@ files = [
   "packages/kernel/src/server/orchestrator.ts",
 ]
 defect = "只读无 MCP 阶段的 HANDOFF.md 与催收回执提示仍保留向磁盘写入 RECEIPT.md 的矛盾主指令，且运行期缺少只读重复工具调用空转熔断与禁工具续跑收敛，导致禁用写工具的只读审查或验收会话陷入数十至上百次工具读取空转。"
+
+[[cases]]
+id = "R34"
+intro = "d48eeb871f1f1d592380408251b78499f049c895"
+fix = ["bb2b59e9fdedbf35f6f2d5a1be6a57aeeea5164c"]
+risk = "high"
+files = ["packages/kernel/src/server/orchestrator.ts"]
+defect = "computeConsecutiveSameGateFailureCount 在回扫历史运行遇到 advise 或 triage 阶段时直接 break 截断计数，导致顾问介入后下一轮 implement 仍命中完全相同的门禁失败指纹时连续同错计数被归零为 1，耗尽 advisor_calls 后仍无法在第 3 轮收敛至 waiting 而继续盲目循环。"
