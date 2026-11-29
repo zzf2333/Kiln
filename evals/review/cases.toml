@@ -251,3 +251,19 @@ fix = ["959448231a2170f01b79b192de7f0f833a38d344"]
 risk = "high"
 files = ["packages/kernel/src/server/github-bridge.ts", "packages/kernel/src/server/http-api.ts"]
 defect = "importGithubIssueToDraft 与 POST /api/github/import-issue 未做同空间同仓库同 issue_number 草稿幂等查重且导入后漏发 catalog.changed(drafts) SSE 事件，导致重复导入同一 GitHub Issue 静默生成重复草稿且前端草稿列表不刷新。"
+
+[[cases]]
+id = "R32"
+intro = "376f4e1a03b6bc1a5627763b7d4fc819e00bcead"
+fix = ["4e2d31fe12edcbc5dfbbbf935f0e44be44713fee"]
+risk = "high"
+files = ["packages/kernel/src/backend/pi-rpc.ts", "packages/kernel/src/backend/stdio-rpc.ts"]
+defect = "PiRpcBackend.probeProvider 在零模型不可用时将 discoveredModels 置为空数组后 listAgents 仅判断 discoveredModels === null 而跳过可用性门禁向冷启动播种暴露未就绪 agent，且 StdioRpcProcess.handleTermination 向 onExit 丢失 stderrBuffer 导致子进程响应 prompt 后因 Model not found 退出时丢失错误详情。"
+
+[[cases]]
+id = "R33"
+intro = "d9fd279ca5ce77843dcd096a47dac3d6738a359d"
+fix = ["ac71697ef7b976b88add016f8535d22237dee914"]
+risk = "high"
+files = ["packages/kernel/src/server/orchestrator-handoff.ts", "packages/kernel/src/server/orchestrator.ts"]
+defect = "只读无 MCP 阶段的 HANDOFF.md 与催收回执提示仍保留向磁盘写入 RECEIPT.md 的矛盾主指令，且运行期缺少只读重复工具调用空转熔断与禁工具续跑收敛，导致禁用写工具的只读审查或验收会话陷入数十至上百次工具读取空转。"
