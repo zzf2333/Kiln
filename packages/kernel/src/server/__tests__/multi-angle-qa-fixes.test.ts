@@ -6,12 +6,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AcceptVerificationReportSchema,
   GateReportSchema,
+  ProvidersConfigSchema,
   RosterConfigSchema,
   TaskCardSchema,
+  WorkflowsConfigSchema,
   buildCustomWorkflow,
   buildWorkflowPreset,
   createDefaultBuiltinRosterMetadata,
   createDefaultProvidersConfig,
+  createDefaultWorkflowsConfig,
   type BackendCapabilities,
   type ProviderEntry,
   type RunEvent,
@@ -21,6 +24,7 @@ import {
 import {
   BackendRegistry,
   CodexAppServerBackend,
+  CompositeBackend,
   PiRpcBackend,
   ProviderHealthTracker,
   type BackendRunSpec,
@@ -31,6 +35,7 @@ import {
   InvalidSpacePathError,
   KilndServer,
   MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS,
+  MAX_READONLY_SAME_TOOL_TARGET_CALLS,
   extractDeterministicTaskRetro,
   importGithubIssueToDraft,
   inspectGitSpacePath,
@@ -2047,5 +2052,802 @@ scenarios:
     expect(`${decision?.question ?? ""} ${decision?.reason ?? ""}`).toMatch(
       /连续失败 8 次.*切换模型底座/,
     );
+  });
+
+  it("608b878 regression (03/08/17): zero-model Pi never seeds pi/default, missing model stops after 1 run with Chinese dispatch_error + 409 guard until real model is configured", async () => {
+    const root = makeTempDir("kiln-608b878-03-08-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+
+    const modelReadyFlag = path.join(root, "pi-model-ready.flag");
+    const fakePiScript = path.join(root, "fake-pi-stateful.cjs");
+    fs.writeFileSync(
+      fakePiScript,
+      `
+const fs = require("node:fs");
+const path = require("node:path");
+const flagFile = process.env.KILN_TEST_PI_READY_FLAG;
+const args = process.argv.slice(2);
+const modelIdx = args.indexOf("--model");
+const selectedModel = modelIdx >= 0 ? args[modelIdx + 1] : "default";
+if (args.includes("--version")) {
+  console.log("pi 1.6.1");
+  process.exit(0);
+}
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  while (true) {
+    const nl = buf.indexOf("\\n");
+    if (nl === -1) break;
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    const hasModel = Boolean(flagFile && fs.existsSync(flagFile));
+    if (msg.type === "get_available_models") {
+      process.stdout.write(JSON.stringify({
+        type: "response",
+        command: "get_available_models",
+        id: msg.id,
+        success: true,
+        data: {
+          models: hasModel ? [{ provider: "local-qa", id: "qa-qwen3-4b", name: "qa-qwen3-4b", baseUrl: "http://127.0.0.1:18080/v1" }] : []
+        }
+      }) + "\\n");
+    } else if (msg.type === "get_state") {
+      process.stdout.write(JSON.stringify({
+        type: "response",
+        command: "get_state",
+        id: msg.id,
+        success: true,
+        data: { sessionId: "pi-s1", sessionFile: path.join(process.cwd(), ".pi-session.jsonl") }
+      }) + "\\n");
+    } else if (msg.type === "prompt") {
+      process.stdout.write(JSON.stringify({ type: "response", command: "prompt", id: msg.id, success: true }) + "\\n");
+      if (!hasModel || selectedModel !== "qa-qwen3-4b") {
+        process.stderr.write('Error: Model "' + selectedModel + '" not found. Use --list-models to see available models.\\n');
+        process.exit(1);
+      }
+      const promptText = String(msg.message || "");
+      const receiptMatch = /本轮回执写入路径：([^\\r\\n]+)/.exec(promptText);
+      const runIdMatch = /- run_id:\\s*([^\\r\\n]+)/.exec(promptText);
+      const verMatch = /- contract_version:\\s*(\\d+)/.exec(promptText);
+      fs.writeFileSync(path.join(process.cwd(), "app.sh"), "echo hello kiln\\n", { mode: 0o755 });
+      if (receiptMatch && runIdMatch) {
+        fs.writeFileSync(
+          receiptMatch[1].trim(),
+          [
+            "---",
+            'run_id: "' + runIdMatch[1].trim() + '"',
+            "contract_version: " + Number(verMatch ? verMatch[1] : 1),
+            "outcome: completed",
+            "input_ref: HEAD",
+            "output_ref: HEAD",
+            "changed_paths:",
+            "  - app.sh",
+            "accept_result: pass",
+            "is_bugfix: false",
+            "complexity_escalate: false",
+            "---",
+            "## 改动说明",
+            "Updated app.sh",
+            "## 验证命令与真实输出",
+            "sh app.sh -> hello kiln",
+            "## 未完成或待决问题",
+            "无",
+          ].join("\\n"),
+          "utf8",
+        );
+      }
+      process.stdout.write(JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "done" }] }
+      }) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "agent_end" }) + "\\n");
+    } else if (msg.type === "abort") {
+      process.stdout.write(JSON.stringify({ type: "response", command: "abort", id: msg.id, success: true }) + "\\n");
+    }
+  }
+});
+`,
+      "utf8",
+    );
+
+    const fakePiBin = path.join(root, "fake-pi-bin.sh");
+    fs.writeFileSync(
+      fakePiBin,
+      `#!/bin/sh\nexec "${process.execPath}" "${fakePiScript}" "$@"\n`,
+      "utf8",
+    );
+    fs.chmodSync(fakePiBin, 0o755);
+
+    const health = new ProviderHealthTracker();
+    const baseCfg = createDefaultProvidersConfig();
+    const providersCfg = ProvidersConfigSchema.parse({
+      schema_version: 1,
+      providers: baseCfg.providers.map((p) =>
+        p.id === "pi"
+          ? {
+              ...p,
+              enabled: true,
+              command: fakePiBin,
+              args: ["--mode", "rpc"],
+              env: { KILN_TEST_PI_READY_FLAG: modelReadyFlag },
+              custom_models: [],
+            }
+          : { ...p, enabled: false },
+      ),
+    });
+
+    const composite = new CompositeBackend({
+      backendId: "composite",
+      kilnHome,
+      initialConfig: providersCfg,
+      healthTracker: health,
+      adapterFactories: {
+        pi_rpc: (entry, tracker) =>
+          new PiRpcBackend({
+            provider: entry,
+            kilnHome,
+            healthTracker: tracker,
+            probeLoopbackFn: async () => ({
+              isLoopback: true,
+              reachable: true,
+              hostPort: "127.0.0.1:18080",
+            }),
+          }),
+      },
+    });
+    const registry = new BackendRegistry();
+    registry.register(composite);
+
+    const server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      providerHealth: health,
+      enableOrchestrator: true,
+      tokenSecret: "608b878-03-08-regression-secret-0123",
+    });
+    servers.push(server);
+    server.store.writeConfig("providers", providersCfg);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    // 1. Cold-start bootstrap probes zero-model Pi -> MUST stay auth_required and MUST NOT seed pi/default!
+    const bootRes = await server.app.request(new Request("http://127.0.0.1/api/bootstrap"));
+    expect(bootRes.status).toBe(200);
+    const bootJson = (await bootRes.json()) as {
+      providers: Array<{ provider_id: string; status: string }>;
+    };
+    const bootPiStatus = bootJson.providers.find((p) => p.provider_id === "pi");
+    expect(bootPiStatus?.status).toBe("auth_required");
+
+    const seedRes = await server.ensureDefaultWorkflowSeeded();
+    expect(seedRes.seeded).toBe(false);
+    const wfAfterColdStart = server.store.readConfig("workflows");
+    expect(wfAfterColdStart?.stage_bindings.implement).toBeUndefined();
+
+    // 2. Simulate legacy cold-start leftover `pi/default` bindings & commit `t-201`
+    const legacyWorkflows = WorkflowsConfigSchema.parse({
+      ...createDefaultWorkflowsConfig(null),
+      heterogeneous_review: false,
+      stage_bindings: {
+        implement: { provider: "pi", model: "default" },
+        review: { provider: "pi", model: "default" },
+        accept: { provider: "pi", model: "default" },
+      },
+    });
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/workflows", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(legacyWorkflows),
+      }),
+    );
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-201", title: "Legacy pi/default card", space: "demo" }),
+      }),
+    );
+    const commitRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-201/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-201",
+          title: "Legacy pi/default card",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: false,
+            includeAccept: false,
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Run app.sh",
+            end: "sh app.sh prints hello kiln",
+            accept_cmd: "sh app.sh",
+            scope: ["app.sh"],
+            require_review: false,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(commitRes.status).toBe(201);
+
+    await waitUntil(() => server.store.getTaskIndex("t-201")?.status === "waiting", 10_000);
+    // Zero-model Pi stops at dispatch pre-check (0 runs) with dispatch_error & recommended=false
+    expect(fs.existsSync(server.store.paths.runsDir("t-201"))).toBe(false);
+    const pending = server.pendingDecisions.get("t-201");
+    expect(pending?.category).toBe("dispatch_error");
+    expect(pending?.options.find((o) => o.id === "opt-retry")?.recommended).toBe(false);
+
+    // 3. Connect real model -> testProvider reports ready, yet legacy `pi/default` STILL blocks `/decide` with 409 model_not_configured
+    fs.writeFileSync(modelReadyFlag, "ready\n", "utf8");
+    const testRes = await server.app.request(
+      new Request("http://127.0.0.1/api/providers/pi/test", { method: "POST" }),
+    );
+    expect(testRes.status).toBe(200);
+    const testJson = (await testRes.json()) as { status: { status: string } };
+    expect(testJson.status.status).toBe("ready");
+
+    const blockedDecide = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-201/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision_id: pending!.id,
+          option_id: "opt-retry",
+          action: "resume",
+        }),
+      }),
+    );
+    expect(blockedDecide.status).toBe(409);
+    const blockedJson = (await blockedDecide.json()) as { error: string; reason: string };
+    expect(blockedJson.error).toBe("execution_config_incomplete");
+    expect(blockedJson.reason).toBe("model_not_configured");
+
+    // 3b. Direct task dispatch with `pi/default` while Pi is ready stops after 1 run (NOT 3 failed retries) on Model "default" not found
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-202", title: "Direct pi/default card", space: "demo" }),
+      }),
+    );
+    const commit202Res = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-202/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-202",
+          title: "Direct pi/default card",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: false,
+            includeAccept: false,
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Run app.sh",
+            end: "sh app.sh prints hello kiln",
+            accept_cmd: "sh app.sh",
+            scope: ["app.sh"],
+            require_review: false,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(commit202Res.status).toBe(201);
+    await waitUntil(() => server.store.getTaskIndex("t-202")?.status === "waiting", 10_000);
+    expect(fs.readdirSync(server.store.paths.runsDir("t-202"))).toHaveLength(1);
+    const pending202 = server.pendingDecisions.get("t-202");
+    expect(pending202?.category).toBe("dispatch_error");
+    expect(pending202?.question).toContain("不存在");
+    expect(pending202?.question).not.toMatch(/^StdioRpcProcess exited/);
+    expect(pending202?.options.find((o) => o.id === "opt-retry")?.recommended).toBe(false);
+
+    // 4. Bind real model -> resume `t-201` succeeds end-to-end!
+
+    const fixedWorkflows = WorkflowsConfigSchema.parse({
+      ...legacyWorkflows,
+      stage_bindings: {
+        implement: { provider: "pi", model: "local-qa/qa-qwen3-4b" },
+        review: { provider: "pi", model: "local-qa/qa-qwen3-4b" },
+        accept: { provider: "pi", model: "local-qa/qa-qwen3-4b" },
+      },
+    });
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/workflows", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(fixedWorkflows),
+      }),
+    );
+
+    const resumeRes = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-201/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision_id: pending!.id,
+          option_id: "opt-retry",
+          action: "resume",
+        }),
+      }),
+    );
+    expect(resumeRes.status).toBe(200);
+
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-201");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `Unexpected waiting: ${JSON.stringify(server.pendingDecisions.get("t-201"))}`,
+        );
+      }
+      return idx?.status === "done";
+    }, 10_000);
+  });
+
+  it("608b878 regression (04/06): read-only non-MCP prompt drops write contradiction, auto-breaks spin loops after 3 same-target tool calls, and strips markdown fences on materialized & MCP-submitted receipts", async () => {
+    const root = makeTempDir("kiln-608b878-04-06-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+
+    let server!: KilndServer;
+    let reviewerReadsInTurn1 = 0;
+    let reviewerCancelCalls = 0;
+    const nudgeMessages: string[] = [];
+    const cancelledSessions = new Set<string>();
+
+    // Verify read-only non-MCP HANDOFF drops contradictory write path instructions
+    const dummyStore = new KilndServer({
+      kilnHome: path.join(root, "handoff-check"),
+      port: 0,
+      enableOrchestrator: false,
+      tokenSecret: "handoff-secret-0123456789abcdef",
+    }).store;
+    dummyStore.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    const sampleCard = TaskCardSchema.parse({
+      schema_version: 1,
+      id: "t-handoff-ro",
+      title: "Readonly handoff check",
+      space: "demo",
+      priority: "P2",
+      track: "L2",
+      workspace_mode: "git_worktree",
+      parent: null,
+      depends_on: [],
+      contract_version: 1,
+      contract: {
+        goal: "Check handoff",
+        non_goals: [],
+        end: "done",
+        accept_cmd: "sh app.sh",
+        accept_files_hash: "sha256:test",
+        scope: ["app.sh"],
+        deliver: { mode: "merge_main", cmd: null },
+        human_accept: false,
+        external_actions: "ask",
+      },
+      limits: { retries_per_stage: 2, review_rounds: 2, advisor_calls: 1, max_tokens: 250_000 },
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    const roHandoff = buildHandoffMarkdown({
+      store: dummyStore,
+      card: sampleCard,
+      role: "reviewer",
+      stage: "review",
+      round: 1,
+      runId: "run-ro-1",
+      runDirName: "002-review",
+      cwd: repoPath,
+      mcpEnabled: false,
+    });
+    expect(roHandoff).not.toContain("本轮回执写入路径");
+    expect(roHandoff).not.toContain("将阶段回执写入下文");
+    expect(roHandoff).toContain("严禁尝试写盘");
+
+    const sessionTurnMode = new Map<string, "spin" | "fenced_receipt">();
+    const fencedTextBySession = new Map<string, string>();
+    const turnQueues = new Map<
+      string,
+      { push: (ev: RunEvent) => void; events: RunEvent[]; waiter: (() => void) | null }
+    >();
+
+    const dualBackend: ExecutionBackend = {
+      backendId: "mock-dual",
+      async listAgents() {
+        return [
+          {
+            id: "pi",
+            label: "Pi",
+            capabilities: {
+              interactiveChat: true,
+              approvals: false,
+              mcpInjection: false,
+              usageCacheBreakdown: true,
+              interrupt: true,
+              readOnlySandbox: true,
+              warmSessionReuse: true,
+            },
+            modes: [],
+            defaultModeId: null,
+          },
+          {
+            id: "codex",
+            label: "Codex",
+            capabilities: {
+              interactiveChat: true,
+              approvals: true,
+              mcpInjection: true,
+              usageCacheBreakdown: true,
+              interrupt: true,
+              readOnlySandbox: true,
+              warmSessionReuse: false,
+            },
+            modes: [],
+            defaultModeId: null,
+          },
+        ];
+      },
+      async listModels() {
+        return [{ id: "m1", label: "M1", thinkingOptions: [] }];
+      },
+      async capabilities(agent: string): Promise<BackendCapabilities> {
+        return agent === "pi"
+          ? {
+              interactiveChat: true,
+              approvals: false,
+              mcpInjection: false,
+              usageCacheBreakdown: true,
+              interrupt: true,
+              readOnlySandbox: true,
+              warmSessionReuse: true,
+            }
+          : {
+              interactiveChat: true,
+              approvals: true,
+              mcpInjection: true,
+              usageCacheBreakdown: true,
+              interrupt: true,
+              readOnlySandbox: true,
+              warmSessionReuse: false,
+            };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        const ref: SessionRef = {
+          backendId: "mock-dual",
+          sessionId: spec.runId,
+          meta: {
+            taskId: spec.taskId,
+            role: spec.role,
+            runId: spec.runId,
+            cwd: spec.cwd,
+            agent: spec.agent,
+          },
+        };
+        if (spec.role === "reviewer") {
+          sessionTurnMode.set(spec.runId, "spin");
+        }
+        return ref;
+      },
+      async send(sessionRef: SessionRef, message: string) {
+        nudgeMessages.push(message);
+        const meta = sessionRef.meta as { runId: string };
+        sessionTurnMode.set(sessionRef.sessionId, "fenced_receipt");
+        const fencedReviewerReceipt = [
+          "```markdown",
+          "---",
+          `run_id: "${meta.runId}"`,
+          "contract_version: 1",
+          "reviewed_ref: HEAD",
+          "verdict: pass",
+          "p0: 0",
+          "p1: 0",
+          "p2: 0",
+          "---",
+          "## 结论",
+          "代码符合契约。",
+          "## 缺陷清单",
+          "- 无",
+          "## 测试真实性与复现核查",
+          "- 已核对 app.sh 与门禁记录。",
+          "```",
+        ].join("\n");
+        fencedTextBySession.set(sessionRef.sessionId, fencedReviewerReceipt);
+        turnQueues.get(sessionRef.sessionId)?.waiter?.();
+      },
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const meta = (sessionRef.meta ?? {}) as {
+          taskId: string;
+          role: string;
+          runId: string;
+          cwd: string;
+        };
+        const now = new Date().toISOString();
+        const runDirs = fs.readdirSync(server.store.paths.runsDir(meta.taskId));
+        const runDirName = [...runDirs]
+          .reverse()
+          .find((d) =>
+            d.includes(
+              meta.role === "verifier"
+                ? "accept"
+                : meta.role === "reviewer"
+                  ? "review"
+                  : "implement",
+            ),
+          )!;
+        const rPath = server.store.paths.receiptMd(meta.taskId, runDirName);
+        if (meta.role === "worker") {
+          fs.writeFileSync(path.join(meta.cwd, "app.sh"), "echo hello kiln\n", { mode: 0o755 });
+          execFileSync("git", ["add", "app.sh"], { cwd: meta.cwd });
+          execFileSync("git", ["commit", "-m", "add app.sh"], { cwd: meta.cwd });
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${meta.runId}"\ncontract_version: 1\noutcome: completed\ninput_ref: HEAD\noutput_ref: HEAD\nchanged_paths:\n  - app.sh\naccept_result: pass\nis_bugfix: false\ncomplexity_escalate: false\n---\n## 改动说明\nAdded app.sh\n## 验证命令与真实输出\nhello kiln\n## 未完成或待决问题\n无\n`,
+            "utf8",
+          );
+          yield { kind: "exit", at: now, reason: "completed" };
+          return;
+        }
+        if (meta.role === "reviewer") {
+          const mode = sessionTurnMode.get(sessionRef.sessionId) ?? "spin";
+          if (mode === "spin") {
+            for (let i = 1; i <= 10; i += 1) {
+              if (cancelledSessions.has(sessionRef.sessionId)) {
+                yield { kind: "exit", at: new Date().toISOString(), reason: "cancelled" };
+                return;
+              }
+              reviewerReadsInTurn1 = i;
+              yield {
+                kind: "tool",
+                at: new Date().toISOString(),
+                name: "read",
+                target: "app.sh",
+                phase: "end",
+                isError: false,
+              };
+              await new Promise((r) => setTimeout(r, 2));
+            }
+            yield { kind: "exit", at: new Date().toISOString(), reason: "completed" };
+            return;
+          }
+          // Turn 2 after spin cancel + nudge: emit fenced markdown receipt as assistant message
+          yield {
+            kind: "message",
+            at: new Date().toISOString(),
+            text: fencedTextBySession.get(sessionRef.sessionId) ?? "",
+            delta: false,
+          };
+          yield { kind: "exit", at: new Date().toISOString(), reason: "completed" };
+          return;
+        }
+        if (meta.role === "verifier") {
+          // Simulate Codex MCP wb_submit_receipt with ```markdown ... ``` outer fences
+          const token = server.issueRunToken({
+            taskId: meta.taskId,
+            runId: meta.runId,
+            role: "verifier",
+            contractVersion: 1,
+          });
+          const fencedVerifierReceipt = [
+            "```markdown",
+            "---",
+            `run_id: "${meta.runId}"`,
+            "contract_version: 1",
+            "verified_ref: HEAD",
+            "verdict: pass",
+            'entry_mode: "cli"',
+            "passed_scenarios: 1",
+            "failed_scenarios: 0",
+            "console_errors_count: 0",
+            "evidence_files: []",
+            "scenarios:",
+            '  - name: "run app.sh"',
+            "    status: pass",
+            '    note: "sh app.sh printed hello kiln"',
+            "    evidence_files: []",
+            "---",
+            "## 验收场景明细",
+            "- 场景 1：运行 sh app.sh 退出码 0，输出 hello kiln。",
+            "```",
+          ].join("\n");
+          const mcpRes = await server.invokeMcpRpc({
+            method: "POST",
+            url: "/rpc/mcp/wb_submit_receipt",
+            headers: { Authorization: `Bearer ${token}` },
+            rawBody: JSON.stringify({ markdown: fencedVerifierReceipt }),
+          });
+          expect(mcpRes.status).toBe(200);
+          yield { kind: "exit", at: now, reason: "completed" };
+        }
+      },
+      async cancel(sessionRef: SessionRef) {
+        const meta = sessionRef.meta as { role?: string } | undefined;
+        if (meta?.role === "reviewer") {
+          reviewerCancelCalls += 1;
+        }
+        cancelledSessions.add(sessionRef.sessionId);
+      },
+      async probe() {
+        return { alive: true, status: "idle" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+
+    const registry = new BackendRegistry();
+    registry.register(dualBackend);
+    server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "608b878-04-06-regression-secret-0123",
+    });
+    servers.push(server);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              main_dev: {
+                ...rosterSeed.main_dev,
+                enabled: true,
+                primary: { provider: "pi", model: "m1", backend_id: "mock-dual" },
+              },
+              reviewer: {
+                ...rosterSeed.reviewer,
+                enabled: true,
+                primary: { provider: "pi", model: "m1", backend_id: "mock-dual" },
+              },
+              verifier: {
+                ...rosterSeed.verifier,
+                enabled: true,
+                primary: { provider: "codex", model: "m1", backend_id: "mock-dual" },
+                verifier_capabilities: ["cli"],
+              },
+              deliverer: { ...rosterSeed.deliverer, enabled: true, mode: "kernel" },
+            },
+          }),
+        ),
+      }),
+    );
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-04-06", title: "Autonomous review+accept", space: "demo" }),
+      }),
+    );
+    const commitRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-04-06/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-04-06",
+          title: "Autonomous review+accept",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: true,
+            includeAccept: true,
+            acceptMode: "verifier",
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Create and verify app.sh",
+            end: "app.sh prints hello kiln",
+            accept_cmd: "sh app.sh",
+            scope: ["app.sh"],
+            require_review: true,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(commitRes.status).toBe(201);
+
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-04-06");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `Expected autonomous completion, got waiting: ${JSON.stringify(server.pendingDecisions.get("t-04-06"))}`,
+        );
+      }
+      return idx?.status === "done";
+    }, 10_000);
+
+    expect(reviewerReadsInTurn1).toBe(MAX_READONLY_SAME_TOOL_TARGET_CALLS);
+    // 1 spin-breaker cancel mid-turn + 1 end-of-run session teardown cancel in finalizeActiveRun
+    expect(reviewerCancelCalls).toBe(2);
+    expect(nudgeMessages).toHaveLength(1);
+    expect(nudgeMessages[0]).toContain("严禁再调用任何工具");
+    expect(nudgeMessages[0]).not.toContain("写入 `");
+
+    const runDirs = fs.readdirSync(server.store.paths.runsDir("t-04-06"));
+    const acceptRunDir = runDirs.find((d) => d.includes("accept"))!;
+    const storedAcceptReceipt = fs.readFileSync(
+      server.store.paths.receiptMd("t-04-06", acceptRunDir),
+      "utf8",
+    );
+    expect(storedAcceptReceipt.startsWith("---\n")).toBe(true);
+    expect(storedAcceptReceipt).not.toContain("```markdown");
   });
 });

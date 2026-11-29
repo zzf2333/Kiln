@@ -598,24 +598,27 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
       ? `- 若遇到纯技术选型、架构/数据结构取舍或界面排版歧义（不改变产品目标、外部行为、\`contract.scope\` 与人类红线），请将 \`category\` 设为 \`technical_ambiguity\`（或 \`design_tradeoff\` / \`layout_ambiguity\`），内核将优先交由技术顾问决策；若涉及改需求目标、扩范围或高风险外部动作，请使用对应人类审批类别直接交由用户拍板。`
       : "";
 
-  const readOnlyOutputFallbackNote =
-    !mcpEnabled && isReadOnlyRole(role)
-      ? `- 若当前只读会话禁用了文件写入工具（例如 Pi 只读模式），无法直接落盘 \`RECEIPT.md\`，请在**最终回复正文**中直接原样输出完整的 YAML frontmatter（\`---\` 开头）与正文 Markdown；\`kilnd\` 将自动校验并持久化回执。`
-      : null;
-
   // Layer 0: cross-task static protocol & receipt schema (zero per-task/per-run volatile fields)
+  const isReadOnlyNoMcp = !mcpEnabled && isReadOnlyRole(role);
   const genericProtocolNote = mcpEnabled
     ? [
         `请使用 kiln-mcp 工具（wb_get_context / wb_read_ledger / wb_submit_receipt / wb_ask_decision）提交阶段产物。`,
         ...(advisorRoutingHint ? [advisorRoutingHint] : []),
       ].join("\n")
-    : [
-        `当前执行环境未注入 MCP，请严格遵守文件降级协议：`,
-        `- 将阶段回执写入下文「本轮执行指令」指定的 RECEIPT.md 路径。`,
-        ...(readOnlyOutputFallbackNote ? [readOnlyOutputFallbackNote] : []),
-        `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
-        ...(advisorRoutingHint ? [advisorRoutingHint] : []),
-      ].join("\n");
+    : isReadOnlyNoMcp
+      ? [
+          `当前为只读无 MCP 会话（已禁用文件写入工具）：严禁尝试写盘或寻找写文件方式。`,
+          `- 每个需核查的文件或目录最多读取 1 次，完成核对后立即停止调用任何工具！`,
+          `- 请在**最终回复正文**中直接原样输出完整阶段回执（第一行必须是 \`---\`，不要包裹 \`\`\`markdown 代码围栏，且包含全部必需二级标题）；\`kilnd\` 将自动校验并持久化回执。`,
+          `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
+          ...(advisorRoutingHint ? [advisorRoutingHint] : []),
+        ].join("\n")
+      : [
+          `当前执行环境未注入 MCP，请严格遵守文件降级协议：`,
+          `- 将阶段回执写入下文「本轮执行指令」指定的 RECEIPT.md 路径。`,
+          `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
+          ...(advisorRoutingHint ? [advisorRoutingHint] : []),
+        ].join("\n");
 
   const effectiveAcceptCfg =
     card.contract.accept_entry ?? store.readSpace(card.space)?.accept_entry;
@@ -846,7 +849,13 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     `- contract_version: ${card.contract_version}`,
     ...(inputRef ? [`- input_ref: ${inputRef}`] : []),
     ...(!mcpEnabled
-      ? [`- 本轮回执写入路径：${receiptPathOverride ?? store.paths.receiptMd(card.id, runDirName)}`]
+      ? isReadOnlyNoMcp
+        ? [
+            `- 本轮为只读无 MCP 回执模式：严禁调用写工具或重复读取文件，请在最终回复正文直接输出完整回执 Markdown（第一行必须是 ---，不要包裹代码围栏）。`,
+          ]
+        : [
+            `- 本轮回执写入路径：${receiptPathOverride ?? store.paths.receiptMd(card.id, runDirName)}`,
+          ]
       : []),
     `- 提交回执时请将 frontmatter 中的 \`run_id\` 设为 \`${runId}\`、\`contract_version\` 设为 \`${card.contract_version}\`。`,
     ``,

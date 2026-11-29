@@ -57,6 +57,7 @@ import {
 } from "@kiln/protocol";
 import { generateAndWriteContextMap } from "./context-map.js";
 import {
+  CompositeBackend,
   FullAccessOnlyProviderError,
   IneligibleRoleAgentError,
   ProviderHealthTracker,
@@ -224,6 +225,22 @@ function unwrapShellCommandInvocation(raw: string): string {
 }
 
 export const MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS = 8;
+export const MAX_READONLY_SAME_TOOL_TARGET_CALLS = 3;
+export const MAX_READONLY_TURN_TOOL_CALLS = 24;
+
+function isModelOrAuthConfigErrorMessage(msg: string): boolean {
+  return (
+    /Model\s+["']?[^"'\r\n]+["']?\s+(?:not found|does not exist|is not available|is invalid)/i.test(
+      msg,
+    ) ||
+    /\b(?:model_not_found|unknown model|invalid model)\b|Use --list-models to see available models/i.test(
+      msg,
+    ) ||
+    /\brequiresOpenaiAuth\b|authentication required|not logged in|API key (?:not found|missing|invalid)/i.test(
+      msg,
+    )
+  );
+}
 
 function isWriteToolName(name: string): boolean {
   return /^(?:edit|write|edit_file|write_file|create_file|apply_patch|replace|multi_edit|str_replace_editor)$/i.test(
@@ -2227,6 +2244,7 @@ export class KilnOrchestrator {
     }
     const msg = error instanceof Error ? error.message : String(error);
     return (
+      isModelOrAuthConfigErrorMessage(msg) ||
       /is not configured in roles\.yaml/i.test(msg) ||
       /No registered ExecutionBackend available/i.test(msg) ||
       /No enabled provider adapter registered/i.test(msg) ||
@@ -2265,6 +2283,7 @@ export class KilnOrchestrator {
     taskId: string,
     stage: StageId | null,
     rawMessage: string,
+    bindingHint?: { agent: string; model: string },
   ): string {
     const stageLabel = stage ? this.stageDisplayName(stage) : "当前";
     const providers = this.store.readEffectiveProvidersConfig().providers;
@@ -2275,6 +2294,21 @@ export class KilnOrchestrator {
       : [];
     const readyCount = statuses.filter((s) => s.status === "ready").length;
     const authRequired = statuses.find((s) => s.status === "auth_required");
+
+    const modelNotFoundMatch =
+      /Model\s+["']?([^"'\r\n]+)["']?\s+(?:not found|does not exist|is not available|is invalid)/i.exec(
+        rawMessage,
+      );
+    if (
+      modelNotFoundMatch ||
+      /\b(?:model_not_found|unknown model|invalid model)\b|Use --list-models to see available models/i.test(
+        rawMessage,
+      )
+    ) {
+      const modelName = bindingHint?.model ?? modelNotFoundMatch?.[1] ?? "default";
+      const bindingLabel = bindingHint ? `${bindingHint.agent} / ${modelName}` : modelName;
+      return `任务 "${taskId}" 在「${stageLabel}」阶段无法启动：当前绑定的模型 \`${bindingLabel}\` 不存在或底座尚未配置可用模型。请前往「工作流」切换为已就绪的真实模型（或在「设置 → Providers 订阅底座」接入模型后一键初始化工作流），配置就绪后再恢复原卡。`;
+    }
 
     if (
       /is not configured in roles\.yaml/i.test(rawMessage) ||
@@ -2537,6 +2571,42 @@ export class KilnOrchestrator {
         reason: "role_ineligible",
         message: this.formatConfigDispatchQuestion(taskId, stage, errMsg),
       };
+    }
+
+    if (backend instanceof CompositeBackend) {
+      const models = await backend.listModels(roleAssignment.agent).catch(() => null);
+      const providerEntry = this.store
+        .readEffectiveProvidersConfig()
+        .providers.find((p) => p.id === roleAssignment.agent);
+      const customModels = (providerEntry?.custom_models ?? [])
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0);
+      if (models !== null) {
+        const validModelIds = new Set(
+          [...models.map((m) => m.id.trim()), ...customModels].filter((m) => m.length > 0),
+        );
+        const allowsImplicitDefault =
+          providerEntry?.adapter === "acp" || providerEntry?.adapter === "claude_direct";
+        const missingPiModels = providerEntry?.adapter === "pi_rpc" && validModelIds.size === 0;
+        const missingBoundModel =
+          (validModelIds.size > 0 ||
+            providerEntry?.adapter === "pi_rpc" ||
+            providerEntry?.adapter === "codex_app_server") &&
+          !validModelIds.has(roleAssignment.model) &&
+          !(allowsImplicitDefault && roleAssignment.model === "default");
+        if (missingPiModels || missingBoundModel) {
+          return {
+            ok: false,
+            reason: "model_not_configured",
+            message: this.formatConfigDispatchQuestion(
+              taskId,
+              stage,
+              `Model "${roleAssignment.model}" not found`,
+              { agent: roleAssignment.agent, model: roleAssignment.model },
+            ),
+          };
+        }
+      }
     }
 
     return { ok: true };
@@ -4651,6 +4721,10 @@ export class KilnOrchestrator {
       return;
     }
 
+    if (this.transitionModelOrAuthConfigBlocked(plan.taskId, runMeta, message, guard)) {
+      return;
+    }
+
     await this.applyStageFailure(
       plan.taskId,
       plan.stage,
@@ -4673,7 +4747,9 @@ export class KilnOrchestrator {
     const receiptPath = this.store.paths.receiptMd(taskId, runDirName);
     const submitAction = mcpEnabled
       ? `调用 \`wb_submit_receipt\` 提交合法回执（如确有阻塞请调用 \`wb_ask_decision\`）`
-      : `将合法回执写入 \`${receiptPath}\``;
+      : isReadOnlyRole(runMeta.role)
+        ? `严禁再调用任何工具或尝试写文件！请立即在本次回复正文中直接原样输出完整合法回执（第一行必须是 \`---\`，不要包裹代码围栏）`
+        : `将合法回执写入 \`${receiptPath}\``;
     return [
       `### 单步单会话闭环提醒（第 ${attempt}/${maxAttempts} 次）`,
       `你本轮虽然结束了输出，但当前阶段 \`${runMeta.stage}\` 尚未收到可结案的回执：${reason}`,
@@ -4716,6 +4792,8 @@ export class KilnOrchestrator {
       let continuationCount = 0;
       let confirmedWriteCount = 0;
       let failedWriteStreak = 0;
+      let readOnlySpinReason: string | null = null;
+      const isReadOnlyTurn = isReadOnlyRole(runMeta.role);
 
       try {
         try {
@@ -4729,6 +4807,12 @@ export class KilnOrchestrator {
               break;
             }
             exitEvent = null;
+            readOnlySpinReason = null;
+            let readOnlyTurnTools = 0;
+            const sameTargetCalls = new Map<string, number>();
+            const sameTargetLimit =
+              continuationCount === 0 ? MAX_READONLY_SAME_TOOL_TARGET_CALLS : 2;
+            const totalToolLimit = continuationCount === 0 ? MAX_READONLY_TURN_TOOL_CALLS : 6;
             for await (const ev of backend.events(handle.sessionRef)) {
               if (handle.stallRecovering) {
                 break;
@@ -4861,6 +4945,27 @@ export class KilnOrchestrator {
 
               if (ev.kind === "exit") {
                 exitEvent = ev;
+              } else if (
+                isReadOnlyTurn &&
+                ev.kind === "tool" &&
+                ev.phase === "end" &&
+                !/(?:^|\.|__)(?:wb_|mcp)/i.test(ev.name)
+              ) {
+                readOnlyTurnTools += 1;
+                const callKey = `${ev.name}::${(ev.target ?? "").trim()}`;
+                const sameCount = (sameTargetCalls.get(callKey) ?? 0) + 1;
+                sameTargetCalls.set(callKey, sameCount);
+                if (
+                  (sameCount >= sameTargetLimit || readOnlyTurnTools >= totalToolLimit) &&
+                  readOptionalText(this.store.paths.receiptMd(taskId, runDirName)) === null
+                ) {
+                  readOnlySpinReason =
+                    sameCount >= sameTargetLimit
+                      ? `只读阶段连续 ${sameCount} 次重复调用工具 ${ev.name}${ev.target ? ` (${ev.target})` : ""}`
+                      : `只读阶段单轮工具调用次数已达上限 (${readOnlyTurnTools})`;
+                  await backend.cancel(handle.sessionRef).catch(() => {});
+                  break;
+                }
               }
             }
 
@@ -4869,7 +4974,7 @@ export class KilnOrchestrator {
               handle.cancelledByControl ||
               abortController.signal.aborted ||
               handle.stallRecovering ||
-              exitEvent?.reason !== "completed" ||
+              (exitEvent?.reason !== "completed" && readOnlySpinReason === null) ||
               continuationCount >= MAX_IN_RUN_RECEIPT_CONTINUATIONS
             ) {
               break;
@@ -4908,7 +5013,9 @@ export class KilnOrchestrator {
               );
             }
             let nudgeReason: string | null = null;
-            if (rawReceipt === null) {
+            if (readOnlySpinReason !== null) {
+              nudgeReason = `${readOnlySpinReason}，已获取足够上下文，本回合严禁再发起任何工具调用，请立即输出完整回执`;
+            } else if (rawReceipt === null) {
               nudgeReason = "尚未收到当前阶段的有效回执（RECEIPT.md 缺失）。";
             } else if (caps.mcpInjection !== true && receiptKind !== null) {
               const parsed = parseAndValidateReceipt(receiptKind, rawReceipt);
@@ -4943,6 +5050,8 @@ export class KilnOrchestrator {
             ) {
               break;
             }
+            const activeSpinReason = readOnlySpinReason;
+            readOnlySpinReason = null;
             try {
               handle.lastEventAtMs = this.nowMs();
               await backend.send(handle.sessionRef, nudgePrompt);
@@ -4957,7 +5066,41 @@ export class KilnOrchestrator {
               }
               continuationCount += 1;
             } catch {
+              readOnlySpinReason = activeSpinReason;
               break;
+            }
+          }
+          if (
+            !this.stopped &&
+            !handle.cancelledByControl &&
+            !abortController.signal.aborted &&
+            readOnlySpinReason !== null &&
+            (exitEvent === null || exitEvent.reason === "cancelled")
+          ) {
+            const mcpEnabledForFallback = await this.resolveMcpEnabledForRun(runMeta);
+            const hasReceipt =
+              readOptionalText(this.store.paths.receiptMd(taskId, runDirName)) !== null ||
+              this.tryMaterializeReadOnlyReceiptFromMessages(
+                taskId,
+                runDirName,
+                runMeta,
+                mcpEnabledForFallback,
+              ) !== null;
+            if (!hasReceipt) {
+              const spinExit: Extract<RunEvent, { kind: "exit" }> = {
+                kind: "exit",
+                at: new Date().toISOString(),
+                reason: "failed",
+                detail: `Missing ${runMeta.role} RECEIPT.md (${readOnlySpinReason})`,
+              };
+              this.store.recordRunEvent(taskId, runDirName, spinExit);
+              this.sseHub.publish({
+                type: "run.event",
+                taskId,
+                runId: runMeta.run_id,
+                event: spinExit,
+              });
+              exitEvent = spinExit;
             }
           }
         } catch (err) {
@@ -5019,6 +5162,55 @@ export class KilnOrchestrator {
     })();
 
     this.activeRuns.set(taskId, handle);
+  }
+
+  private transitionModelOrAuthConfigBlocked(
+    taskId: string,
+    runMeta: RunMeta,
+    detail: string,
+    guard: ExpectedRunGuard,
+  ): boolean {
+    if (!isModelOrAuthConfigErrorMessage(detail)) {
+      return false;
+    }
+    const now = new Date().toISOString();
+    this.store.sqlite.expireActiveLeaseByTask(taskId, now, "expired");
+    if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
+      this.syncCaffeinate();
+      return true;
+    }
+    const pending = PendingDecisionSchema.parse({
+      id: `dec-${randomUUID().slice(0, 8)}`,
+      task_id: taskId,
+      run_id: runMeta.run_id,
+      contract_version: runMeta.contract_version,
+      reason: detail.slice(0, 240),
+      category: "dispatch_error",
+      question: this.formatConfigDispatchQuestion(taskId, runMeta.stage, detail, {
+        agent: runMeta.agent,
+        model: runMeta.model,
+      }),
+      options: [
+        {
+          id: "opt-retry",
+          label: "补齐模型配置后恢复推进",
+          action: "resume",
+          target_stage: runMeta.stage,
+          cost_note:
+            "请先前往「工作流」将该阶段切换为可用真实模型，或在「设置 → Providers」接入模型后再恢复原卡",
+          recommended: false,
+        },
+        {
+          id: "opt-cancel",
+          label: "取消任务",
+          action: "cancel",
+          recommended: false,
+        },
+      ],
+      created_at: now,
+    });
+    this.transitionTaskToWaiting(taskId, pending, guard);
+    return true;
   }
 
   private async finalizeActiveRun(
@@ -5092,6 +5284,10 @@ export class KilnOrchestrator {
         this.syncCaffeinate();
         this.publishTaskUpdated(taskId, { status: "queued", stage: runMeta.stage });
         void this.wake();
+        return;
+      }
+
+      if (this.transitionModelOrAuthConfigBlocked(taskId, runMeta, detail, guard)) {
         return;
       }
 

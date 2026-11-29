@@ -132,6 +132,7 @@ export async function maybeSeedDefaultWorkflowBindings(params: {
 
   const seenAgentIds = new Set<string>();
   const candidates: CandidateAgentEntry[] = [];
+  const providersCfg = store.readEffectiveProvidersConfig().providers;
 
   for (const backend of compositeBackends) {
     let listed: BackendAgentDescriptor[];
@@ -152,15 +153,35 @@ export async function maybeSeedDefaultWorkflowBindings(params: {
       }
       seenAgentIds.add(agent.id);
 
-      let model = "default";
+      const providerEntry = providersCfg.find((p) => p.id === agent.id);
+      const customFirst = providerEntry?.custom_models
+        ?.map((m) => m.trim())
+        .find((m) => m.length > 0);
+      let model: string | null = null;
       try {
         const models = await withOptionalTimeout(backend.listModels(agent.id), timeoutMs);
-        const firstId = models[0]?.id?.trim();
+        const firstId = models.map((m) => m.id?.trim()).find((id): id is string => Boolean(id));
         if (firstId) {
           model = firstId;
+        } else if (customFirst) {
+          model = customFirst;
         }
       } catch {
-        // Keep "default" fallback when model discovery fails transiently.
+        if (customFirst) {
+          model = customFirst;
+        }
+      }
+
+      if (!model) {
+        if (
+          providerEntry?.adapter === "pi_rpc" ||
+          providerEntry?.adapter === "codex_app_server" ||
+          agent.id === "pi" ||
+          agent.id === "codex"
+        ) {
+          continue;
+        }
+        model = "default";
       }
       candidates.push({ agent, model });
     }

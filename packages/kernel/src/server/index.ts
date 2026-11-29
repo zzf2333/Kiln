@@ -115,6 +115,8 @@ export {
 export {
   KilnOrchestrator,
   MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS,
+  MAX_READONLY_SAME_TOOL_TARGET_CALLS,
+  MAX_READONLY_TURN_TOOL_CALLS,
   type ApprovalDecisionContext,
   type DeliverContext,
   type DeliverHandler,
