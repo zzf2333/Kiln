@@ -4,8 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  AcceptVerificationReportSchema,
   GateReportSchema,
+  RosterConfigSchema,
+  TaskCardSchema,
+  buildCustomWorkflow,
   buildWorkflowPreset,
+  createDefaultBuiltinRosterMetadata,
   createDefaultProvidersConfig,
   type BackendCapabilities,
   type ProviderEntry,
@@ -21,7 +26,16 @@ import {
   type BackendRunSpec,
   type ExecutionBackend,
 } from "../../backend/index.js";
-import { KilndServer, extractDeterministicTaskRetro, inspectGitSpacePath } from "../index.js";
+import { mapDomainError } from "../errors.js";
+import {
+  InvalidSpacePathError,
+  KilndServer,
+  MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS,
+  extractDeterministicTaskRetro,
+  importGithubIssueToDraft,
+  inspectGitSpacePath,
+} from "../index.js";
+import { buildHandoffMarkdown } from "../orchestrator-handoff.js";
 
 function makeTempDir(prefix = "kiln-multi-qa-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -705,5 +719,1333 @@ complexity_escalate: false
     expect(retro.metrics.first_pass).toBe(false);
     expect(retro.summary).not.toContain("顺滑通过");
     expect(retro.summary).toContain("1 次启动前派发阻断");
+  });
+
+  it("BUG-008: PiRpcBackend emits tool end isError/detail and only emits file_write when edit/write succeeds", async () => {
+    const root = makeTempDir("kiln-bug008-");
+    tempDirs.push(root);
+
+    const piToolScript = path.join(root, "pi-tool-telemetry.mjs");
+    fs.writeFileSync(
+      piToolScript,
+      `
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf("\\n");
+    if (i === -1) break;
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.type === "get_state") {
+      process.stdout.write(JSON.stringify({ id: msg.id, type: "response", success: true, data: { sessionId: "pi-bug008-s1" } }) + "\\n");
+    } else if (msg.type === "get_session_stats") {
+      process.stdout.write(JSON.stringify({ id: msg.id, type: "response", success: true, data: {} }) + "\\n");
+    } else if (msg.type === "prompt") {
+      process.stdout.write(JSON.stringify({ id: msg.id, type: "response", success: true, data: {} }) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "tool_execution_start", toolCallId: "tc-1", toolName: "edit", args: { path: "README.md" } }) + "\\n");
+      process.stdout.write(JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "tc-1",
+        toolName: "edit",
+        isError: true,
+        result: { content: [{ type: "text", text: "Could not find exact text in README.md" }] }
+      }) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "tool_execution_start", toolCallId: "tc-2", toolName: "edit", args: { path: "docs/ok.md" } }) + "\\n");
+      process.stdout.write(JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "tc-2",
+        toolName: "edit",
+        isError: false,
+        result: { content: [{ type: "text", text: "Successfully edited docs/ok.md" }] }
+      }) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "agent_end", messages: [] }) + "\\n");
+    }
+  }
+});
+`,
+      "utf8",
+    );
+    const piBin = path.join(root, "pi-tool-bin.sh");
+    fs.writeFileSync(
+      piBin,
+      `#!/bin/sh\nexec "${process.execPath}" "${piToolScript}" "$@"\n`,
+      "utf8",
+    );
+    fs.chmodSync(piBin, 0o755);
+
+    const baseCfg = createDefaultProvidersConfig();
+    const piEntry: ProviderEntry = {
+      ...baseCfg.providers.find((p) => p.id === "pi")!,
+      enabled: true,
+      command: piBin,
+      args: ["--mode", "rpc"],
+      env: { PI_CODING_AGENT_DIR: path.join(root, "pi-agent") },
+    };
+    const backend = new PiRpcBackend({ provider: piEntry });
+    const sessionRef = await backend.start({
+      runId: "run-bug008",
+      taskId: "t-bug008",
+      role: "worker",
+      cwd: root,
+      agent: "pi",
+      model: "local/qwen3",
+      prompt: "test edit telemetry",
+      freshContext: true,
+    });
+    const collected: RunEvent[] = [];
+    for await (const ev of backend.events(sessionRef)) {
+      collected.push(ev);
+    }
+
+    const writeEvents = collected.filter(
+      (e): e is Extract<RunEvent, { kind: "file_write" }> => e.kind === "file_write",
+    );
+    expect(writeEvents.map((e) => e.path)).toEqual(["docs/ok.md"]);
+
+    const toolEnds = collected.filter(
+      (e): e is Extract<RunEvent, { kind: "tool" }> => e.kind === "tool" && e.phase === "end",
+    );
+    expect(toolEnds).toHaveLength(2);
+    expect(toolEnds[0]?.isError).toBe(true);
+    expect(toolEnds[0]?.detail).toContain("Could not find exact text in README.md");
+    expect(toolEnds[1]?.isError).toBe(false);
+    await backend.dispose();
+  });
+
+  it("Items 05, 06, 07, 15, 17: supports verifier CLI template, command_error accept pause/edit, draft workflow_summary, duplicate GitHub issue guard, and space raw_message", async () => {
+    const root = makeTempDir("kiln-follow-qa-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+
+    // Item 17: InvalidSpacePathError preserves raw_message in error payload
+    const spacePayload = mapDomainError(
+      new InvalidSpacePathError("fatal: not a git repository", "请提供有效的 Git 仓库目录"),
+    ).payload;
+    expect(spacePayload.raw_message).toBe("fatal: not a git repository");
+
+    const registry = new BackendRegistry();
+    let workerCall = 0;
+    let reviewerCall = 0;
+    let verifierCall = 0;
+    let server!: KilndServer;
+
+    const mockBackend: ExecutionBackend = {
+      backendId: "mock-codex",
+      async listAgents() {
+        return [
+          {
+            id: "codex",
+            label: "Codex",
+            capabilities: {
+              interactiveChat: true,
+              approvals: false,
+              mcpInjection: false,
+              usageCacheBreakdown: true,
+              interrupt: true,
+            },
+            modes: [],
+            defaultModeId: null,
+          },
+        ];
+      },
+      async listModels() {
+        return [{ id: "gpt-5.4", label: "GPT-5.4", thinkingOptions: [] }];
+      },
+      async capabilities(): Promise<BackendCapabilities> {
+        return {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: false,
+        };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        return {
+          backendId: "mock-codex",
+          sessionId: `${spec.runId}-s`,
+          meta: {
+            taskId: spec.taskId,
+            role: spec.role,
+            runId: spec.runId,
+            cwd: spec.cwd,
+          },
+        };
+      },
+      async send() {},
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const meta = (sessionRef.meta ?? {}) as {
+          taskId: string;
+          role: string;
+          runId: string;
+          cwd: string;
+        };
+        const now = new Date().toISOString();
+        const runDirs = fs.readdirSync(server.store.paths.runsDir(meta.taskId));
+        const stageHint =
+          meta.role === "verifier" ? "accept" : meta.role === "reviewer" ? "review" : "implement";
+        const runDirName = [...runDirs].reverse().find((d) => d.includes(stageHint))!;
+        const rPath = server.store.paths.receiptMd(meta.taskId, runDirName);
+        if (meta.role === "worker") {
+          workerCall += 1;
+          fs.writeFileSync(path.join(meta.cwd, "app.mjs"), "console.log(42);\n", "utf8");
+          execFileSync("git", ["add", "app.mjs"], { cwd: meta.cwd });
+          execFileSync("git", ["commit", "-m", "feat: add app.mjs"], { cwd: meta.cwd });
+          yield { kind: "file_write", at: now, path: "app.mjs" };
+          fs.writeFileSync(
+            rPath,
+            `---
+run_id: "${meta.runId}"
+contract_version: 1
+outcome: completed
+input_ref: HEAD
+output_ref: HEAD
+changed_paths:
+  - app.mjs
+accept_result: pass
+is_bugfix: false
+complexity_escalate: false
+---
+## 改动说明
+完成 app.mjs 实现
+## 验证命令与真实输出
+已通过
+## 未完成或待决问题
+无
+`,
+            "utf8",
+          );
+        } else if (meta.role === "reviewer") {
+          reviewerCall += 1;
+          const card = server.store.readTaskCard(meta.taskId)!;
+          if (meta.taskId === "t-105-err" && reviewerCall === 1) {
+            fs.writeFileSync(
+              rPath,
+              `---
+run_id: "${meta.runId}"
+contract_version: ${card.contract_version}
+reviewed_ref: HEAD
+verdict: changes_requested
+outcome: need_decision
+category: ambiguous_rule
+question: 请确认验收命令配置后继续进入 accept 阶段。
+options:
+  - id: opt-continue
+    label: 确认验收命令并继续
+    action: resume
+    recommended: true
+p0: 0
+p1: 0
+p2: 0
+---
+## 结论
+待确认验收命令。
+## 缺陷清单
+无
+## 测试真实性与复现核查
+已核对改动。
+## 未完成或待决问题
+请确认 accept_cmd。
+`,
+              "utf8",
+            );
+          } else {
+            fs.writeFileSync(
+              rPath,
+              `---
+run_id: "${meta.runId}"
+contract_version: ${card.contract_version}
+reviewed_ref: HEAD
+verdict: pass
+p0: 0
+p1: 0
+p2: 0
+---
+## 结论
+通过审查。
+## 缺陷清单
+无
+## 测试真实性与复现核查
+已核对 app.mjs 与测试。
+`,
+              "utf8",
+            );
+          }
+        } else if (meta.role === "verifier") {
+          verifierCall += 1;
+          const card = server.store.readTaskCard(meta.taskId)!;
+          const cmd = card.contract.accept_cmd;
+          const isBroken = cmd.includes('"console.log(42)') && !cmd.endsWith('"');
+          fs.writeFileSync(
+            rPath,
+            `---
+run_id: "${meta.runId}"
+contract_version: ${card.contract_version}
+verified_ref: HEAD
+verdict: ${isBroken ? "fail" : "pass"}
+entry_mode: "cli"
+passed_scenarios: ${isBroken ? 0 : 1}
+failed_scenarios: ${isBroken ? 1 : 0}
+console_errors_count: 0
+evidence_files: []
+scenarios:
+  - name: "cli-run"
+    status: ${isBroken ? "fail" : "pass"}
+    note: ${JSON.stringify(isBroken ? "Command failed with syntax error" : "Printed 42")}
+    evidence_files: []
+---
+## 验收场景明细
+- ${isBroken ? "/bin/sh: Syntax error: Unterminated quoted string" : "通过 CLI 入口验证。"}
+`,
+            "utf8",
+          );
+        }
+        yield { kind: "exit", at: now, reason: "completed" };
+      },
+      async cancel() {},
+      async probe() {
+        return { alive: false, status: "running" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+    registry.register(mockBackend);
+
+    server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "qa-follow-up-secret-0123456789abcd",
+    });
+    servers.push(server);
+
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    const putRosterRes = await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              pm: {
+                ...rosterSeed.pm,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+              },
+              main_dev: {
+                ...rosterSeed.main_dev,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+              },
+              reviewer: {
+                ...rosterSeed.reviewer,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+              },
+              verifier: {
+                ...rosterSeed.verifier,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+                verifier_capabilities: ["cli", "browser"],
+              },
+              deliverer: {
+                ...rosterSeed.deliverer,
+                enabled: true,
+                mode: "kernel",
+              },
+            },
+          }),
+        ),
+      }),
+    );
+    expect(putRosterRes.status).toBe(200);
+
+    // Item 15: duplicate GitHub issue guard + forceNew override
+    const mockGh: NonNullable<
+      Parameters<typeof importGithubIssueToDraft>[0]["execCommand"]
+    > = async (cmd) => {
+      if (cmd === "git") {
+        return { code: 0, stdout: "https://github.com/acme/demo.git\n", stderr: "" };
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          number: 42,
+          title: "Fix accept command handling",
+          body: "Reproduce broken shell quote in accept_cmd",
+          url: "https://github.com/acme/demo/issues/42",
+          author: { login: "alice" },
+          labels: [{ name: "bug" }],
+        }),
+        stderr: "",
+      };
+    };
+    const imp1 = await importGithubIssueToDraft({
+      store: server.store,
+      spaceId: "demo",
+      issueInput: "#42",
+      execCommand: mockGh,
+    });
+    expect(imp1.duplicate).toBe(false);
+    const imp2 = await importGithubIssueToDraft({
+      store: server.store,
+      spaceId: "demo",
+      issueInput: "#42",
+      execCommand: mockGh,
+    });
+    expect(imp2.duplicate).toBe(true);
+    expect(imp2.draft.id).toBe(imp1.draft.id);
+    const imp3 = await importGithubIssueToDraft({
+      store: server.store,
+      spaceId: "demo",
+      issueInput: "#42",
+      forceNew: true,
+      execCommand: mockGh,
+    });
+    expect(imp3.duplicate).toBe(false);
+    expect(imp3.draft.id).not.toBe(imp1.draft.id);
+
+    // Item 06: verifier handoff adapts CLI vs Browser template
+    const baseFullWf = buildWorkflowPreset("full_delivery");
+    const sampleCard = TaskCardSchema.parse({
+      schema_version: 1,
+      id: "t-tpl-check",
+      space: "demo",
+      parent: null,
+      title: "Template check",
+      priority: "P2",
+      track: "L2",
+      workspace_mode: "git_worktree",
+      workflow: baseFullWf,
+      contract_version: 1,
+      depends_on: [],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      contract: {
+        goal: "Test template",
+        end: "Done",
+        accept_cmd: "node app.mjs",
+        scope: ["app.mjs"],
+        frozen_files: [],
+        non_goals: [],
+        require_review: false,
+        human_accept: false,
+        accept_files_hash: "pending-v1",
+        deliver: { mode: "merge_main", cmd: null },
+      },
+      limits: {
+        retries_per_stage: 2,
+        review_rounds: 2,
+        advisor_calls: 1,
+        max_tokens: 100_000,
+      },
+    });
+    const cliHandoff = buildHandoffMarkdown({
+      store: server.store,
+      card: sampleCard,
+      runId: "r-cli",
+      runDirName: "01-accept",
+      stage: "accept",
+      round: 1,
+      role: "verifier",
+      cwd: repoPath,
+      mcpEnabled: false,
+    });
+    expect(cliHandoff).toContain("entry_mode: cli");
+    expect(cliHandoff).toContain("evidence_files: []");
+
+    const browserHandoff = buildHandoffMarkdown({
+      store: server.store,
+      card: sampleCard,
+      runId: "r-web",
+      runDirName: "01-accept",
+      stage: "accept",
+      round: 1,
+      role: "verifier",
+      cwd: repoPath,
+      mcpEnabled: false,
+      acceptEnvContext: {
+        entryKind: "http_server",
+        requiredCapability: "browser",
+        services: [],
+        evidenceDir: ".kiln/runs/01-accept/evidence",
+      },
+    });
+    expect(browserHandoff).toContain("entry_mode: browser");
+    expect(browserHandoff).toContain("evidence/scenario-1.png");
+
+    // Item 05: Commit agent-verifier task & assert workflow_summary.acceptance_mode === "agent_verifier"
+    const commitRes = await server.app.request(
+      new Request(`http://127.0.0.1/api/drafts/${imp1.draft.id}/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-105",
+          title: "CLI accept syntax recovery",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: false,
+            includeAccept: true,
+            acceptMode: "verifier",
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Create app.mjs and run CLI output",
+            end: "node app.mjs prints 42",
+            accept_cmd: "node app.mjs",
+            scope: ["app.mjs"],
+            require_review: false,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief\nRun CLI accept.",
+        }),
+      }),
+    );
+    expect(commitRes.status).toBe(201);
+    const commitBody = (await commitRes.json()) as {
+      workflow_summary: { accept_mode: string; stages: string[] };
+    };
+    expect(commitBody.workflow_summary.accept_mode).toBe("agent_verifier");
+    expect(commitBody.workflow_summary.stages).toContain("accept");
+
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-105");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `t-105 unexpectedly waiting: ${JSON.stringify(server.pendingDecisions.get("t-105"))}`,
+        );
+      }
+      return idx?.status === "done";
+    });
+    expect(workerCall).toBe(1);
+    expect(verifierCall).toBe(1);
+
+    // Item 07: Test accept_command_execution_error & inline contract_update fix via decide
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-105-err", title: "Accept syntax error", space: "demo" }),
+      }),
+    );
+    const commitErrTaskRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-105-err/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-105-err",
+          title: "Accept syntax error",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: true,
+            includeAccept: true,
+            acceptMode: "verifier",
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Run valid impl then patch broken accept_cmd",
+            end: "Broken quote triggers accept_command_execution_error",
+            accept_cmd: "node -e 'process.exit(0)'",
+            scope: ["app.mjs"],
+            require_review: true,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief\nTest command error.",
+        }),
+      }),
+    );
+    expect(commitErrTaskRes.status).toBe(201);
+
+    await waitUntil(() => server.store.getTaskIndex("t-105-err")?.status === "waiting");
+    const reviewPauseDec = server.pendingDecisions.get("t-105-err")!;
+    expect(reviewPauseDec).toBeTruthy();
+
+    // Resume review while patching accept_cmd to broken shell syntax before agent accept runs
+    const breakAcceptRes = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-105-err/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision_id: reviewPauseDec.id,
+          option_id: reviewPauseDec.options[0]!.id,
+          action: "resume",
+          contract_update: {
+            contract_patch: { accept_cmd: 'node -e "console.log(42)' },
+            affected_stages: ["accept"],
+            accept_files_hash: "auto",
+          },
+        }),
+      }),
+    );
+    expect(breakAcceptRes.status).toBe(200);
+
+    await waitUntil(
+      () => server.pendingDecisions.get("t-105-err")?.reason === "accept_command_execution_error",
+    );
+    const detailRes = await server.app.request(new Request("http://127.0.0.1/api/tasks/t-105-err"));
+    expect(detailRes.status).toBe(200);
+    const detailBody = (await detailRes.json()) as { state: { stage: string; status: string } };
+    expect(detailBody.state.status).toBe("waiting");
+    expect(detailBody.state.stage).toBe("accept");
+
+    const acceptRuns = fs
+      .readdirSync(server.store.paths.runsDir("t-105-err"))
+      .filter((d) => d.includes("accept"));
+    const latestAcceptDir = acceptRuns[acceptRuns.length - 1]!;
+    const reportRaw = fs.readFileSync(
+      path.join(server.store.paths.runDir("t-105-err", latestAcceptDir), "ACCEPT_REPORT.yaml"),
+      "utf8",
+    );
+    const parsedReport = AcceptVerificationReportSchema.parse(
+      (await import("yaml")).parse(reportRaw),
+    );
+    expect(parsedReport.command_error?.command).toContain("console.log");
+
+    // Simulate existing test_first_lock frozen_baseline.json before auto hash recomputation (committed in worktree, clean repoPath)
+    const errWtDir = path.join(server.store.paths.workspaceDir("t-105-err"), "worktree");
+    fs.mkdirSync(path.join(errWtDir, "test"), { recursive: true });
+    fs.writeFileSync(path.join(errWtDir, "test/contract.test.ts"), "// contract test\n", "utf8");
+    execFileSync("git", ["add", "test/contract.test.ts"], { cwd: errWtDir });
+    execFileSync("git", ["commit", "-m", "test: add locked contract test"], { cwd: errWtDir });
+    const baselinePath = path.join(server.store.paths.taskDir("t-105-err"), "frozen_baseline.json");
+    fs.writeFileSync(
+      baselinePath,
+      JSON.stringify({
+        hash: server.store.readTaskCard("t-105-err")!.contract.accept_files_hash,
+        acceptCmd: server.store.readTaskCard("t-105-err")!.contract.accept_cmd,
+        files: [{ path: "test/contract.test.ts", exists: true, sizeBytes: 17, sha256: "deadbeef" }],
+      }),
+      "utf8",
+    );
+
+    const cmdErrDec = server.pendingDecisions.get("t-105-err")!;
+    const fixCmdRes = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-105-err/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision_id: cmdErrDec.id,
+          option_id: cmdErrDec.options[0]!.id,
+          action: "resume",
+          contract_update: {
+            contract_patch: { accept_cmd: 'node -e "console.log(42)"' },
+            affected_stages: ["accept"],
+            accept_files_hash: "auto",
+          },
+        }),
+      }),
+    );
+    expect(fixCmdRes.status).toBe(200);
+    const savedBaseline = JSON.parse(fs.readFileSync(baselinePath, "utf8")) as {
+      files: Array<{ path: string }>;
+    };
+    expect(savedBaseline.files.map((f) => f.path)).toContain("test/contract.test.ts");
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-105-err");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `t-105-err unexpectedly waiting: ${JSON.stringify(server.pendingDecisions.get("t-105-err"))}`,
+        );
+      }
+      return idx?.status === "done";
+    });
+    const finalCard = server.store.readTaskCard("t-105-err")!;
+    expect(finalCard.contract.accept_cmd).toBe('node -e "console.log(42)"');
+    expect(finalCard.contract.accept_files_hash).not.toMatch(/^pending-/);
+  });
+
+  it("Review P1 regression: does NOT misclassify ENOENT deliverable failures or backtick apostrophes in verifier prose as accept_command_execution_error", async () => {
+    const root = makeTempDir("kiln-accept-normal-fail-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    let server!: KilndServer;
+
+    const mockBackend: ExecutionBackend = {
+      backendId: "mock-codex",
+      async listAgents() {
+        return [
+          {
+            id: "codex",
+            label: "Codex",
+            capabilities: {
+              interactiveChat: true,
+              approvals: false,
+              mcpInjection: false,
+              usageCacheBreakdown: true,
+              interrupt: true,
+            },
+            modes: [],
+            defaultModeId: null,
+          },
+        ];
+      },
+      async listModels() {
+        return [{ id: "gpt-5.4", label: "GPT-5.4", thinkingOptions: [] }];
+      },
+      async capabilities(): Promise<BackendCapabilities> {
+        return {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: false,
+        };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        return {
+          backendId: "mock-codex",
+          sessionId: `${spec.runId}-s`,
+          meta: { taskId: spec.taskId, role: spec.role, runId: spec.runId, cwd: spec.cwd },
+        };
+      },
+      async send() {},
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const meta = (sessionRef.meta ?? {}) as {
+          taskId: string;
+          role: string;
+          runId: string;
+          cwd: string;
+        };
+        const now = new Date().toISOString();
+        const runDirs = fs.readdirSync(server.store.paths.runsDir(meta.taskId));
+        const runDirName = [...runDirs]
+          .reverse()
+          .find((d) => d.includes(meta.role === "verifier" ? "accept" : "implement"))!;
+        const rPath = server.store.paths.receiptMd(meta.taskId, runDirName);
+        if (meta.role === "worker") {
+          workerCalls += 1;
+          fs.mkdirSync(path.join(meta.cwd, "dist"), { recursive: true });
+          // First round omits dist/out.txt; rework round 2 produces it so accept passes!
+          fs.writeFileSync(
+            path.join(meta.cwd, "check.mjs"),
+            "const fs = require('node:fs'); fs.readFileSync('dist/out.txt', 'utf8'); console.log('ok');\n",
+            "utf8",
+          );
+          if (workerCalls >= 2) {
+            fs.writeFileSync(path.join(meta.cwd, "dist/out.txt"), "artifact\n", "utf8");
+          }
+          execFileSync("git", ["add", "."], { cwd: meta.cwd });
+          execFileSync("git", ["commit", "-m", `round-${workerCalls}`], { cwd: meta.cwd });
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${meta.runId}"\ncontract_version: 1\noutcome: completed\ninput_ref: HEAD\noutput_ref: HEAD\nchanged_paths:\n  - check.mjs\naccept_result: pass\nis_bugfix: false\ncomplexity_escalate: false\n---\n## 改动说明\nround ${workerCalls}\n## 验证命令与真实输出\nok\n## 未完成或待决问题\n无\n`,
+            "utf8",
+          );
+        } else if (meta.role === "verifier") {
+          verifierCalls += 1;
+          const missingDeliverable = verifierCalls === 1;
+          if (missingDeliverable) {
+            yield {
+              kind: "tool",
+              at: now,
+              name: "commandExecution",
+              target: "node check.mjs",
+              phase: "end",
+              isError: true,
+              exitCode: 1,
+              detail: "ENOENT: no such file or directory, open 'dist/out.txt'",
+            };
+          }
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${meta.runId}"\ncontract_version: 1\nverified_ref: HEAD\nverdict: ${missingDeliverable ? "fail" : "pass"}\nentry_mode: "cli"\npassed_scenarios: ${missingDeliverable ? 0 : 1}\nfailed_scenarios: ${missingDeliverable ? 1 : 0}\nconsole_errors_count: 0\nevidence_files: []\nscenarios:\n  - name: "check-artifact"\n    status: ${missingDeliverable ? "fail" : "pass"}\n    note: "Observed \`file doesn't exist\` in dist and \`User's config\` missing"\n    evidence_files: []\n---\n## 验收场景明细\n- Note: \`dist/out.txt doesn't exist\`\n`,
+            "utf8",
+          );
+        }
+        yield { kind: "exit", at: now, reason: "completed" };
+      },
+      async cancel() {},
+      async probe() {
+        return { alive: false, status: "running" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+    const registry = new BackendRegistry();
+    registry.register(mockBackend);
+
+    server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "p1-accept-rework-secret-0123456789ab",
+    });
+    servers.push(server);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              main_dev: {
+                ...rosterSeed.main_dev,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+              },
+              verifier: {
+                ...rosterSeed.verifier,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+                verifier_capabilities: ["cli"],
+              },
+              deliverer: { ...rosterSeed.deliverer, enabled: true, mode: "kernel" },
+            },
+          }),
+        ),
+      }),
+    );
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-normal-fail", title: "Normal ENOENT rework", space: "demo" }),
+      }),
+    );
+    const res = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-normal-fail/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-normal-fail",
+          title: "Normal ENOENT rework",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: false,
+            includeAccept: true,
+            acceptMode: "verifier",
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Produce dist/out.txt",
+            end: "node check.mjs prints ok",
+            accept_cmd: "node -e 'process.exit(0)'",
+            scope: ["check.mjs", "dist/out.txt"],
+            require_review: false,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(res.status).toBe(201);
+
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-normal-fail");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `Expected automatic rework, got waiting: ${JSON.stringify(server.pendingDecisions.get("t-normal-fail"))}`,
+        );
+      }
+      return idx?.status === "done";
+    });
+    expect(workerCalls).toBe(2);
+    expect(verifierCalls).toBe(2);
+  });
+
+  it("Decision 2A: early fixed verifier syntax error followed by real ENOENT still reworks accept -> implement", async () => {
+    const root = makeTempDir("kiln-accept-2a-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    let server!: KilndServer;
+
+    const mockBackend: ExecutionBackend = {
+      backendId: "mock-codex",
+      async listAgents() {
+        return [
+          {
+            id: "codex",
+            label: "Codex",
+            capabilities: {
+              interactiveChat: true,
+              approvals: false,
+              mcpInjection: false,
+              usageCacheBreakdown: true,
+              interrupt: true,
+            },
+            modes: [],
+            defaultModeId: null,
+          },
+        ];
+      },
+      async listModels() {
+        return [{ id: "gpt-5.4", label: "GPT-5.4", thinkingOptions: [] }];
+      },
+      async capabilities(): Promise<BackendCapabilities> {
+        return {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: false,
+        };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        return {
+          backendId: "mock-codex",
+          sessionId: `${spec.runId}-s`,
+          meta: { taskId: spec.taskId, role: spec.role, runId: spec.runId, cwd: spec.cwd },
+        };
+      },
+      async send() {},
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const meta = (sessionRef.meta ?? {}) as {
+          taskId: string;
+          role: string;
+          runId: string;
+          cwd: string;
+        };
+        const now = new Date().toISOString();
+        const runDirs = fs.readdirSync(server.store.paths.runsDir(meta.taskId));
+        const runDirName = [...runDirs]
+          .reverse()
+          .find((d) => d.includes(meta.role === "verifier" ? "accept" : "implement"))!;
+        const rPath = server.store.paths.receiptMd(meta.taskId, runDirName);
+        if (meta.role === "worker") {
+          workerCalls += 1;
+          fs.mkdirSync(path.join(meta.cwd, "dist"), { recursive: true });
+          fs.writeFileSync(
+            path.join(meta.cwd, "check.mjs"),
+            "const fs = require('node:fs'); fs.readFileSync('dist/out.txt', 'utf8'); console.log('ok');\n",
+            "utf8",
+          );
+          if (workerCalls >= 2) {
+            fs.writeFileSync(path.join(meta.cwd, "dist/out.txt"), "artifact\n", "utf8");
+          }
+          execFileSync("git", ["add", "."], { cwd: meta.cwd });
+          execFileSync("git", ["commit", "-m", `round-${workerCalls}`], { cwd: meta.cwd });
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${meta.runId}"\ncontract_version: 1\noutcome: completed\ninput_ref: HEAD\noutput_ref: HEAD\nchanged_paths:\n  - check.mjs\naccept_result: pass\nis_bugfix: false\ncomplexity_escalate: false\n---\n## 改动说明\nround ${workerCalls}\n## 验证命令与真实输出\nok\n## 未完成或待决问题\n无\n`,
+            "utf8",
+          );
+        } else if (meta.role === "verifier") {
+          verifierCalls += 1;
+          const missingDeliverable = verifierCalls === 1;
+          if (missingDeliverable) {
+            // Early self-corrected shell typo should NOT falsely trigger accept_command_execution_error
+            yield {
+              kind: "tool",
+              at: now,
+              name: "commandExecution",
+              target: 'node -e "broken',
+              phase: "end",
+              isError: true,
+              exitCode: 2,
+              detail: 'zsh:1: unmatched "',
+            };
+            // Final verifier tool failure is a genuine product ENOENT failure
+            yield {
+              kind: "tool",
+              at: now,
+              name: "commandExecution",
+              target: "node check.mjs",
+              phase: "end",
+              isError: true,
+              exitCode: 1,
+              detail: "ENOENT: no such file or directory, open 'dist/out.txt'",
+            };
+          }
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${meta.runId}"\ncontract_version: 1\nverified_ref: HEAD\nverdict: ${missingDeliverable ? "fail" : "pass"}\nentry_mode: "cli"\npassed_scenarios: ${missingDeliverable ? 0 : 1}\nfailed_scenarios: ${missingDeliverable ? 1 : 0}\nconsole_errors_count: 0\nevidence_files: []\nscenarios:\n  - name: "check-artifact"\n    status: ${missingDeliverable ? "fail" : "pass"}\n    note: "${missingDeliverable ? "dist/out.txt missing" : "verified"}"\n    evidence_files: []\n---\n## 验收场景明细\n- ${missingDeliverable ? "dist/out.txt missing" : "verified"}\n`,
+            "utf8",
+          );
+        }
+        yield { kind: "exit", at: now, reason: "completed" };
+      },
+      async cancel() {},
+      async probe() {
+        return { alive: false, status: "running" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+    const registry = new BackendRegistry();
+    registry.register(mockBackend);
+
+    server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "p1-early-typo-then-enoent-secret-0123",
+    });
+    servers.push(server);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              main_dev: {
+                ...rosterSeed.main_dev,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+              },
+              verifier: {
+                ...rosterSeed.verifier,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+                verifier_capabilities: ["cli"],
+              },
+              deliverer: { ...rosterSeed.deliverer, enabled: true, mode: "kernel" },
+            },
+          }),
+        ),
+      }),
+    );
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-2a-rework", title: "Early typo then ENOENT", space: "demo" }),
+      }),
+    );
+    const res = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-2a-rework/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-2a-rework",
+          title: "Early typo then ENOENT",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: false,
+            includeAccept: true,
+            acceptMode: "verifier",
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Produce dist/out.txt",
+            end: "node check.mjs prints ok",
+            accept_cmd: "node -e 'process.exit(0)'",
+            scope: ["check.mjs", "dist/out.txt"],
+            require_review: false,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(res.status).toBe(201);
+
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-2a-rework");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `Expected automatic rework, got waiting: ${JSON.stringify(server.pendingDecisions.get("t-2a-rework"))}`,
+        );
+      }
+      return idx?.status === "done";
+    });
+    expect(workerCalls).toBe(2);
+    expect(verifierCalls).toBe(2);
+  });
+
+  it("Decision 4B: runtime write-tool empty-spin circuit breaker cancels after 8 consecutive failed writes without waiting for full loop", async () => {
+    const root = makeTempDir("kiln-write-spin-4b-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+    const perRunAttempts: number[] = [];
+    const cancelledRunIds = new Set<string>();
+    let cancelCalls = 0;
+
+    const spinBackend: ExecutionBackend = {
+      backendId: "mock-codex",
+      async listAgents() {
+        return [
+          {
+            id: "codex",
+            label: "Codex",
+            capabilities: {
+              interactiveChat: true,
+              approvals: false,
+              mcpInjection: false,
+              usageCacheBreakdown: true,
+              interrupt: true,
+            },
+            modes: [],
+            defaultModeId: null,
+          },
+        ];
+      },
+      async listModels() {
+        return [{ id: "gpt-5.4", label: "GPT-5.4", thinkingOptions: [] }];
+      },
+      async capabilities(): Promise<BackendCapabilities> {
+        return {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: false,
+        };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        return {
+          backendId: "mock-codex",
+          sessionId: spec.runId,
+          meta: { taskId: spec.taskId, role: spec.role, runId: spec.runId, cwd: spec.cwd },
+        };
+      },
+      async send() {},
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const runIndex = perRunAttempts.length;
+        perRunAttempts.push(0);
+        for (let attempt = 1; attempt <= 20; attempt += 1) {
+          if (cancelledRunIds.has(sessionRef.sessionId)) {
+            break;
+          }
+          perRunAttempts[runIndex] = attempt;
+          yield {
+            kind: "tool",
+            at: new Date().toISOString(),
+            name: "edit",
+            target: "src/app.ts",
+            phase: "end",
+            isError: true,
+            exitCode: 1,
+            detail: `Permission denied on attempt ${attempt}`,
+          };
+          await new Promise((resolve) => setTimeout(resolve, 2));
+        }
+        if (!cancelledRunIds.has(sessionRef.sessionId)) {
+          yield { kind: "exit", at: new Date().toISOString(), reason: "completed" };
+        }
+      },
+      async cancel(sessionRef: SessionRef) {
+        cancelCalls += 1;
+        cancelledRunIds.add(sessionRef.sessionId);
+      },
+      async probe() {
+        return { alive: false, status: "running" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+    const registry = new BackendRegistry();
+    registry.register(spinBackend);
+
+    const server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "p1-write-spin-breaker-secret-01234567",
+    });
+    servers.push(server);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              main_dev: {
+                ...rosterSeed.main_dev,
+                enabled: true,
+                primary: { provider: "codex", model: "gpt-5.4", backend_id: "mock-codex" },
+              },
+              deliverer: { ...rosterSeed.deliverer, enabled: true, mode: "kernel" },
+            },
+          }),
+        ),
+      }),
+    );
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-write-spin", title: "Write spin breaker", space: "demo" }),
+      }),
+    );
+    const res = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-write-spin/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-write-spin",
+          title: "Write spin breaker",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: false,
+            includeAccept: false,
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Avoid spin loop",
+            end: "Stops on circuit breaker",
+            accept_cmd: "node -e 'process.exit(0)'",
+            scope: ["src/app.ts"],
+            require_review: false,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(res.status).toBe(201);
+
+    await waitUntil(() => server.store.getTaskIndex("t-write-spin")?.status === "waiting", 8_000);
+    expect(perRunAttempts.length).toBeGreaterThanOrEqual(1);
+    expect(perRunAttempts.every((count) => count === MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS)).toBe(
+      true,
+    );
+    expect(cancelCalls).toBe(perRunAttempts.length);
+
+    const decision = server.pendingDecisions.get("t-write-spin");
+    expect(decision?.category).toBe("stage_failure_escalation");
+    expect(`${decision?.question ?? ""} ${decision?.reason ?? ""}`).toMatch(
+      /连续失败 8 次.*切换模型底座/,
+    );
   });
 });

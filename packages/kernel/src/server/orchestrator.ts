@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   AcceptVerificationReportSchema,
   AdvisorRequestSchema,
@@ -69,6 +71,7 @@ import {
   type SessionProbeResult,
 } from "../backend/index.js";
 import {
+  buildSanitizedEnv,
   checkScope,
   cleanupTaskCheckpoints,
   computeFrozenSnapshot,
@@ -203,6 +206,70 @@ import { z } from "zod";
 const RATE_LIMIT_MESSAGE_RE = /\b429\b|rate[_ -]?limit|too many requests|quota exceeded/i;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 15_000;
 const MAX_IN_RUN_RECEIPT_CONTINUATIONS = 2;
+const execFileAsync = promisify(execFile);
+
+function unwrapShellCommandInvocation(raw: string): string {
+  let text = raw.trim();
+  const wrapper = /^\/bin\/(?:ba|z)?sh\s+-[a-z]*c\s+([\s\S]+)$/i.exec(text);
+  if (wrapper?.[1]) {
+    text = wrapper[1].trim();
+    if (
+      (text.startsWith("'") && text.endsWith("'")) ||
+      (text.startsWith('"') && text.endsWith('"'))
+    ) {
+      text = text.slice(1, -1).replace(/'\\''/g, "'");
+    }
+  }
+  return text;
+}
+
+export const MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS = 8;
+
+function isWriteToolName(name: string): boolean {
+  return /^(?:edit|write|edit_file|write_file|create_file|apply_patch|replace|multi_edit|str_replace_editor)$/i.test(
+    name,
+  );
+}
+
+function isShellLaunchOrSyntaxFailure(exitCode: number | null | undefined, text: string): boolean {
+  if (exitCode === 126 || exitCode === 127) {
+    return true;
+  }
+  // Strictly match shell parser/launcher failures rather than arbitrary application ENOENT/EACCES from missing deliverables.
+  return /(?:\/bin\/(?:ba|z)?sh|sh|zsh|bash)[^\r\n]*?(?:syntax error|unterminated|unexpected EOF|unmatched|not found|permission denied|cannot execute)|syntax error:\s*unterminated|unexpected EOF while looking for matching|unmatched\s+["'`]|command not found/i.test(
+    text,
+  );
+}
+
+async function detectShellSyntaxIssue(rawCmd: string): Promise<string | null> {
+  const cmd = unwrapShellCommandInvocation(rawCmd);
+  if (!cmd) {
+    return null;
+  }
+  if (process.platform === "win32") {
+    return null;
+  }
+  const shells =
+    process.platform === "darwin" && fs.existsSync("/bin/zsh") ? ["/bin/zsh", "sh"] : ["sh"];
+  for (const shellBin of shells) {
+    try {
+      await execFileAsync(shellBin, ["-n", "-c", cmd], {
+        env: buildSanitizedEnv(),
+        encoding: "utf8",
+        timeout: 2_000,
+      });
+    } catch (err) {
+      const stderr =
+        err && typeof err === "object" && "stderr" in err && typeof err.stderr === "string"
+          ? err.stderr.trim()
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      return stderr || `${shellBin} syntax error`;
+    }
+  }
+  return null;
+}
 
 const STAGE_LABEL_ZH: Readonly<Record<StageId, string>> = {
   intake: "立项",
@@ -1577,7 +1644,10 @@ export class KilnOrchestrator {
     const space = this.store.readSpace(card.space);
     const freezePatterns = space?.freeze_patterns ?? [];
 
-    if (card.contract.accept_files_hash === "pending") {
+    if (
+      card.contract.accept_files_hash === "pending" ||
+      card.contract.accept_files_hash.startsWith("pending-v")
+    ) {
       const snap = computeFrozenSnapshot(rootDir, freezePatterns, card.contract.accept_cmd);
       const updatedCard = {
         ...card,
@@ -1890,7 +1960,7 @@ export class KilnOrchestrator {
     previousAcceptSummary: string | null;
     previousAcceptImagePaths: RunAttachmentInput[];
   } {
-    if (stage !== "implement" && stage !== "review") {
+    if (stage !== "implement" && stage !== "review" && stage !== "accept") {
       return {
         previousFailureSummary: null,
         previousReviewSummary: null,
@@ -1953,7 +2023,11 @@ export class KilnOrchestrator {
           }
         }
       }
-      if (stage === "implement" && previousAcceptSummary === null && r.meta.stage === "accept") {
+      if (
+        (stage === "implement" || stage === "accept") &&
+        previousAcceptSummary === null &&
+        r.meta.stage === "accept"
+      ) {
         const acceptReport = readYamlOptional(
           this.store.paths.runAcceptReportYaml(taskId, r.dirName),
           AcceptVerificationReportSchema,
@@ -1967,6 +2041,19 @@ export class KilnOrchestrator {
           }
           if (acceptReport.prepare_error) {
             lines.push(`- 环境准备失败: ${acceptReport.prepare_error.slice(0, 800)}`);
+          }
+          if (acceptReport.command_error) {
+            lines.push(
+              `- 命令执行错误: \`${acceptReport.command_error.command}\` (exit=${String(acceptReport.command_error.exit_code)}) — ${acceptReport.command_error.detail.slice(0, 400)}`,
+            );
+          }
+          const invalidEvidence = acceptReport.evidence_files.filter((ev) => !ev.valid);
+          if (invalidEvidence.length > 0) {
+            lines.push(
+              `- 缺失或无效证据路径（CLI 任务无需截图请设 evidence_files: []，勿引用未生成文件）: ${invalidEvidence
+                .map((ev) => `${ev.rel_path}${ev.error ? ` (${ev.error})` : ""}`)
+                .join(", ")}`,
+            );
           }
           const failedScenarios = acceptReport.scenarios.filter((s) => s.status === "fail");
           if (failedScenarios.length > 0) {
@@ -4627,6 +4714,8 @@ export class KilnOrchestrator {
     handle.consumePromise = (async () => {
       let exitEvent: Extract<RunEvent, { kind: "exit" }> | null = null;
       let continuationCount = 0;
+      let confirmedWriteCount = 0;
+      let failedWriteStreak = 0;
 
       try {
         try {
@@ -4733,6 +4822,42 @@ export class KilnOrchestrator {
                 runId: runMeta.run_id,
                 event: ev,
               });
+
+              if (ev.kind === "file_write") {
+                confirmedWriteCount += 1;
+                failedWriteStreak = 0;
+              } else if (ev.kind === "tool" && ev.phase === "end" && isWriteToolName(ev.name)) {
+                if (ev.isError) {
+                  failedWriteStreak += 1;
+                } else {
+                  failedWriteStreak = 0;
+                }
+                if (
+                  failedWriteStreak >= MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS &&
+                  confirmedWriteCount === 0
+                ) {
+                  const detailSuffix = ev.detail?.trim()
+                    ? `（最后报错：${ev.detail.trim().slice(0, 240)}）`
+                    : "";
+                  const breakerDetail = `写入工具 ${ev.name} 连续失败 ${failedWriteStreak} 次且实际成功写入为 0${detailSuffix}。内核已主动中止空转止损；建议先读取目标文件最新内容再修改，或切换模型底座。`;
+                  const synthExit: Extract<RunEvent, { kind: "exit" }> = {
+                    kind: "exit",
+                    at: new Date().toISOString(),
+                    reason: "failed",
+                    detail: breakerDetail,
+                  };
+                  this.store.recordRunEvent(taskId, runDirName, synthExit);
+                  this.sseHub.publish({
+                    type: "run.event",
+                    taskId,
+                    runId: runMeta.run_id,
+                    event: synthExit,
+                  });
+                  exitEvent = synthExit;
+                  await backend.cancel(handle.sessionRef).catch(() => {});
+                  break;
+                }
+              }
 
               if (ev.kind === "exit") {
                 exitEvent = ev;
@@ -5736,6 +5861,7 @@ export class KilnOrchestrator {
       | { kind: "runtime_error"; message: string }
       | { kind: "schema_invalid"; errors: readonly string[] },
     expected?: ExpectedRunGuard,
+    escalationMeta?: { missingEvidencePaths?: readonly string[] },
   ): Promise<void> {
     const guard: ExpectedRunGuard = expected ?? {
       runId: runMeta.run_id,
@@ -5775,6 +5901,13 @@ export class KilnOrchestrator {
     }
 
     const receiptBlocked = /Missing .*RECEIPT\.md|receipt/i.test(decision.reason);
+    const missingPaths =
+      escalationMeta?.missingEvidencePaths?.filter((p) => p.trim().length > 0) ?? [];
+    const hasMissingEvidence = stage === "accept" && missingPaths.length > 0;
+    const questionText = hasMissingEvidence
+      ? `任务 "${card.title}" 在「真实验收」阶段声明的证据文件不存在或无效（缺失相对路径：${missingPaths.join("、")}），被门禁拦截（${decision.reason}）。请补齐证据文件，或清理 CLI 任务中的无效截图引用后再重试「真实验收」。`
+      : formatStageFailureQuestion(card.title, stage, decision.reason, receiptBlocked);
+
     const pending = PendingDecisionSchema.parse({
       id: `dec-${randomUUID().slice(0, 8)}`,
       task_id: taskId,
@@ -5782,13 +5915,15 @@ export class KilnOrchestrator {
       contract_version: card.contract_version,
       reason: decision.reason,
       category: "stage_failure_escalation",
-      question: formatStageFailureQuestion(card.title, stage, decision.reason, receiptBlocked),
+      question: questionText,
       options: [
         {
           id: "opt-retry-stage",
           label: receiptBlocked
             ? `切换底座后重试「${STAGE_LABEL_ZH[stage] ?? stage}」`
-            : `重试「${STAGE_LABEL_ZH[stage] ?? stage}」阶段`,
+            : hasMissingEvidence
+              ? "补齐证据或改用 CLI 核验后重试「真实验收」"
+              : `重试「${STAGE_LABEL_ZH[stage] ?? stage}」阶段`,
           action: "resume",
           target_stage: stage,
           ...(receiptBlocked
@@ -5796,7 +5931,11 @@ export class KilnOrchestrator {
                 cost_note:
                   "当前底座连续未能产出合规回执，建议先前往「工作流」将该阶段切换为其他可用底座后再恢复推进",
               }
-            : {}),
+            : hasMissingEvidence
+              ? {
+                  cost_note: `缺失或无效相对路径：${missingPaths.join("、")}（CLI 任务无需截图请设 evidence_files: []）`,
+                }
+              : {}),
           recommended: !receiptBlocked,
         },
         {
@@ -7261,6 +7400,90 @@ export class KilnOrchestrator {
     this.transitionTaskToWaiting(taskId, pending, guard);
   }
 
+  private async detectVerifierCommandExecutionError(params: {
+    taskId: string;
+    runDirName: string;
+    card: TaskCard;
+    runCwd?: string;
+  }): Promise<{ command: string; exit_code: number | null; detail: string } | null> {
+    const { taskId, runDirName, card, runCwd } = params;
+    const acceptCmd = card.contract.accept_cmd?.trim();
+    if (acceptCmd) {
+      const cmdSyntaxErr = await detectShellSyntaxIssue(acceptCmd);
+      if (cmdSyntaxErr) {
+        return {
+          command: acceptCmd,
+          exit_code: 2,
+          detail: cmdSyntaxErr.slice(0, 600),
+        };
+      }
+      const cwd =
+        runCwd ||
+        (card.workspace_mode === "git_worktree"
+          ? this.getGitWorktreeDir(taskId)
+          : this.store.paths.workspaceDir(taskId));
+      if (fs.existsSync(cwd)) {
+        const res = await runIsolatedCommand(acceptCmd, { cwd, timeoutMs: 10_000 }).catch(
+          () => null,
+        );
+        if (res) {
+          const combined = (res.stderr || res.stdout).trim();
+          if (
+            res.exitCode === 126 ||
+            res.exitCode === 127 ||
+            isShellLaunchOrSyntaxFailure(res.exitCode, combined)
+          ) {
+            return {
+              command: acceptCmd,
+              exit_code: res.exitCode,
+              detail: (combined || `Command exited with code ${String(res.exitCode)}`).slice(
+                0,
+                600,
+              ),
+            };
+          }
+        }
+      }
+    }
+
+    // Only treat verifier session shell errors as command execution errors when the FINAL non-MCP tool failure itself is a shell launch/syntax error.
+    const eventsPath = this.store.paths.runEventsNdjson(taskId, runDirName);
+    const events = fs.existsSync(eventsPath) ? readNdjsonValidated(eventsPath, RunEventSchema) : [];
+    let lastNonMcpToolEnd: Extract<RunEvent, { kind: "tool" }> | null = null;
+    for (const ev of events) {
+      if (ev.kind === "tool" && ev.phase === "end" && !/(?:^|\.|__)(?:wb_|mcp)/i.test(ev.name)) {
+        lastNonMcpToolEnd = ev;
+      }
+    }
+
+    if (lastNonMcpToolEnd && lastNonMcpToolEnd.isError) {
+      if (
+        isShellLaunchOrSyntaxFailure(lastNonMcpToolEnd.exitCode, lastNonMcpToolEnd.detail ?? "")
+      ) {
+        return {
+          command: lastNonMcpToolEnd.target ?? lastNonMcpToolEnd.name,
+          exit_code: lastNonMcpToolEnd.exitCode ?? null,
+          detail: (lastNonMcpToolEnd.detail ?? "command execution error").slice(0, 600),
+        };
+      }
+      if (
+        lastNonMcpToolEnd.target &&
+        /sh|bash|zsh|cmd|exec|command/i.test(lastNonMcpToolEnd.name)
+      ) {
+        const syntaxErr = await detectShellSyntaxIssue(lastNonMcpToolEnd.target);
+        if (syntaxErr) {
+          return {
+            command: unwrapShellCommandInvocation(lastNonMcpToolEnd.target).slice(0, 300),
+            exit_code: lastNonMcpToolEnd.exitCode ?? 2,
+            detail: syntaxErr.slice(0, 600),
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
   private async finalizeVerifierRun(
     taskId: string,
     runDirName: string,
@@ -7416,6 +7639,9 @@ export class KilnOrchestrator {
 
     if (parsed.frontmatter.verdict === "pass") {
       if (!acceptReport.gate_ok) {
+        const missingEvidencePaths = acceptReport.evidence_files
+          .filter((ev) => !ev.valid)
+          .map((ev) => `${ev.rel_path}${ev.error ? ` (${ev.error})` : ""}`);
         await this.applyStageFailure(
           taskId,
           "accept",
@@ -7425,6 +7651,7 @@ export class KilnOrchestrator {
             errors: acceptReport.rejection_reasons,
           },
           guard,
+          { missingEvidencePaths },
         );
         return;
       }
@@ -7441,6 +7668,62 @@ export class KilnOrchestrator {
         nextStep?.stepIndex ?? null,
       );
     } else {
+      const cmdErr = await this.detectVerifierCommandExecutionError({
+        taskId,
+        runDirName,
+        card,
+        runCwd: runMeta.cwd,
+      });
+      if (cmdErr !== null) {
+        const blockedReport = AcceptVerificationReportSchema.parse({
+          ...acceptReport,
+          verdict: "blocked",
+          gate_ok: false,
+          rejection_reasons: Array.from(
+            new Set([...acceptReport.rejection_reasons, "accept_command_execution_error"]),
+          ),
+          command_error: cmdErr,
+        });
+        writeYamlAtomic(
+          this.store.paths.runAcceptReportYaml(taskId, runDirName),
+          blockedReport,
+          AcceptVerificationReportSchema,
+        );
+        const pending = PendingDecisionSchema.parse({
+          id: `dec-${randomUUID().slice(0, 8)}`,
+          task_id: taskId,
+          run_id: runMeta.run_id,
+          contract_version: card.contract_version,
+          reason: "accept_command_execution_error",
+          category: "accept_command_error",
+          question: `真实验收阶段命令执行报错（未判定为业务产物失败），任务已停留在「真实验收」等待处理：\n- 命令：\`${cmdErr.command}\`\n- 退出码：${String(cmdErr.exit_code ?? "unknown")}\n- 输出：${cmdErr.detail}\n\n请确认是否直接在下方修正验收命令后重跑「真实验收」，或确认为代码问题再退回实施。`,
+          options: [
+            {
+              id: "opt-retry-accept",
+              label: "留在「真实验收」重跑（可同步修正验收命令）",
+              action: "resume",
+              target_stage: "accept",
+              recommended: true,
+            },
+            {
+              id: "opt-rework-impl",
+              label: "退回实施阶段修改代码",
+              action: "resume",
+              target_stage: "implement",
+              recommended: false,
+            },
+            {
+              id: "opt-cancel",
+              label: "取消任务",
+              action: "cancel",
+              recommended: false,
+            },
+          ],
+          created_at: new Date().toISOString(),
+        });
+        this.transitionTaskToWaiting(taskId, pending, guard);
+        return;
+      }
       const restartIdx = this.resolveImplementReworkStepIndex(
         taskId,
         card,

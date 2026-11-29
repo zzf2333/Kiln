@@ -14,6 +14,7 @@ import {
   SpaceConfigSchema,
   TrackSchema,
   WorkspaceModeSchema,
+  describeTaskAcceptanceMode,
   type DraftCard,
   type PendingDecision,
   type Priority,
@@ -1357,12 +1358,18 @@ async function handleDraft(
         return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
       }
       const body = (await res.json()) as { draft: DraftCard };
+      const acceptMode = describeTaskAcceptanceMode({
+        track: body.draft.track,
+        human_accept: body.draft.contract?.human_accept,
+        workflow: body.draft.workflow,
+      });
       io.out(`Created draft ${body.draft.id} (online): ${body.draft.title}`);
+      io.out(`Acceptance mode: ${acceptMode}`);
       return {
         exitCode: 0,
         stdout: io.getStdout(),
         stderr: io.getStderr(),
-        data: { draft: body.draft, mode: "online" },
+        data: { draft: body.draft, mode: "online", accept_mode: acceptMode },
       };
     }
   }
@@ -1390,12 +1397,18 @@ async function handleDraft(
     store.close();
   }
 
+  const acceptMode = describeTaskAcceptanceMode({
+    track: draft.track,
+    human_accept: draft.contract?.human_accept,
+    workflow: draft.workflow,
+  });
   io.out(`Created draft ${draft.id} (offline): ${draft.title}`);
+  io.out(`Acceptance mode: ${acceptMode}`);
   return {
     exitCode: 0,
     stdout: io.getStdout(),
     stderr: io.getStderr(),
-    data: { draft, mode: "offline" },
+    data: { draft, mode: "offline", accept_mode: acceptMode },
   };
 }
 

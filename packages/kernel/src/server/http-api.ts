@@ -48,6 +48,7 @@ import {
   WorkspaceModeSchema,
   createDefaultWorkflowsConfig,
   deriveLegacyRolesConfigFromRoster,
+  describeTaskAcceptanceMode,
   projectWorkflowsConfigToRoster,
   type DiscoverSpacesResponse,
   type LedgerFile,
@@ -80,12 +81,15 @@ import { listTaskCheckpoints, rollbackGitWorktreeToCheckpoint } from "../gate/ch
 import {
   HostBackupManifestSchema,
   buildHostStagedDiffs,
+  computeFrozenSnapshot,
   restoreHostScopedBackup,
+  type FrozenSnapshot,
   type HostBackupManifest,
 } from "../gate/index.js";
 import {
   InvalidStateTransitionError,
   TaskStateMachine,
+  getTaskPipelineStages,
   nextTaskStageAfter,
   type ContractUpdateInput,
 } from "../state/index.js";
@@ -2427,6 +2431,14 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
           ...created.state,
           effectivePriority: created.effectivePriority,
         },
+        workflow_summary: {
+          accept_mode: describeTaskAcceptanceMode({
+            track: created.card.track,
+            human_accept: created.card.contract.human_accept,
+            workflow: created.card.workflow,
+          }),
+          stages: getTaskPipelineStages(created.card, created.card.track),
+        },
       },
       201,
     );
@@ -3122,6 +3134,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     const affectedStages: StageId[] | undefined = ext.affectedStages ?? ext.affected_stages;
 
     let contractUpdate: ContractUpdateInput | undefined;
+    let updatedBaselineSnapshot: { path: string; snapshot: FrozenSnapshot } | null = null;
     if (ext.contractUpdate !== undefined) {
       contractUpdate = {
         contractPatch: ext.contractUpdate.contractPatch,
@@ -3131,12 +3144,61 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
           : {}),
       };
     } else if (ext.contract_update !== undefined) {
+      let resolvedHash = ext.contract_update.accept_files_hash;
+      if (resolvedHash === "auto") {
+        const curCard = store.readTaskCard(taskId);
+        const space = store.readSpace(curCard.space);
+        const wsDir = store.paths.workspaceDir(taskId);
+        const worktreeDir = path.join(wsDir, "worktree");
+        const snapshotRoot =
+          curCard.workspace_mode === "git_worktree"
+            ? fs.existsSync(worktreeDir)
+              ? worktreeDir
+              : space?.repo_path && fs.existsSync(space.repo_path)
+                ? space.repo_path
+                : wsDir
+            : wsDir;
+        const baselineFilePath = path.join(store.paths.taskDir(taskId), "frozen_baseline.json");
+        let existingBaselinePaths: string[] = [];
+        try {
+          const rawBaseline = readOptionalText(baselineFilePath);
+          if (rawBaseline) {
+            const parsedBaseline = JSON.parse(rawBaseline) as {
+              files?: Array<{ path?: unknown }>;
+            };
+            if (Array.isArray(parsedBaseline.files)) {
+              existingBaselinePaths = parsedBaseline.files
+                .map((f) => (typeof f?.path === "string" ? f.path : ""))
+                .filter(Boolean);
+            }
+          }
+        } catch {
+          // Ignore malformed baseline file and fall back to space patterns.
+        }
+        const mergedPatterns = Array.from(
+          new Set([...(space?.freeze_patterns ?? []), ...existingBaselinePaths]),
+        );
+        const nextAcceptCmd = ext.contract_update.contract_patch.accept_cmd;
+        if (fs.existsSync(snapshotRoot)) {
+          const snap = computeFrozenSnapshot(
+            snapshotRoot,
+            mergedPatterns,
+            nextAcceptCmd ?? curCard.contract.accept_cmd,
+          );
+          if (snap.hash !== curCard.contract.accept_files_hash) {
+            resolvedHash = snap.hash;
+            updatedBaselineSnapshot = { path: baselineFilePath, snapshot: snap };
+          } else {
+            resolvedHash = `pending-v${curCard.contract_version + 1}`;
+          }
+        } else {
+          resolvedHash = `pending-v${curCard.contract_version + 1}`;
+        }
+      }
       contractUpdate = {
         contractPatch: ext.contract_update.contract_patch,
         affectedStages: ext.contract_update.affected_stages,
-        ...(ext.contract_update.accept_files_hash !== undefined
-          ? { acceptFilesHash: ext.contract_update.accept_files_hash }
-          : {}),
+        ...(resolvedHash !== undefined ? { acceptFilesHash: resolvedHash } : {}),
       };
     }
 
@@ -3336,6 +3398,12 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     }
 
     pendingDecisions.remove(taskId);
+    if (updatedBaselineSnapshot) {
+      writeFileAtomic(
+        updatedBaselineSnapshot.path,
+        `${JSON.stringify(updatedBaselineSnapshot.snapshot, null, 2)}\n`,
+      );
+    }
 
     if (
       pending.reason === "host_scoped_approval" &&
@@ -3781,16 +3849,25 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       store,
       spaceId: body.space,
       issueInput: body.issue,
+      ...(body.force_new !== undefined ? { forceNew: body.force_new } : {}),
       ...(prDeliverExec !== undefined ? { execCommand: prDeliverExec } : {}),
     });
+    if (!result.duplicate) {
+      sseHub.publish({
+        type: "catalog.changed",
+        scope: "drafts",
+        at: new Date().toISOString(),
+      });
+    }
     return c.json(
       {
         ok: true,
+        duplicate: result.duplicate,
         draft: serializeDraftWithBrief(result.draft),
         issue: result.issue,
         brief_markdown: result.brief_markdown,
       },
-      201,
+      result.duplicate ? 200 : 201,
     );
   });
 

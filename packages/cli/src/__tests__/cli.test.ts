@@ -341,6 +341,7 @@ describe("@kiln/cli", () => {
     expect(offlineDraft.exitCode).toBe(0);
     expect(offlineDraft.stdout).toContain("d-offline-1");
     expect(offlineDraft.stdout).toContain("offline");
+    expect(offlineDraft.stdout).toContain("Acceptance mode: none");
     const storedOffline = h.server.store.readDraft("d-offline-1");
     expect(storedOffline?.title).toBe("给博客加全文 RSS");
     expect(storedOffline?.space).toBe("blog");
@@ -373,6 +374,7 @@ describe("@kiln/cli", () => {
     expect(onlineDraft.exitCode).toBe(0);
     expect(onlineDraft.stdout).toContain("d-online-1");
     expect(onlineDraft.stdout).toContain("online");
+    expect(onlineDraft.stdout).toContain("Acceptance mode: none");
     const storedOnline = h.server.store.readDraft("d-online-1");
     expect(storedOnline?.title).toBe("给博客加全文 RSS");
     expect(storedOnline?.priority).toBe("P0");

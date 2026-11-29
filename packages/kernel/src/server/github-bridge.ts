@@ -217,11 +217,13 @@ export async function importGithubIssueToDraft(params: {
   store: KilnStore;
   spaceId: string;
   issueInput: string;
+  forceNew?: boolean;
   execCommand?: PrDeliverExecFn;
 }): Promise<{
   draft: DraftCard;
   issue: ImportedGithubIssueInfo;
   brief_markdown: string;
+  duplicate: boolean;
 }> {
   const safeSpaceId = assertSafeSegment(params.spaceId, "space");
   const space = params.store.readSpace(safeSpaceId);
@@ -236,6 +238,36 @@ export async function importGithubIssueToDraft(params: {
   const execCommand = params.execCommand ?? defaultGhExec;
   const originRepo = await resolveOriginGithubRepo(execCommand, space.repo_path);
   const { repo, issueNumber } = parseGithubIssueInput(params.issueInput, originRepo ?? undefined);
+
+  if (params.forceNew !== true) {
+    const existing = params.store
+      .listDrafts()
+      .find(
+        (d) =>
+          d.space === safeSpaceId &&
+          d.external_ref?.provider === "github" &&
+          d.external_ref.repo?.toLowerCase() === repo.toLowerCase() &&
+          d.external_ref.issue_number === issueNumber,
+      );
+    if (existing) {
+      const existingBrief = params.store.readDraftBrief(existing.id) ?? "";
+      return {
+        draft: existing,
+        issue: {
+          repo: existing.external_ref?.repo ?? repo,
+          number: issueNumber,
+          title: existing.title.replace(/^\[GH #\d+\]\s*/, ""),
+          body: existingBrief,
+          url:
+            existing.external_ref?.issue_url ?? `https://github.com/${repo}/issues/${issueNumber}`,
+          labels: [],
+          author: "unknown",
+        },
+        brief_markdown: existingBrief,
+        duplicate: true,
+      };
+    }
+  }
 
   const ghRes = await runGhSafe(
     execCommand,
@@ -336,6 +368,7 @@ export async function importGithubIssueToDraft(params: {
     draft,
     issue: issueInfo,
     brief_markdown: briefMarkdown,
+    duplicate: false,
   };
 }
 

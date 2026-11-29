@@ -114,6 +114,7 @@ export {
 } from "./mcp-rpc.js";
 export {
   KilnOrchestrator,
+  MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS,
   type ApprovalDecisionContext,
   type DeliverContext,
   type DeliverHandler,

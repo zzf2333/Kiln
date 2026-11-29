@@ -1404,10 +1404,40 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
           ...(cmd ? { target: cmd } : {}),
         });
       }
+      if (method === "item/completed") {
+        const cmd = typeof item.command === "string" ? item.command : undefined;
+        const exitCode =
+          typeof item.exitCode === "number" && Number.isInteger(item.exitCode)
+            ? item.exitCode
+            : undefined;
+        const failed = item.status === "failed" || (exitCode !== undefined && exitCode !== 0);
+        const rawDetail =
+          typeof item.aggregatedOutput === "string"
+            ? item.aggregatedOutput
+            : typeof item.stderr === "string"
+              ? item.stderr
+              : "";
+        const detail = failed ? rawDetail.trim().slice(0, 600) : "";
+        turn.queue.push({
+          kind: "tool",
+          at,
+          name: "commandExecution",
+          ...(cmd ? { target: cmd } : {}),
+          phase: "end",
+          isError: failed,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(detail ? { detail } : {}),
+        });
+      }
       return;
     }
 
-    if (itemType === "fileChange" && method === "item/completed") {
+    if (
+      itemType === "fileChange" &&
+      method === "item/completed" &&
+      item.status !== "failed" &&
+      item.status !== "declined"
+    ) {
       const changes = Array.isArray(item.changes) ? item.changes : [];
       for (const ch of changes) {
         if (ch && typeof ch === "object" && typeof (ch as { path?: unknown }).path === "string") {

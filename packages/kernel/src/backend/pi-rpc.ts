@@ -72,6 +72,11 @@ export interface PiRpcBackendOptions {
   probeLoopbackFn?: ProbeLoopbackFn;
 }
 
+interface PendingPiToolCall {
+  toolName: string;
+  target?: string;
+}
+
 interface PiTurnState {
   turnId: string;
   queue: TurnEventQueue;
@@ -79,6 +84,8 @@ interface PiTurnState {
   cancelTimer: ReturnType<typeof setTimeout> | null;
   lastErrorMessage: string | null;
   sawAssistantUsage: boolean;
+  pendingToolCalls: Map<string, PendingPiToolCall>;
+  pendingToolQueue: PendingPiToolCall[];
 }
 
 interface PiSessionState {
@@ -239,6 +246,70 @@ function stripConflictingPiFlags(baseArgs: readonly string[]): string[] {
     cleaned.unshift("--mode", "rpc");
   }
   return cleaned;
+}
+
+function extractPiToolResultDetail(
+  result: unknown,
+  rawError: unknown,
+): {
+  detail?: string;
+  exitCode?: number;
+} {
+  let exitCode: number | undefined;
+  const textParts: string[] = [];
+
+  if (typeof result === "string") {
+    textParts.push(result);
+  } else if (result && typeof result === "object") {
+    const rec = result as Record<string, unknown>;
+    const details =
+      rec.details && typeof rec.details === "object"
+        ? (rec.details as Record<string, unknown>)
+        : null;
+    if (typeof details?.exitCode === "number" && Number.isInteger(details.exitCode)) {
+      exitCode = details.exitCode;
+    } else if (typeof rec.exitCode === "number" && Number.isInteger(rec.exitCode)) {
+      exitCode = rec.exitCode;
+    }
+    if (Array.isArray(rec.content)) {
+      for (const block of rec.content) {
+        if (block && typeof block === "object") {
+          const b = block as Record<string, unknown>;
+          if (typeof b.text === "string" && b.text.trim().length > 0) {
+            textParts.push(b.text.trim());
+          }
+        }
+      }
+    }
+    if (typeof rec.error === "string" && rec.error.trim().length > 0) {
+      textParts.push(rec.error.trim());
+    }
+    if (typeof rec.message === "string" && rec.message.trim().length > 0) {
+      textParts.push(rec.message.trim());
+    }
+  }
+  if (typeof rawError === "string" && rawError.trim().length > 0) {
+    textParts.push(rawError.trim());
+  }
+
+  const joined = textParts.join("\n").trim();
+  return {
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(joined.length > 0 ? { detail: joined.slice(0, 600) } : {}),
+  };
+}
+
+function resolvePiToolTarget(args: Record<string, unknown>): string | undefined {
+  if (typeof args.path === "string" && args.path.length > 0) {
+    return args.path;
+  }
+  if (typeof args.file_path === "string" && args.file_path.length > 0) {
+    return args.file_path;
+  }
+  if (typeof args.command === "string" && args.command.length > 0) {
+    return args.command;
+  }
+  return undefined;
 }
 
 /**
@@ -770,6 +841,8 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       cancelTimer: null,
       lastErrorMessage: null,
       sawAssistantUsage: false,
+      pendingToolCalls: new Map(),
+      pendingToolQueue: [],
     };
     session.currentTurn = turn;
     return turn;
@@ -804,25 +877,65 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       }
       case "tool_execution_start": {
         const toolName = typeof msg.toolName === "string" ? msg.toolName : "tool";
+        const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : undefined;
         const args = (msg.args && typeof msg.args === "object" ? msg.args : {}) as Record<
           string,
           unknown
         >;
-        const target =
-          typeof args.path === "string"
-            ? args.path
-            : typeof args.file_path === "string"
-              ? args.file_path
-              : typeof args.command === "string"
-                ? args.command
-                : undefined;
+        const target = resolvePiToolTarget(args);
+        const pending: PendingPiToolCall = {
+          toolName,
+          ...(target ? { target } : {}),
+        };
+        if (toolCallId) {
+          turn.pendingToolCalls.set(toolCallId, pending);
+        } else {
+          turn.pendingToolQueue.push(pending);
+        }
         turn.queue.push({
           kind: "tool",
           at,
           name: toolName,
           ...(target ? { target } : {}),
+          phase: "start",
         });
-        if (/write|edit/i.test(toolName) && typeof target === "string" && target.length > 0) {
+        break;
+      }
+      case "tool_execution_end": {
+        const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : undefined;
+        let pending: PendingPiToolCall | undefined;
+        if (toolCallId && turn.pendingToolCalls.has(toolCallId)) {
+          pending = turn.pendingToolCalls.get(toolCallId);
+          turn.pendingToolCalls.delete(toolCallId);
+        } else {
+          pending = turn.pendingToolQueue.shift();
+        }
+        const toolName =
+          pending?.toolName ?? (typeof msg.toolName === "string" ? msg.toolName : "tool");
+        const args = (msg.args && typeof msg.args === "object" ? msg.args : {}) as Record<
+          string,
+          unknown
+        >;
+        const target = pending?.target ?? resolvePiToolTarget(args);
+        const isError = msg.isError === true;
+        const { detail, exitCode } = extractPiToolResultDetail(msg.result, msg.error);
+
+        turn.queue.push({
+          kind: "tool",
+          at,
+          name: toolName,
+          ...(target ? { target } : {}),
+          phase: "end",
+          isError,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(detail ? { detail } : {}),
+        });
+        if (
+          !isError &&
+          /^(?:write|edit|write_file|edit_file|create_file)$/i.test(toolName) &&
+          typeof target === "string" &&
+          target.length > 0
+        ) {
           turn.queue.push({ kind: "file_write", at, path: target });
         }
         break;

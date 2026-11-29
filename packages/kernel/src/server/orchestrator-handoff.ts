@@ -65,8 +65,9 @@ export function extractSection(markdownBody: string, heading: string): string {
 export function buildReceiptTemplateSection(params: {
   role: RoleId;
   workspaceMode: TaskCard["workspace_mode"];
+  verifierEntryMode?: "cli" | "browser" | "desktop_gui";
 }): string {
-  const { role, workspaceMode } = params;
+  const { role, workspaceMode, verifierEntryMode = "cli" } = params;
   const fallbackRef = workspaceMode === "git_worktree" ? "HEAD" : workspaceMode;
   const staticRunIdPlaceholder = "<REPLACE_WITH_RUN_ID>";
   const staticInputRefPlaceholder = workspaceMode === "git_worktree" ? "HEAD" : fallbackRef;
@@ -142,23 +143,28 @@ export function buildReceiptTemplateSection(params: {
       break;
     }
     case "verifier": {
+      const requiresScreenshot =
+        verifierEntryMode === "browser" || verifierEntryMode === "desktop_gui";
+      const sampleEvidence = requiresScreenshot ? ["evidence/scenario-1.png"] : [];
       templateMarkdown = serializeFrontmatterMarkdown(
         {
           run_id: staticRunIdPlaceholder,
           contract_version: 1,
           verified_ref: staticInputRefPlaceholder,
           verdict: "pass",
-          entry_mode: "browser",
+          entry_mode: verifierEntryMode,
           passed_scenarios: 1,
           failed_scenarios: 0,
           console_errors_count: 0,
-          evidence_files: ["evidence/scenario-1.png"],
+          evidence_files: [...sampleEvidence],
           scenarios: [
             {
               name: "主流程真实操作验收",
               status: "pass",
-              note: "<简述实际触发的动作与页面/终端反馈>",
-              evidence_files: ["evidence/scenario-1.png"],
+              note: requiresScreenshot
+                ? "<简述实际触发的动作与页面/桌面反馈>"
+                : "<记录真实执行的终端命令、退出码与关键输出摘要>",
+              evidence_files: [...sampleEvidence],
             },
           ],
         },
@@ -173,7 +179,9 @@ export function buildReceiptTemplateSection(params: {
         "- `verdict`: 仅允许 `pass` | `fail`（与 `failed_scenarios > 0` 或任意失败场景互斥）",
         "- `entry_mode`: 推荐明确声明 `browser` | `desktop_gui` | `cli` | `artifact`",
         "- `passed_scenarios`、`failed_scenarios`: 必须为非负整数",
-        "- `evidence_files` / `scenarios`: 列出真实生成的截图与日志相对路径（必须落盘于本轮 `evidence/` 目录且真实非空；严禁伪造扩展名或跨目录路径）",
+        requiresScreenshot
+          ? "- `evidence_files` / `scenarios`: 当前任务需真实界面截图，请将非空截图落盘于本轮 `evidence/` 目录并列出相对路径；严禁引用未生成的文件"
+          : "- `evidence_files` / `scenarios`: CLI 任务默认无需截图，请保持 `evidence_files: []`；仅当确有真实非空终端日志写入本轮 `evidence/` 目录时才填写对应相对路径，严禁引用不存在的 `.png` 或日志文件",
         "- `verified_ref`: 被验收对象引用（非空字符串）",
       ];
       break;
@@ -609,9 +617,25 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
         ...(advisorRoutingHint ? [advisorRoutingHint] : []),
       ].join("\n");
 
+  const effectiveAcceptCfg =
+    card.contract.accept_entry ?? store.readSpace(card.space)?.accept_entry;
+  const effectiveEntryKind = effectiveAcceptCfg?.kind ?? acceptEnvContext?.entryKind;
+  const effectiveReqCap =
+    effectiveAcceptCfg && "required_capability" in effectiveAcceptCfg
+      ? effectiveAcceptCfg.required_capability
+      : acceptEnvContext?.requiredCapability;
+  const verifierEntryMode: "cli" | "browser" | "desktop_gui" =
+    effectiveEntryKind === "desktop_app" || effectiveReqCap === "desktop_gui"
+      ? "desktop_gui"
+      : (effectiveEntryKind === "http_server" && effectiveReqCap === "browser") ||
+          effectiveReqCap === "browser"
+        ? "browser"
+        : "cli";
+
   const receiptTemplateSection = buildReceiptTemplateSection({
     role,
     workspaceMode: card.workspace_mode,
+    verifierEntryMode,
   });
 
   const sortedAttachments = [...(card.attachments ?? [])].sort((a, b) =>

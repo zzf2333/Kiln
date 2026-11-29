@@ -44,6 +44,7 @@ export function mapDomainError(err: unknown): {
       payload: {
         error: err.code,
         message: err.zhMessage,
+        raw_message: err.message,
       },
     };
   }
