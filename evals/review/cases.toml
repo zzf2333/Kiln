@@ -211,3 +211,19 @@ fix = ["5580275e8fb3611a144b0e2c55dd496d3cbe294d"]
 risk = "high"
 files = ["packages/kernel/src/server/http-api.ts", "packages/kernel/src/server/orchestrator.ts"]
 defect = "GET /api/bootstrap 先于 snapshotBackends() 构建 Provider 状态导致未登录 CLI 首屏误报 ready，且 dispatch_error 在缺少执行配置时仍默认 opt-retry.recommended=true、POST /api/tasks/:id/decide 未校验配置就绪即放行恢复，造成原卡重复失败死循环。"
+
+[[cases]]
+id = "R27"
+intro = "376f4e1a03b6bc1a5627763b7d4fc819e00bcead"
+fix = ["d9fd279ca5ce77843dcd096a47dac3d6738a359d"]
+risk = "high"
+files = ["packages/kernel/src/backend/codex-app-server.ts", "packages/kernel/src/backend/pi-rpc.ts"]
+defect = "CodexAppServerBackend.probeProvider 与 PiRpcBackend.probeProvider 仅凭 model/list 成功或 CLI 退出码即报 available=true，未通过 account/read 识别 requiresOpenaiAuth 未登录、未拦截 0 模型与不可达本地回环推理端口，且未按 TOML 节区解析激活 model_provider 配置。"
+
+[[cases]]
+id = "R28"
+intro = "376f4e1a03b6bc1a5627763b7d4fc819e00bcead"
+fix = ["d9fd279ca5ce77843dcd096a47dac3d6738a359d"]
+risk = "high"
+files = ["packages/kernel/src/server/orchestrator.ts"]
+defect = "只读且关闭 MCP 注入的底座（如 Pi 独立审查）无法直接写盘 RECEIPT.md，readReceiptAndCommitLease 未从助手流式或整段回复中校验并原子物化合规回执（含 backend.capabilities 兜底查询与反复缺失时不推荐原底座重试）。"
