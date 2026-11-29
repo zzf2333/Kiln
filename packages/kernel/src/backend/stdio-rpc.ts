@@ -367,7 +367,12 @@ export interface StdioRpcProcessOptions {
   spawnFn?: SpawnProcessFn;
   onMessage?: (msg: Record<string, unknown>) => void;
   onNonJsonLine?: (line: string) => void;
-  onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; error?: Error }) => void;
+  onExit?: (info: {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    error?: Error;
+    stderr?: string;
+  }) => void;
 }
 
 interface PendingRpcCall {
@@ -386,7 +391,12 @@ export class StdioRpcProcess {
   private readonly onMessage: ((msg: Record<string, unknown>) => void) | undefined;
   private readonly onNonJsonLine: ((line: string) => void) | undefined;
   private readonly onExit:
-    | ((info: { code: number | null; signal: NodeJS.Signals | null; error?: Error }) => void)
+    | ((info: {
+        code: number | null;
+        signal: NodeJS.Signals | null;
+        error?: Error;
+        stderr?: string;
+      }) => void)
     | undefined;
   private readonly pending = new Map<string | number, PendingRpcCall>();
   private readonly stderrBuffer: string[] = [];
@@ -395,8 +405,12 @@ export class StdioRpcProcess {
   private nextId = 1;
   private exited = false;
   private closing = false;
-  private exitInfo: { code: number | null; signal: NodeJS.Signals | null; error?: Error } | null =
-    null;
+  private exitInfo: {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    error?: Error;
+    stderr?: string;
+  } | null = null;
   private closePromise: Promise<void> | null = null;
   private readonly waitClosedPromise: Promise<void>;
   private resolveWaitClosed!: () => void;
@@ -713,11 +727,18 @@ export class StdioRpcProcess {
       return;
     }
     this.exited = true;
-    this.exitInfo = { code, signal, ...(error ? { error } : {}) };
+    const stderrTail =
+      this.stderrBuffer.length > 0 ? this.stderrBuffer.slice(-3).join(" | ") : undefined;
+    this.exitInfo = {
+      code,
+      signal,
+      ...(error ? { error } : {}),
+      ...(stderrTail ? { stderr: stderrTail } : {}),
+    };
 
     const detail = error
       ? error.message
-      : `StdioRpcProcess exited (code=${code ?? "null"}, signal=${signal ?? "null"})${this.stderrBuffer.length > 0 ? `: ${this.stderrBuffer.slice(-3).join(" | ")}` : ""}`;
+      : `StdioRpcProcess exited (code=${code ?? "null"}, signal=${signal ?? "null"})${stderrTail ? `: ${stderrTail}` : ""}`;
 
     for (const [id, entry] of this.pending) {
       this.pending.delete(id);

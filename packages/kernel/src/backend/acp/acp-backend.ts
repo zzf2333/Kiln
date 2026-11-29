@@ -394,6 +394,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
   private cachedDefaultModeId: string | null = null;
   private cachedModels: BackendModelDescriptor[] | null = null;
   private cachedProbeSignatureJson: string | null = null;
+  private lastProbeAvailable: boolean | null = null;
   private disposed = false;
 
   constructor(options: AcpBackendOptions) {
@@ -618,6 +619,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
     });
 
     if (!binaryProbe.available || !binaryProbe.resolvedPath) {
+      this.lastProbeAvailable = false;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: false,
         version: null,
@@ -653,6 +655,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
         this.cachedModels !== null &&
         this.cachedModes !== null
       ) {
+        this.lastProbeAvailable = true;
         this.healthTracker?.setAvailability(this.provider.id, {
           available: true,
           version: probeSignature.version,
@@ -675,6 +678,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
           thinkingOptions: [...m.thinkingOptions],
         }));
         this.cachedProbeSignatureJson = expectedSigJson;
+        this.lastProbeAvailable = true;
         this.healthTracker?.setAvailability(this.provider.id, {
           available: true,
           version: probeSignature.version,
@@ -774,6 +778,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
         cachedAt: new Date().toISOString(),
       });
 
+      this.lastProbeAvailable = true;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: true,
         version: binaryProbe.version ?? initRes.agentInfo?.version ?? null,
@@ -789,6 +794,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const authRequired = /auth|login|unauthorized|api[_ -]?key|credential/i.test(msg);
+      this.lastProbeAvailable = false;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: false,
         authRequired,
@@ -816,7 +822,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
 
   async listAgents(): Promise<BackendAgentDescriptor[]> {
     this.assertNotDisposed();
-    if (this.cachedModels === null) {
+    if (this.lastProbeAvailable === null || this.cachedModels === null) {
       const { command } = this.getCommandAndArgs();
       const env = buildProcessEnv(this.provider.env);
       const resolved = resolveCliBinary(command, {
@@ -824,6 +830,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
         ...(this.probeOptions ?? {}),
       });
       if (!resolved) {
+        this.lastProbeAvailable = false;
         this.healthTracker?.setAvailability(this.provider.id, {
           available: false,
           detail: `Command "${command}" not found`,
@@ -834,6 +841,9 @@ export class AcpBackend implements ProviderTelemetryBackend {
       if (!probe.available) {
         return [];
       }
+    }
+    if (this.lastProbeAvailable !== true) {
+      return [];
     }
 
     return [
@@ -1192,6 +1202,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
       return;
     }
     this.disposed = true;
+    this.lastProbeAvailable = null;
     const allSessions = Array.from(this.sessions.values());
     this.sessions.clear();
     this.clearAllPendingApprovals();

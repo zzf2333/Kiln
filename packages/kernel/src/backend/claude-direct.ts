@@ -331,7 +331,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
           } else {
             const detail =
               info.error?.message ??
-              `Claude CLI exited before emitting result (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})`;
+              `Claude CLI exited before emitting result (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})${info.stderr ? `: ${info.stderr}` : ""}`;
             session.status = "closed";
             this.removeTempMcpConfig(session.mcpConfigPath);
             session.mcpConfigPath = null;

@@ -567,6 +567,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
   private readonly approvalHandlers = new Set<ApprovalHandler>();
   private readonly pendingApprovals = new Map<string, PendingCodexApproval>();
   private cachedModels: BackendModelDescriptor[] | null = null;
+  private lastProbeAvailable: boolean | null = null;
   private disposed = false;
 
   constructor(options: CodexAppServerBackendOptions) {
@@ -629,6 +630,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
     });
 
     if (!binaryProbe.available || !binaryProbe.resolvedPath) {
+      this.lastProbeAvailable = false;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: false,
         version: null,
@@ -676,6 +678,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
         );
         if (loopback.isLoopback && !loopback.reachable) {
           const detail = `Codex 本地推理服务未启动或无法连接 (${loopback.hostPort})`;
+          this.lastProbeAvailable = false;
           this.healthTracker?.setAvailability(this.provider.id, {
             available: false,
             authRequired: false,
@@ -723,6 +726,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
           }
           if (unauthenticated) {
             const detail = "Codex CLI 已安装，但尚未完成登录认证（请运行 codex login）";
+            this.lastProbeAvailable = false;
             this.healthTracker?.setAvailability(this.provider.id, {
               available: false,
               authRequired: true,
@@ -742,6 +746,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
         // Non-fatal if account rateLimits endpoint is unavailable on custom/API-key endpoints.
       }
 
+      this.lastProbeAvailable = true;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: true,
         version: binaryProbe.version,
@@ -757,6 +762,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const authRequired = /auth|login|unauthorized|api[_ -]?key|token/i.test(msg);
+      this.lastProbeAvailable = false;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: false,
         authRequired,
@@ -786,7 +792,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
 
   async listAgents(): Promise<BackendAgentDescriptor[]> {
     this.assertNotDisposed();
-    if (this.cachedModels === null) {
+    if (this.lastProbeAvailable === null || this.cachedModels === null) {
       const { command } = this.getCommandAndArgs();
       const env = buildProcessEnv(this.provider.env);
       const resolved = resolveCliBinary(command, {
@@ -794,6 +800,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
         ...(this.probeOptions ?? {}),
       });
       if (!resolved) {
+        this.lastProbeAvailable = false;
         this.healthTracker?.setAvailability(this.provider.id, {
           available: false,
           detail: `Command "${command}" not found`,
@@ -804,6 +811,9 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
       if (!probe.available) {
         return [];
       }
+    }
+    if (this.lastProbeAvailable !== true) {
+      return [];
     }
 
     return [
@@ -930,7 +940,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
           } else {
             const detail =
               info.error?.message ??
-              `Codex app-server exited unexpectedly (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})`;
+              `Codex app-server exited unexpectedly (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})${info.stderr ? `: ${info.stderr}` : ""}`;
             turn.queue.emitExit("failed", detail);
           }
         }
@@ -1174,6 +1184,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
       return;
     }
     this.disposed = true;
+    this.lastProbeAvailable = null;
     const allSessions = Array.from(this.sessions.values());
     this.sessions.clear();
     this.pendingApprovals.clear();

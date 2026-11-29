@@ -329,6 +329,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
 
   private readonly sessions = new Map<string, PiSessionState>();
   private discoveredModels: PiDiscoveredModel[] | null = null;
+  private lastProbeAvailable: boolean | null = null;
   private disposed = false;
 
   constructor(options: PiRpcBackendOptions) {
@@ -357,6 +358,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
     });
 
     if (!binaryProbe.available || !binaryProbe.resolvedPath) {
+      this.lastProbeAvailable = false;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: false,
         version: null,
@@ -395,6 +397,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       if (merged.length === 0) {
         const detail =
           "Pi CLI 已安装，但未检测到可用模型或认证凭证（请完成登录或配置 models.json）";
+        this.lastProbeAvailable = false;
         this.healthTracker?.setAvailability(this.provider.id, {
           available: false,
           authRequired: true,
@@ -429,6 +432,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
           const anyReachable = probes.some((p) => p.reachable);
           if (allLoopback && !anyReachable) {
             const detail = `Pi 本地推理服务未启动或无法连接 (${probes.map((p) => p.hostPort).join(", ")})`;
+            this.lastProbeAvailable = false;
             this.healthTracker?.setAvailability(this.provider.id, {
               available: false,
               authRequired: false,
@@ -448,6 +452,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
         }
       }
 
+      this.lastProbeAvailable = true;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: true,
         version: binaryProbe.version,
@@ -462,6 +467,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      this.lastProbeAvailable = false;
       this.healthTracker?.setAvailability(this.provider.id, {
         available: false,
         version: binaryProbe.version,
@@ -484,7 +490,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
 
   async listAgents(): Promise<BackendAgentDescriptor[]> {
     this.assertNotDisposed();
-    if (this.discoveredModels === null) {
+    if (this.lastProbeAvailable === null || this.discoveredModels === null) {
       const command = this.getBaseCommand();
       const env = buildProcessEnv(this.provider.env);
       const resolved = resolveCliBinary(command, {
@@ -492,6 +498,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
         ...(this.probeOptions ?? {}),
       });
       if (!resolved) {
+        this.lastProbeAvailable = false;
         this.healthTracker?.setAvailability(this.provider.id, {
           available: false,
           detail: `Command "${command}" not found`,
@@ -502,6 +509,9 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       if (!probe.available) {
         return [];
       }
+    }
+    if (this.lastProbeAvailable !== true) {
+      return [];
     }
 
     return [
@@ -637,7 +647,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
             const detail =
               turn.lastErrorMessage ??
               info.error?.message ??
-              `Pi RPC exited unexpectedly (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})`;
+              `Pi RPC exited unexpectedly (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})${info.stderr ? `: ${info.stderr}` : ""}`;
             turn.queue.emitExit("failed", detail);
           }
         }
@@ -811,6 +821,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       return;
     }
     this.disposed = true;
+    this.lastProbeAvailable = null;
     const allSessions = Array.from(this.sessions.values());
     this.sessions.clear();
 
