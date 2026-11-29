@@ -148,6 +148,12 @@ export function RemoteSettingsPanel() {
   }, [state.authMode]);
 
   useEffect(() => {
+    if (state.authMode === "local" && state.remoteDevicesSeq > 0) {
+      void refreshDevices();
+    }
+  }, [state.authMode, state.remoteDevicesSeq]);
+
+  useEffect(() => {
     if (!challenge) return;
     setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), 1000);

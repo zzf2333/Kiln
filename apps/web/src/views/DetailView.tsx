@@ -850,9 +850,16 @@ export function DetailView() {
               </span>
             ) : null}
             {latestFastForward ? (
-              <span className="chip chip-ok">
-                {`0-Token 快进 · ${latestFastForward.reason === "docs_only" ? "纯文档变更" : "纯测试变更"}`}
-              </span>
+              <>
+                <span className="chip chip-ok">
+                  {`0-Token 快进 · ${latestFastForward.reason === "docs_only" ? "纯文档变更" : "纯测试变更"}`}
+                </span>
+                <span className="chip" data-fast-forward-skipped="true">
+                  {latestFastForward.reason === "docs_only"
+                    ? "已跳过：独立审查 + 真实验收"
+                    : "已跳过：真实验收"}
+                </span>
+              </>
             ) : null}
             {latestTestsLock ? (
               <span className="chip chip-ok">
@@ -1812,7 +1819,7 @@ export function DetailView() {
 
                         {selectedRun.raw.gate ? (
                           <div className="block">
-                            <h4>确定性门禁报告（GATE.yaml）</h4>
+                            <h4>Kiln 门禁执行记录（内核隔离实测 · GATE.yaml）</h4>
                             <div className="checks">
                               <div className="check">
                                 <CheckIcon />
@@ -1841,13 +1848,38 @@ export function DetailView() {
                               </div>
                               <div className="check">
                                 <CheckIcon />
-                                <span>隔离环境验收命令</span>
+                                <span>
+                                  隔离环境验收命令
+                                  {selectedRun.raw.gate.accept_cmd
+                                    ? `（${selectedRun.raw.gate.accept_cmd}）`
+                                    : ""}
+                                </span>
                                 <span className="r">
                                   exit {selectedRun.raw.gate.accept_exit_code} ·{" "}
                                   {selectedRun.raw.gate.accept_duration_ms}ms
                                 </span>
                               </div>
                             </div>
+                            {selectedRun.raw.gate.accept_output !== undefined ? (
+                              selectedRun.raw.gate.accept_output === "" ? (
+                                <div
+                                  className="code muted"
+                                  style={{ marginTop: "8px" }}
+                                  data-gate-output="empty"
+                                >
+                                  （内核实测标准输出为空，命令静默退出{" "}
+                                  {selectedRun.raw.gate.accept_exit_code}）
+                                </div>
+                              ) : (
+                                <div
+                                  className="code"
+                                  style={{ marginTop: "8px" }}
+                                  data-gate-output="captured"
+                                >
+                                  {selectedRun.raw.gate.accept_output}
+                                </div>
+                              )
+                            ) : null}
                           </div>
                         ) : null}
 
@@ -1856,7 +1888,15 @@ export function DetailView() {
                               const { metaLines, body } = splitFrontmatter(selectedRun.raw.receipt);
                               return (
                                 <div className="block">
-                                  <h4>阶段回执（RECEIPT.md）</h4>
+                                  <h4>阶段回执（Agent 自报 · RECEIPT.md）</h4>
+                                  <p
+                                    className="muted"
+                                    style={{ fontSize: "11.5px", margin: "0 0 8px" }}
+                                  >
+                                    以下内容由执行 Agent
+                                    自行整理填写；验收命令的真实退出状态与标准输出以上方「Kiln
+                                    门禁执行记录」为准。
+                                  </p>
                                   {metaLines.length > 0 ? (
                                     <div className="code" style={{ marginBottom: "12px" }}>
                                       {metaLines.map(([k, v]) => `${k}: ${v}`).join("\n")}
@@ -2049,6 +2089,22 @@ export function DetailView() {
                           验收打回{" "}
                           <b className="mono">{detail.retro.report.metrics.accept_failures}</b>
                         </span>
+                        {(detail.retro.report.metrics.dispatch_failures ?? 0) > 0 ? (
+                          <>
+                            <span>
+                              启动前派发阻断{" "}
+                              <b className="mono">
+                                {detail.retro.report.metrics.dispatch_failures}
+                              </b>
+                            </span>
+                            <span>
+                              人工恢复{" "}
+                              <b className="mono">
+                                {detail.retro.report.metrics.human_decisions ?? 0}
+                              </b>
+                            </span>
+                          </>
+                        ) : null}
                         <span>
                           花费{" "}
                           <b className="mono">

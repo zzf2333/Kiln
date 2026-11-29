@@ -1326,6 +1326,40 @@ export function IntakeView() {
                     </dl>
                   )}
 
+                  {/^\s*(grep\b|test\s+-[fe]\b|\[\s+-[fe]\b)/i.test(intakeForm.accept_cmd) ? (
+                    <div
+                      className="warn-line"
+                      data-weak-accept-warn="true"
+                      style={{ fontSize: "12px", marginTop: "8px" }}
+                    >
+                      当前验收命令仅检查文件或关键词存在性，无法检验内容实质是否达标；如需确保交付内容质量，建议补测具体行为或勾选下方必经独立内容审查。
+                    </div>
+                  ) : null}
+
+                  <label
+                    className="rule"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                      marginTop: "10px",
+                      fontSize: "12.5px",
+                    }}
+                  >
+                    <span>必经独立内容审查（纯文档改动也不跳过审查）</span>
+                    <input
+                      type="checkbox"
+                      aria-label="必经独立内容审查"
+                      checked={Boolean(intakeForm.require_review)}
+                      onChange={(e) =>
+                        store.updateIntakeForm({
+                          require_review: (e.currentTarget as HTMLInputElement).checked,
+                        })
+                      }
+                    />
+                  </label>
+
                   <div className="ng-box" aria-label="明确不做边界">
                     <span className="contract-title" style={{ fontSize: "12px" }}>
                       明确不做（non_goals）

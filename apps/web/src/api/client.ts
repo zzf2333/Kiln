@@ -944,7 +944,7 @@ export function subscribeSseEvents(handlers: SseSubscriptionHandlers): () => voi
     return () => {};
   }
 
-  const es = new window.EventSource("/api/events");
+  const es = new window.EventSource("/api/events?includeCatalog=1");
   const parseAndEmit = (raw: string): void => {
     try {
       const parsed = JSON.parse(raw) as SseEvent;
@@ -966,6 +966,7 @@ export function subscribeSseEvents(handlers: SseSubscriptionHandlers): () => voi
     "resolve.progress",
     "script.output",
     "provider.status",
+    "catalog.changed",
   ];
 
   const listener = (ev: Event): void => {

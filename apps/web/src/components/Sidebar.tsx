@@ -150,12 +150,12 @@ export function Sidebar() {
           className="nav-btn is-disabled"
           disabled
           aria-disabled="true"
-          title="Post-MVP 阶段扩展"
+          title="该视图尚未开放"
         >
           <span className="nav-l">
             <ConsoleIcon />
             <span>执行台</span>
-            <span className="nav-tag">M2+</span>
+            <span className="nav-tag">尚未开放</span>
           </span>
         </button>
 
@@ -179,12 +179,12 @@ export function Sidebar() {
           className="nav-btn is-disabled"
           disabled
           aria-disabled="true"
-          title="Post-MVP 阶段扩展"
+          title="该视图尚未开放"
         >
           <span className="nav-l">
             <FeedIcon />
             <span>动态</span>
-            <span className="nav-tag">M2+</span>
+            <span className="nav-tag">尚未开放</span>
           </span>
         </button>
 

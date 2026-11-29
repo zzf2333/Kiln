@@ -188,6 +188,7 @@ export interface IntakeFormState {
   split_cards: SplitCardPlanItem[];
   depends_on: string;
   open_questions: string[];
+  require_review?: boolean;
   brief_markdown: string;
   research_markdown: string;
 }
@@ -443,6 +444,7 @@ export interface KilnStoreState {
   resolveProgressLogsByTask: Record<string, IntakeProgressItem[]>;
   resolveBusy: boolean;
   pricingSyncBusy: boolean;
+  remoteDevicesSeq: number;
 }
 
 const VALID_VIEWS = new Set<MvpView>([
@@ -660,6 +662,7 @@ export function createDefaultIntakeForm(
       split_cards: [],
       depends_on: "",
       open_questions: [],
+      require_review: false,
       brief_markdown: "",
       research_markdown: "",
     };
@@ -697,6 +700,7 @@ export function createDefaultIntakeForm(
     split_cards: [],
     depends_on: "",
     open_questions: [],
+    require_review: false,
     brief_markdown: "",
     research_markdown: "",
   };
@@ -854,6 +858,7 @@ function draftToIntakeForm(draft: DraftCardWithBrief): IntakeFormState {
     split_cards: [],
     depends_on: draft.depends_on.join(", "),
     open_questions: Array.isArray(draft.open_questions) ? draft.open_questions : [],
+    require_review: Boolean(draft.contract.require_review),
     brief_markdown: typeof draft.brief_markdown === "string" ? draft.brief_markdown : "",
     research_markdown: typeof draft.research_markdown === "string" ? draft.research_markdown : "",
   };
@@ -1297,6 +1302,7 @@ export class KilnWebStore {
       resolveProgressLogsByTask: {},
       resolveBusy: false,
       pricingSyncBusy: false,
+      remoteDevicesSeq: 0,
     };
 
     // Immediately strip #pair=<token> (or invalid routes) so one-time pairing tokens
@@ -1920,6 +1926,15 @@ export class KilnWebStore {
       return;
     }
 
+    if (event.type === "catalog.changed") {
+      if (event.scope === "remote_devices") {
+        this.setState({ remoteDevicesSeq: this.state.remoteDevicesSeq + 1 });
+      } else {
+        void this.bootstrap();
+      }
+      return;
+    }
+
     if (event.type === "task.updated") {
       let found = false;
       const nextTasks = this.state.tasks.map((t) => {
@@ -2197,7 +2212,12 @@ export class KilnWebStore {
     };
     this.setState(patch);
     this.syncHashFromState();
-    if (view === "board" && this.state.bootstrapLoaded) {
+    if (
+      this.state.bootstrapLoaded &&
+      (view === "board" ||
+        view === "intake" ||
+        (view === "settings" && (options?.settingsTab ?? this.state.settingsTab) === "spaces"))
+    ) {
       void this.bootstrap();
     } else if (view === "ledger" && Object.keys(this.state.ledgers).length === 0) {
       void this.refreshLedgers();
@@ -3823,6 +3843,7 @@ export class KilnWebStore {
           ...(f.accept_cmd.trim() ? { accept_cmd: f.accept_cmd.trim() } : {}),
           ...(scopeList.length > 0 ? { scope: scopeList } : {}),
           ...(this.state.intakeDraftId || f.non_goals.length > 0 ? { non_goals: f.non_goals } : {}),
+          ...(f.require_review ? { require_review: true } : {}),
           ...(f.deliver_cmd.trim()
             ? { deliver: { mode: "run_cmd" as const, cmd: f.deliver_cmd.trim() } }
             : {}),
@@ -3979,6 +4000,7 @@ export class KilnWebStore {
           ...(f.non_goals.length > 0 ? { non_goals: f.non_goals } : {}),
           deliver: deliverConfig,
           human_accept: workflowToggles.includeAccept && workflowToggles.acceptMode === "approval",
+          ...(f.require_review ? { require_review: true } : {}),
           external_actions: "ask",
         },
         brief_markdown: customBrief.length > 0 ? f.brief_markdown : fallbackBrief,

@@ -1758,6 +1758,19 @@ export function WorkflowView() {
               </button>
             </div>
           </div>
+
+          {currentProvider === "pi" &&
+          (key === "research" || key === "plan" || key === "review" || key === "advisor") ? (
+            <p
+              className="muted"
+              data-pi-readonly-hint="true"
+              style={{ fontSize: "11.5px", lineHeight: 1.55, marginTop: "8px" }}
+            >
+              Pi 只读阶段将按文本回执兜底协议运行（由内核从最终回复中校验并落盘
+              `RECEIPT.md`）；若模型未输出合规 YAML frontmatter 导致失败，建议切换至支持 MCP
+              写入的底座。
+            </p>
+          ) : null}
         </div>
 
         {key === "review" && !isCustom ? (
@@ -1766,6 +1779,13 @@ export function WorkflowView() {
               <ShieldIcon />
               <span>审查与循环策略</span>
             </div>
+            <p
+              className="muted"
+              style={{ fontSize: "11.5px", lineHeight: 1.55, margin: "0 0 8px" }}
+            >
+              0-Token
+              快进规则：默认仅改动文档时跳过「独立审查」与「真实验收」，仅改动测试时跳过「真实验收」；在立项页勾选「必经独立内容审查」或启用「人工最终验收」可强制保留对应阶段。
+            </p>
             <label className="rule" style={{ justifyContent: "space-between", width: "100%" }}>
               <span>审查避开实施所用模型</span>
               <span className="switch">

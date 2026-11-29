@@ -7,6 +7,34 @@ import { useKilnStore } from "../state/store";
 import { WarnCircleIcon } from "./Icons";
 import { MarkdownContent } from "./MarkdownContent";
 
+const ACTION_LABEL: Record<DecisionAction, string> = {
+  resume: "继续推进",
+  return_external: "转交外部",
+  finish: "直接完成",
+  cancel: "取消",
+};
+
+const CATEGORY_LABEL: Record<string, string> = {
+  dispatch_error: "派发配置拦截",
+  stage_failure_escalation: "阶段异常升级",
+  need_decision: "需要人工拍板",
+  plan_decision: "方案待决",
+  research_decision: "调研待决",
+  upstream_cancelled: "前置任务已取消",
+  budget_exceeded: "预算超限拦截",
+  advisor_guardrail_escalation: "顾问护栏升级",
+};
+
+function translateReasonSummary(reason: string): string {
+  if (/Missing reviewer RECEIPT\.md/i.test(reason)) return "独立审查阶段未产出合规回执";
+  if (/Missing verifier RECEIPT\.md/i.test(reason)) return "真实验收阶段未产出合规回执";
+  if (/Missing advisor PLAN RECEIPT\.md/i.test(reason)) return "方案阶段未产出合规回执";
+  if (/Missing researcher RECEIPT\.md/i.test(reason)) return "调研阶段未产出合规回执";
+  if (/Missing .*RECEIPT\.md/i.test(reason)) return "当前阶段未产出合规回执";
+  if (reason === "dispatch_error") return "执行配置尚未就绪";
+  return reason;
+}
+
 const ACTION_DESC: Record<DecisionAction, string> = {
   resume: "确认后继续推进",
   return_external: "挂起等待外部（不会自动执行）",
@@ -58,6 +86,12 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
   const dispatchDiag = diagnoseDispatchErrorCard(state, matchedTask, decision);
   const resumeBlockedByConfig =
     dispatchDiag.kind === "needs_config" && selectedOption?.action === "resume";
+  const receiptFailureEscalation =
+    decision.category === "stage_failure_escalation" && /RECEIPT|receipt/i.test(decision.reason);
+  const hasRawTechTokens =
+    /roles\.yaml|dispatch_error|stage_failure_escalation|Missing .*RECEIPT\.md/i.test(
+      `${decision.question} ${decision.reason} ${decision.category}`,
+    );
 
   const handleSelectOption = (optionId: string): void => {
     setSelectedOptionId(optionId);
@@ -92,13 +126,22 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
             {decision.updated_at ? <span className="decision-sync-tag">已按讨论同步</span> : null}
           </div>
           <span className="muted">
-            {decision.category} · {fmtTime(decision.updated_at ?? decision.created_at)} ·{" "}
-            {decision.reason}
+            {CATEGORY_LABEL[decision.category] ?? decision.category} ·{" "}
+            {fmtTime(decision.updated_at ?? decision.created_at)} ·{" "}
+            {translateReasonSummary(decision.reason)}
           </span>
         </div>
       </div>
       <div className="decision-q">
         <MarkdownContent text={decision.question} />
+        {hasRawTechTokens ? (
+          <details style={{ marginTop: "6px", fontSize: "12px" }} className="muted">
+            <summary style={{ cursor: "pointer" }}>展开底层技术详情</summary>
+            <div className="mono" style={{ marginTop: "4px", whiteSpace: "pre-wrap" }}>
+              {`category=${decision.category} | reason=${decision.reason}\n${decision.question}`}
+            </div>
+          </details>
+        ) : null}
       </div>
       {dispatchDiag.kind === "needs_config" ? (
         <div className="decision-config-guide" data-decision-config-guide="needs_config">
@@ -158,6 +201,9 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
                     data-action={opt.action}
                     title={ACTION_DESC[opt.action]}
                   >
+                    {ACTION_LABEL[opt.action]}
+                  </span>
+                  <span className="mono muted" style={{ fontSize: "11px" }}>
                     {opt.action}
                   </span>
                   <span
@@ -230,6 +276,20 @@ export function DecisionBox({ decision, task, onSubmit, onOpenResolve }: Decisio
         {onOpenResolve ? (
           <button type="button" className="btn" onClick={onOpenResolve}>
             开对话讨论
+          </button>
+        ) : null}
+        {receiptFailureEscalation ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              store.openConfigForBlockedTask(decision.task_id, {
+                view: "lineup",
+                label: "前往工作流切换底座",
+              })
+            }
+          >
+            前往工作流切换底座
           </button>
         ) : null}
       </div>

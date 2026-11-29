@@ -564,7 +564,51 @@ export function SettingsView() {
                   </div>
 
                   <Accordion.Content className="prov-acc-body">
-                    {st?.detail ? (
+                    <div className="g-stack">
+                      <div className="cap-badges" data-provider-dims={p.id}>
+                        <span
+                          className={`cap ${
+                            !p.enabled ? "" : st?.detail && /not found/i.test(st.detail) ? "" : "ok"
+                          }`}
+                        >
+                          {!p.enabled
+                            ? "CLI：已停用"
+                            : st?.detail && /not found/i.test(st.detail)
+                              ? "CLI：未检测到命令"
+                              : `CLI：已检测${st?.version ? ` v${st.version}` : ""}`}
+                        </span>
+                        <span className={`cap ${st?.status === "ready" ? "ok" : ""}`}>
+                          {!p.enabled
+                            ? "认证：未启用"
+                            : st?.status === "auth_required"
+                              ? "认证：待登录"
+                              : st?.status === "ready"
+                                ? "认证：已就绪"
+                                : "认证：待确认"}
+                        </span>
+                        <span className={`cap ${st?.status === "ready" ? "ok" : ""}`}>
+                          {!p.enabled
+                            ? "模型服务：未启用"
+                            : st?.detail && /本地推理服务|无法连接/.test(st.detail)
+                              ? "模型服务：本地服务未启动"
+                              : st?.status === "ready"
+                                ? `模型服务：可派发（${totalModelsCount} 模型）`
+                                : totalModelsCount > 0
+                                  ? `模型服务：${totalModelsCount} 模型（不可派发）`
+                                  : "模型服务：待检测"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {st?.status === "auth_required" ? (
+                      <div className="sync-line" data-provider-auth-help={p.id}>
+                        <span>
+                          {p.id === "codex"
+                            ? "检测到 Codex CLI 尚未完成登录认证：请先在终端运行 `codex login`（如使用独立凭证目录请先导出对应 `CODEX_HOME`），完成后点击右上角「测试连通」。"
+                            : `检测到 ${p.label} 尚未完成登录认证或凭证目录无可用模型，请先完成终端登录或配置模型后点击「测试连通」。`}
+                        </span>
+                      </div>
+                    ) : st?.detail ? (
                       <div className="g-stack">
                         <span className="muted" style={{ fontSize: "12px" }}>
                           {st.detail}

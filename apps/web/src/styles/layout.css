@@ -299,8 +299,11 @@
   }
   .nav-btn:disabled,
   .nav-btn.is-disabled {
-    opacity: 0.48;
+    opacity: 0.42;
     cursor: not-allowed;
+  }
+  .nav-btn.is-disabled .nav-tag {
+    opacity: 0.85;
   }
   .nav-l {
     display: flex;
