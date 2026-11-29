@@ -227,3 +227,27 @@ fix = ["d9fd279ca5ce77843dcd096a47dac3d6738a359d"]
 risk = "high"
 files = ["packages/kernel/src/server/orchestrator.ts"]
 defect = "只读且关闭 MCP 注入的底座（如 Pi 独立审查）无法直接写盘 RECEIPT.md，readReceiptAndCommitLease 未从助手流式或整段回复中校验并原子物化合规回执（含 backend.capabilities 兜底查询与反复缺失时不推荐原底座重试）。"
+
+[[cases]]
+id = "R29"
+intro = "376f4e1a03b6bc1a5627763b7d4fc819e00bcead"
+fix = ["959448231a2170f01b79b192de7f0f833a38d344"]
+risk = "high"
+files = ["packages/kernel/src/backend/pi-rpc.ts", "packages/kernel/src/backend/codex-app-server.ts"]
+defect = "PiRpcBackend 在 tool_execution_start 尚未执行写盘前即无条件派发 file_write 且完全忽略 tool_execution_end 的 isError/错误详情，CodexAppServerBackend 在 fileChange item/completed 状态为 failed/declined 时仍派发 file_write，导致写入工具连续报错失败被误记为已成功写入文件。"
+
+[[cases]]
+id = "R30"
+intro = "1b3560e21611c339abb0334bf1f0508b9997ea2b"
+fix = ["959448231a2170f01b79b192de7f0f833a38d344"]
+risk = "high"
+files = ["packages/kernel/src/server/orchestrator-handoff.ts"]
+defect = "buildReceiptTemplateSection 在生成 verifier 回执模板时无视任务真实 accept_entry 类型硬编码 entry_mode: 'browser' 与虚拟截图路径 ['evidence/scenario-1.png']，导致纯 CLI 任务验收 Agent 照抄不存在的截图路径后被 validateVerifierEvidenceGate 判假门禁拦截。"
+
+[[cases]]
+id = "R31"
+intro = "a156a52d302f691b5c49c4aa4d7aa1d028da090a"
+fix = ["959448231a2170f01b79b192de7f0f833a38d344"]
+risk = "high"
+files = ["packages/kernel/src/server/github-bridge.ts", "packages/kernel/src/server/http-api.ts"]
+defect = "importGithubIssueToDraft 与 POST /api/github/import-issue 未做同空间同仓库同 issue_number 草稿幂等查重且导入后漏发 catalog.changed(drafts) SSE 事件，导致重复导入同一 GitHub Issue 静默生成重复草稿且前端草稿列表不刷新。"
