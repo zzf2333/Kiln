@@ -37,14 +37,24 @@ Configure the following GitHub Actions secrets before expecting signed public de
 
 ## 3. Release Execution Flow
 
-1. **Dry-run verification**:
-   - Trigger `.github/workflows/release.yml` via `workflow_dispatch` (`dry_run: true`) to validate workspace version parity, `pnpm check`, `pnpm build`, `pnpm typecheck`, `pnpm test`, `pnpm test:socket`, `scripts/test-install.sh`, 3-OS standalone binary builds + native smoke tests, macOS + Windows Electron bundles, and `SHA256SUMS` output without publishing a GitHub Release.
-2. **Tag & release**:
-   - Push a `vX.Y.Z` tag (for example `v0.1.0` for the first formal release).
-   - `.github/workflows/release.yml` publishes all standalone binaries (`darwin-arm64`, `darwin-x64`, `windows-x64.exe`, `linux-x64`), macOS `.dmg` & Windows NSIS `.exe` desktop bundles, and unified `SHA256SUMS` to GitHub Releases.
+Both [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`.github/workflows/release.yml`](../.github/workflows/release.yml) use `workflow_dispatch` only (never auto-triggered on `push` or tags, preserving GitHub Actions quota):
+
+1. **Option A — Local cross-build & `gh release create` (recommended)**:
+   - Update version manifests, commit locally, and create or move the annotated tag `vX.Y.Z` (pushed after updated `workflow_dispatch` workflows are already on `main`).
+   - Build standalone CLI binaries for all 4 targets (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe`) and macOS `.dmg` bundles (`arm64` / `x64`), verify host binary + `SHA256SUMS`, backfill `packaging/homebrew/Formula/kiln.rb` and `packaging/homebrew/Casks/kiln-app.rb`, and publish with `gh release create vX.Y.Z ...`:
+     ```sh
+     pnpm build
+     node scripts/build-binary.mjs --target all --version X.Y.Z --out-dir release-artifacts/bin
+     CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --filter @kiln/desktop exec electron-builder --mac dmg --arm64
+     CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --filter @kiln/desktop exec electron-builder --mac dmg --x64
+     ```
+2. **Option B — Manual cloud workflow (`workflow_dispatch`)**:
+   - Trigger `.github/workflows/release.yml` manually via `workflow_dispatch`:
+     - `dry_run: true`: validates workspace version parity, `pnpm check`, `pnpm build`, `pnpm typecheck`, `pnpm test`, `pnpm test:socket`, `scripts/test-install.sh`, 3-OS standalone binary builds + native smoke tests, macOS + Windows Electron bundles, and `SHA256SUMS` without publishing a GitHub Release.
+     - `dry_run: false`: runs the full matrix and publishes the GitHub Release for `v<version>` (`target_commitish` = dispatched commit SHA).
 3. **Backfill Homebrew Tap (`zzf2333/homebrew-tap`)**:
    - Copy the real `sha256` digests for `kiln-v<ver>-darwin-arm64`, `kiln-v<ver>-darwin-x64`, and `kiln-v<ver>-linux-x64` from `SHA256SUMS` into `packaging/homebrew/Formula/kiln.rb`.
-   - Once signed and notarized macOS DMGs are attached to the GitHub Release, backfill the real `sha256` into `packaging/homebrew/Casks/kiln-app.rb`.
+   - Backfill the real `sha256` digests for `Kiln-v<ver>-darwin-arm64.dmg` and `Kiln-v<ver>-darwin-x64.dmg` into `packaging/homebrew/Casks/kiln-app.rb` (re-hash after Developer ID notarization if re-signed later).
    - Sync both files into `zzf2333/homebrew-tap` and run `brew audit --strict` + `brew test` on macOS.
 
 ## 4. Local Template Validation

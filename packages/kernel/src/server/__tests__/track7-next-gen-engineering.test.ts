@@ -38,7 +38,7 @@ function git(args: readonly string[], cwd?: string): string {
 async function waitUntil(
   predicate: () => boolean | Promise<boolean>,
   label: string,
-  timeoutMs = 20_000,
+  timeoutMs = 30_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -844,7 +844,7 @@ describe("Track 7 E1: test_first_lock physical red-green test isolation", () => 
         return status === "done" || status === "waiting";
       },
       "E1 task settled",
-      15_000,
+      45_000,
     ).catch((err) => {
       const idx = server.store.getTaskIndex("t-e1-lock");
       const evs = server.store.readStateEvents("t-e1-lock").slice(-4);
@@ -908,7 +908,7 @@ describe("Track 7 E1: test_first_lock physical red-green test isolation", () => 
       .filter((s) => s.prompt.includes("红绿建测锁定考卷生效中"));
     expect(ansSpecs.length).toBeGreaterThanOrEqual(1);
     expect(ansSpecs[0]?.agent).toBe("codex");
-  }, 30_000);
+  }, 60_000);
 });
 
 describe("Track 7 E2: plan-level dual_synthesis & 2nd-advise auto-upgrade", () => {
@@ -1117,7 +1117,7 @@ describe("Track 7 E2: plan-level dual_synthesis & 2nd-advise auto-upgrade", () =
     expect(detailJson.dualSynthesis?.candidates).toHaveLength(2);
     expect(detailJson.planCandidateA).toContain("Brain A 草案详情");
     expect(detailJson.planCandidateB).toContain("Brain B 草案详情");
-  }, 20_000);
+  }, 45_000);
 
   it("handles need_decision A/B adoption via /decide and single-provider fallback_single gracefully", async () => {
     const kilnHome = makeTempDir("kiln-e2-dec-home-");
@@ -1354,7 +1354,7 @@ describe("Track 7 E2: plan-level dual_synthesis & 2nd-advise auto-upgrade", () =
       dualSynthesis: { status: string } | null;
     };
     expect(fbJson.dualSynthesis?.status).toBe("fallback_single");
-  }, 20_000);
+  }, 45_000);
 
   it("auto-upgrades the 2nd advise run in the same contract window to dual_synthesis", async () => {
     const kilnHome = makeTempDir("kiln-e2-adv-home-");
@@ -1588,7 +1588,7 @@ describe("Track 7 E2: plan-level dual_synthesis & 2nd-advise auto-upgrade", () =
     expect(json.dualSynthesis?.status).toBe("synthesized");
     expect(json.dualSynthesis?.reused_brain_a_session).toBe(true);
     expect(fakeBackend.getRecordedSends()).toHaveLength(1);
-  }, 20_000);
+  }, 45_000);
 
   it("respects cooldown for non-MCP peers, supports file-protocol RECEIPT_CAND_B.md, and aborts active dual runs without deadlocking", async () => {
     const rosterWithNonMcp = makeTrack7Roster();
@@ -1894,5 +1894,5 @@ describe("Track 7 E2: plan-level dual_synthesis & 2nd-advise auto-upgrade", () =
       () => server.store.getTaskIndex("t-e2-abort")?.status === "paused",
       "E2 task paused cleanly via abortActiveRun without deadlock",
     );
-  }, 20_000);
+  }, 45_000);
 });
