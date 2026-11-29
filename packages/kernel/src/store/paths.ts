@@ -272,6 +272,14 @@ export class KilnPaths {
     return joinUnder(this.taskAttachmentsDir(taskId), fileName, "attachmentFile");
   }
 
+  taskQuarantineDir(taskId: string): string {
+    return path.join(this.taskDir(taskId), "quarantine");
+  }
+
+  taskQuarantineBatchDir(taskId: string, batchId: string): string {
+    return joinUnder(this.taskQuarantineDir(taskId), batchId, "quarantineBatchId");
+  }
+
   advisorRequestYaml(taskId: string): string {
     return path.join(this.taskDir(taskId), "advisor-request.yaml");
   }
