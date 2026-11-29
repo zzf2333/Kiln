@@ -1847,4 +1847,105 @@ describe("MULTI-ANGLE QA UI fixes", () => {
     const resumeBtn = screen.getByRole("button", { name: "恢复原卡" }) as HTMLButtonElement;
     expect(resumeBtn.disabled).toBe(false);
   });
+
+  it("renders Chinese category/reason, folded details, and quarantine recovery default for gate_failure_escalation scope blocks", async () => {
+    const submitted: Array<Record<string, unknown>> = [];
+    const boot = makeBootstrap();
+    boot.tasks = [
+      {
+        id: "t-101",
+        space: "demo",
+        parent_id: null,
+        title: "QA 新用户首单自动交付",
+        priority: "P2",
+        effective_priority: "P2",
+        track: "L2",
+        workspace_mode: "git_worktree",
+        workflow: buildWorkflowPreset("standard_dev"),
+        status: "waiting",
+        stage: "implement",
+        round: null,
+        active_run_id: null,
+        contract_version: 1,
+        depends_on: [],
+        created_at: "2026-11-29T08:00:00Z",
+        updated_at: "2026-11-29T08:00:00Z",
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0,
+        summary: "QA 新用户首单自动交付",
+        waiting_reason: "gate_scope_violation",
+      },
+    ];
+    boot.pendingDecisions = [
+      {
+        id: "dec-oos-1",
+        task_id: "t-101",
+        contract_version: 1,
+        category: "gate_failure_escalation",
+        reason: "stuck_same_failure (gate_scope_violation: notes.txt, README.md)",
+        question:
+          '任务 "QA 新用户首单自动交付" 因工作区存在范围外改动/残留文件（notes.txt、README.md，允许范围：app.sh）被 0-Token 范围门禁连续拦截。',
+        options: [
+          {
+            id: "opt-quarantine-oos-and-resume",
+            label: "隔离清理越界残留并继续实施（保留备份证据）",
+            action: "resume",
+            target_stage: "implement",
+            recommended: true,
+          },
+          {
+            id: "opt-retry-implement",
+            label: "保留当前工作区直接退回实施修复",
+            action: "resume",
+            target_stage: "implement",
+            recommended: false,
+          },
+          {
+            id: "opt-cancel",
+            label: "取消任务",
+            action: "cancel",
+            recommended: false,
+          },
+        ],
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      if (url === "/api/tasks/t-101/decide" && init?.method === "POST") {
+        submitted.push(JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=inbox";
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/门禁拦截待决/)).toBeTruthy();
+    });
+    expect(screen.getByText(/工作区存在越界文件改动/)).toBeTruthy();
+    expect(screen.getByText("展开技术详情")).toBeTruthy();
+
+    const radio = screen.getByRole("radio", {
+      name: /隔离清理越界残留并继续实施/,
+    }) as HTMLInputElement;
+    expect(radio.checked).toBe(true);
+
+    const confirmBtn = screen.getByRole("button", { name: "确认执行" }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(submitted).toHaveLength(1);
+    });
+    expect(submitted[0]).toMatchObject({
+      decision_id: "dec-oos-1",
+      option_id: "opt-quarantine-oos-and-resume",
+      action: "resume",
+    });
+  });
 });

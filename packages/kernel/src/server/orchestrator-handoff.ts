@@ -615,7 +615,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
         ].join("\n")
       : [
           `当前执行环境未注入 MCP，请严格遵守文件降级协议：`,
-          `- 将阶段回执写入下文「本轮执行指令」指定的 RECEIPT.md 路径。`,
+          `- 阶段回执**只能**写入下文末尾「# 本轮执行指令」给出的**工作区外回执绝对路径**（位于 \`.kiln/tasks/.../runs/.../\` 目录）；**严禁在当前项目工作区 (\`cwd\`) 内创建回执或任何临时协议文件**，否则必触发 \`scope_ok=false\` 范围门禁拦截！`,
           `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
           ...(advisorRoutingHint ? [advisorRoutingHint] : []),
         ].join("\n");
@@ -855,6 +855,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
           ]
         : [
             `- 本轮回执写入路径：${receiptPathOverride ?? store.paths.receiptMd(card.id, runDirName)}`,
+            `- ⚠️ 回执路径红线：上方路径位于项目工作区外部，只能写入该绝对路径；严禁在当前项目工作区 (\`${cwd}\`) 下创建相对路径 \`RECEIPT.md\` 或其他越界文件！`,
           ]
       : []),
     `- 提交回执时请将 frontmatter 中的 \`run_id\` 设为 \`${runId}\`、\`contract_version\` 设为 \`${card.contract_version}\`。`,

@@ -17,6 +17,8 @@ const ACTION_LABEL: Record<DecisionAction, string> = {
 const CATEGORY_LABEL: Record<string, string> = {
   dispatch_error: "派发配置拦截",
   stage_failure_escalation: "阶段异常升级",
+  gate_failure_escalation: "门禁拦截待决",
+  frozen_test_escalation: "冻结测试变更待决",
   need_decision: "需要人工拍板",
   plan_decision: "方案待决",
   research_decision: "调研待决",
@@ -31,6 +33,11 @@ function translateReasonSummary(reason: string): string {
   if (/Missing advisor PLAN RECEIPT\.md/i.test(reason)) return "方案阶段未产出合规回执";
   if (/Missing researcher RECEIPT\.md/i.test(reason)) return "调研阶段未产出合规回执";
   if (/Missing .*RECEIPT\.md/i.test(reason)) return "当前阶段未产出合规回执";
+  if (/gate_scope_violation/i.test(reason)) return "工作区存在越界文件改动";
+  if (/gate_accept_cmd_failed/i.test(reason)) return "确定性验收命令未通过";
+  if (/gate_schema_failed/i.test(reason)) return "阶段回执格式校验未通过";
+  if (/gate_artifacts_failed/i.test(reason)) return "预期交付产物缺失或为空";
+  if (/stuck_same_failure/i.test(reason)) return "连续多轮命中同一门禁阻塞";
   if (
     /Model\s+["']?[^"'\r\n]+["']?\s+(?:not found|does not exist|is not available|is invalid)|model_not_found|Use --list-models/i.test(
       reason,
@@ -141,7 +148,7 @@ export function DecisionBox({
   const hasRawTechTokens =
     isDispatchError ||
     displayQuestion !== decision.question ||
-    /roles\.yaml|dispatch_error|stage_failure_escalation|Missing .*RECEIPT\.md|StdioRpcProcess exited|Model\s+["']?[^"'\r\n]+["']?\s+not found|Use --list-models/i.test(
+    /roles\.yaml|dispatch_error|stage_failure_escalation|gate_failure_escalation|frozen_test_escalation|gate_scope_violation|stuck_same_failure|Missing .*RECEIPT\.md|StdioRpcProcess exited|Model\s+["']?[^"'\r\n]+["']?\s+not found|Use --list-models/i.test(
       `${decision.question} ${decision.reason} ${decision.category}`,
     );
 

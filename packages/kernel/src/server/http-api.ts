@@ -81,7 +81,9 @@ import { listTaskCheckpoints, rollbackGitWorktreeToCheckpoint } from "../gate/ch
 import {
   HostBackupManifestSchema,
   buildHostStagedDiffs,
+  collectOutOfScopePathsFromWorkspace,
   computeFrozenSnapshot,
+  quarantineOutOfScopeWorkspaceFiles,
   restoreHostScopedBackup,
   type FrozenSnapshot,
   type HostBackupManifest,
@@ -3373,6 +3375,84 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       }
     }
 
+    let effectiveRationale = decideReq.rationale;
+    if (
+      pending.category === "gate_failure_escalation" &&
+      selectedOption.id === "opt-quarantine-oos-and-resume" &&
+      selectedOption.action === "resume"
+    ) {
+      const curCard = store.readTaskCard(taskId);
+      const effectiveScope = contractUpdate?.contractPatch.scope ?? curCard.contract.scope;
+      if (curCard.workspace_mode === "git_worktree" || curCard.workspace_mode === "scratch_dir") {
+        const workspaceRoot =
+          curCard.workspace_mode === "git_worktree"
+            ? path.join(store.paths.workspaceDir(taskId), "worktree")
+            : store.paths.workspaceDir(taskId);
+
+        let sourceGate: z.infer<typeof GateReportSchema> | null = null;
+        let sourceRunMeta: RunMeta | null = null;
+        let latestImplMeta: RunMeta | null = null;
+        const runsDir = store.paths.runsDir(taskId);
+        if (fs.existsSync(runsDir)) {
+          const dirNames = fs
+            .readdirSync(runsDir, { withFileTypes: true })
+            .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+            .map((e) => assertSafeSegment(e.name, "runDirName"))
+            .sort((a, b) => a.localeCompare(b));
+          for (const dirName of dirNames) {
+            const meta = readYamlOptional(store.paths.runYaml(taskId, dirName), RunMetaSchema);
+            if (!meta) continue;
+            if (meta.stage === "implement") {
+              latestImplMeta = meta;
+            }
+            if (meta.run_id === pending.run_id) {
+              sourceRunMeta = meta;
+              sourceGate = readYamlOptional(
+                store.paths.gateYaml(taskId, dirName),
+                GateReportSchema,
+              );
+            }
+          }
+        }
+
+        const inputRef = sourceRunMeta?.input_ref ?? latestImplMeta?.input_ref ?? "HEAD";
+        const liveOos = fs.existsSync(workspaceRoot)
+          ? await collectOutOfScopePathsFromWorkspace({
+              workspaceRoot,
+              workspaceMode: curCard.workspace_mode,
+              contractScope: effectiveScope,
+              ...(curCard.workspace_mode === "git_worktree" ? { inputRef } : {}),
+            })
+          : [];
+        const combinedOos = Array.from(
+          new Set([...(sourceGate?.out_of_scope_paths ?? []), ...liveOos]),
+        );
+
+        let quarantineSummary = "工作区当前已无残留越界文件，已直接放行退回实施阶段。";
+        if (combinedOos.length > 0 && fs.existsSync(workspaceRoot)) {
+          const qRes = await quarantineOutOfScopeWorkspaceFiles({
+            workspaceRoot,
+            workspaceMode: curCard.workspace_mode,
+            outOfScopePaths: combinedOos,
+            contractScope: effectiveScope,
+            quarantineBatchDir: store.paths.taskQuarantineBatchDir(taskId, `decide-${pending.id}`),
+            ...(curCard.workspace_mode === "git_worktree" ? { inputRef } : {}),
+            onlyStrayProtocolFiles: false,
+            reason: "human_decision_quarantine_out_of_scope",
+            sourceRunId: pending.run_id,
+            decisionId: pending.id,
+          });
+          if (qRes.quarantined.length > 0) {
+            const relList = qRes.quarantined.map((f) => f.rel_path).join(", ");
+            quarantineSummary = `已备份隔离并清理越界残留文件 [${relList}]（取证清单: ${qRes.manifestPath}）；严禁再次写入 ${effectiveScope.join(", ")} 之外的路径，请仅向 .kiln/tasks/.../runs/.../RECEIPT.md 写入回执。`;
+          }
+        }
+        effectiveRationale = decideReq.rationale?.trim()
+          ? `${decideReq.rationale.trim()}\n\n${quarantineSummary}`
+          : quarantineSummary;
+      }
+    }
+
     let result;
     try {
       result = stateMachine.applyDecision({
@@ -3380,7 +3460,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         decision: decisionForApply,
         optionId: decideReq.option_id,
         decider: "human",
-        ...(decideReq.rationale !== undefined ? { rationale: decideReq.rationale } : {}),
+        ...(effectiveRationale !== undefined ? { rationale: effectiveRationale } : {}),
         ...(affectedStages !== undefined ? { affectedStages } : {}),
         ...(contractUpdate !== undefined ? { contractUpdate } : {}),
         ...(shouldUnbindCancelled ? { unbindCancelledDependencies: true } : {}),

@@ -85,6 +85,7 @@ import {
   normalizeRepoRelativePath,
   prepareGitWorktree,
   prepareScratchWorkspace,
+  quarantineOutOfScopeWorkspaceFiles,
   readHostBackupManifest,
   resolveCanonicalHostTarget,
   runIsolatedCommand,
@@ -2015,7 +2016,44 @@ export class KilnOrchestrator {
             `- schema_ok=${gate.schema_ok}, scope_ok=${gate.scope_ok}, artifacts_ok=${gate.artifacts_ok !== false}, accept_exit_code=${gate.accept_exit_code}`,
           ];
           if (gate.out_of_scope_paths.length > 0) {
+            const autoBatchDir = this.store.paths.taskQuarantineBatchDir(
+              taskId,
+              `auto-${r.meta.run_id}`,
+            );
+            const autoManifestPath = path.join(autoBatchDir, "manifest.json");
+            let autoQuarantinedPaths: string[] = [];
+            try {
+              if (fs.existsSync(autoManifestPath)) {
+                const parsedManifest = JSON.parse(fs.readFileSync(autoManifestPath, "utf8")) as {
+                  files?: Array<{ rel_path?: unknown }>;
+                };
+                if (Array.isArray(parsedManifest.files)) {
+                  autoQuarantinedPaths = parsedManifest.files
+                    .map((entry) => (typeof entry?.rel_path === "string" ? entry.rel_path : ""))
+                    .filter((rel) => rel.length > 0);
+                }
+              }
+            } catch {
+              autoQuarantinedPaths = [];
+            }
+            const autoQuarantinedSet = new Set(autoQuarantinedPaths);
+            const residualPaths = gate.out_of_scope_paths.filter((p) => !autoQuarantinedSet.has(p));
             lines.push(`- 越界文件: ${gate.out_of_scope_paths.join(", ")}`);
+            if (autoQuarantinedPaths.length > 0) {
+              lines.push(
+                `- 已自动备份并移出误写入工作区的协议文件: ${autoQuarantinedPaths.join(", ")}（证据备份: ${autoManifestPath}）`,
+              );
+            }
+            if (residualPaths.length > 0) {
+              lines.push(
+                `- ⚠️ 工作区复用于续跑：上述越界文件（${residualPaths.join(", ")}）仍残留在工作区中，本轮提交回执前必须先删除未跟踪残留或用 \`git checkout HEAD -- <path>\` 恢复被修改的越界文件，否则范围门禁将继续拦截！`,
+              );
+            }
+            if (gate.accept_exit_code === 0) {
+              lines.push(
+                `- 注意：上一轮确定性验收命令本身已通过 (accept_exit_code=0)，请勿重复折腾已通过的契约内文件；清理越界问题后，严格把新回执写入工作区外指定绝对路径即可。`,
+              );
+            }
           }
           if (gate.frozen_files_changed.length > 0) {
             lines.push(`- 冻结文件变动: ${gate.frozen_files_changed.join(", ")}`);
@@ -4749,7 +4787,7 @@ export class KilnOrchestrator {
       ? `调用 \`wb_submit_receipt\` 提交合法回执（如确有阻塞请调用 \`wb_ask_decision\`）`
       : isReadOnlyRole(runMeta.role)
         ? `严禁再调用任何工具或尝试写文件！请立即在本次回复正文中直接原样输出完整合法回执（第一行必须是 \`---\`，不要包裹代码围栏）`
-        : `将合法回执写入 \`${receiptPath}\``;
+        : `将合法回执写入工作区外指定绝对路径 \`${receiptPath}\`（严禁在当前项目工作区内创建相对路径 \`RECEIPT.md\` 等越界文件）`;
     return [
       `### 单步单会话闭环提醒（第 ${attempt}/${maxAttempts} 次）`,
       `你本轮虽然结束了输出，但当前阶段 \`${runMeta.stage}\` 尚未收到可结案的回执：${reason}`,
@@ -5661,7 +5699,7 @@ export class KilnOrchestrator {
         continue;
       }
       if (r.meta.stage === "advise" || r.meta.stage === "triage") {
-        break;
+        continue;
       }
       if (r.meta.stage === "implement") {
         const prevGate = readYamlOptional(
@@ -6698,9 +6736,46 @@ export class KilnOrchestrator {
       }
     }
 
+    const canAutoQuarantineWorkspace =
+      !gateResult.report.scope_ok &&
+      gateResult.report.out_of_scope_paths.length > 0 &&
+      !gateResult.report.escalated_to_l2 &&
+      (latestCard.workspace_mode === "git_worktree" || latestCard.workspace_mode === "scratch_dir");
+
+    if (
+      (stageDecision.action === "invoke_advisor" || stageDecision.action === "retry_stage") &&
+      canAutoQuarantineWorkspace
+    ) {
+      const workspaceRoot =
+        latestCard.workspace_mode === "git_worktree"
+          ? worktreePath
+          : this.store.paths.workspaceDir(taskId);
+      if (workspaceRoot && fs.existsSync(workspaceRoot)) {
+        await quarantineOutOfScopeWorkspaceFiles({
+          workspaceRoot,
+          workspaceMode:
+            latestCard.workspace_mode === "git_worktree" ? "git_worktree" : "scratch_dir",
+          outOfScopePaths: gateResult.report.out_of_scope_paths,
+          contractScope: latestCard.contract.scope,
+          quarantineBatchDir: this.store.paths.taskQuarantineBatchDir(
+            taskId,
+            `auto-${runMeta.run_id}`,
+          ),
+          ...(effectiveGateInputRef !== undefined ? { inputRef: effectiveGateInputRef } : {}),
+          onlyStrayProtocolFiles: true,
+          reason: "auto_quarantine_stray_protocol_files",
+          sourceRunId: runMeta.run_id,
+        }).catch(() => {});
+      }
+    }
+
     if (stageDecision.action === "invoke_advisor") {
       assertCanInvokeAdvisor("kernel");
       const failureFp = computeGateFailureFingerprint(gateResult.report) ?? stageDecision.reason;
+      const scopeHint =
+        !gateResult.report.scope_ok && gateResult.report.out_of_scope_paths.length > 0
+          ? `；越界文件 [${gateResult.report.out_of_scope_paths.join(", ")}] 若仍残留在复用工作区中，须在 implement 阶段清理或还原后仅将回执写入工作区外 RUN 目录，禁止扩 scope`
+          : "";
       this.writeAdvisorRequest(taskId, {
         schema_version: 1,
         contract_version: latestCard.contract_version,
@@ -6710,7 +6785,7 @@ export class KilnOrchestrator {
         source_role: "worker",
         category: "stuck_loop",
         reason: stageDecision.reason,
-        question: `任务 "${latestCard.title}" 连续 ${consecutiveSameFailureCount} 次在同一门禁失败点停滞（${stageDecision.reason}），请在不更改目标与 scope 的前提下给出突破方案。`,
+        question: `任务 "${latestCard.title}" 连续 ${consecutiveSameFailureCount} 次在同一门禁失败点停滞（${stageDecision.reason}${scopeHint}），请在不更改目标与 scope 的前提下给出突破方案。`,
         options: [],
         failure_fingerprint: failureFp,
         consecutive_failures: consecutiveSameFailureCount,
@@ -6770,9 +6845,26 @@ export class KilnOrchestrator {
         ? fallbackTargetStage
         : "deliver";
 
+    const hasOutOfScopeWaiting =
+      !gatePassedTokenCap &&
+      !gateResult.report.scope_ok &&
+      gateResult.report.out_of_scope_paths.length > 0;
+    const canOfferQuarantineOption =
+      hasOutOfScopeWaiting &&
+      !gateResult.report.escalated_to_l2 &&
+      (latestCard.workspace_mode === "git_worktree" || latestCard.workspace_mode === "scratch_dir");
+
     const gateDecisionQuestion = gatePassedTokenCap
       ? `任务 "${latestCard.title}" 实施与确定性门禁已通过，但触及单卡 Token 软上限 (max_tokens_exceeded)，请确认是否继续推进下一阶段。`
-      : `任务 "${latestCard.title}" 门禁或实施异常 (${stageDecision.reason})，请选择后续处理方式。`;
+      : hasOutOfScopeWaiting
+        ? [
+            `任务 "${latestCard.title}" 因工作区存在范围外改动/残留文件（${gateResult.report.out_of_scope_paths.join("、")}，允许范围：${latestCard.contract.scope.join(", ")}）被 0-Token 范围门禁连续拦截。`,
+            gateResult.report.accept_exit_code === 0
+              ? `当前确定性验收命令本身已通过（accept_exit_code=0）。`
+              : `当前确定性验收命令退出码为 ${gateResult.report.accept_exit_code}。`,
+            `系统将继续严格执行范围门禁；可选择自动备份隔离越界残留并退回实施（保留取证副本，不改变契约范围），或保留当前现场交由实施继续排查。`,
+          ].join("")
+        : `任务 "${latestCard.title}" 门禁或实施异常 (${stageDecision.reason})，请选择后续处理方式。`;
 
     const gateDecisionOptions = gatePassedTokenCap
       ? [
@@ -6806,12 +6898,23 @@ export class KilnOrchestrator {
           },
         ]
       : [
+          ...(canOfferQuarantineOption
+            ? [
+                {
+                  id: "opt-quarantine-oos-and-resume",
+                  label: "隔离清理越界残留并继续实施（保留备份证据）",
+                  action: "resume" as const,
+                  target_stage: "implement" as const,
+                  recommended: true,
+                },
+              ]
+            : []),
           {
             id: "opt-retry-implement",
-            label: "退回实施阶段修复",
+            label: canOfferQuarantineOption ? "保留当前工作区直接退回实施修复" : "退回实施阶段修复",
             action: "resume" as const,
             target_stage: "implement" as const,
-            recommended: true,
+            recommended: !canOfferQuarantineOption,
           },
           ...(hasReviewInPipeline
             ? [
