@@ -961,6 +961,9 @@ async function handleUp(
           : {}),
       });
       const addr = await server.start();
+      if (shouldRegisterNativeComposite) {
+        await server.ensureDefaultWorkflowSeeded().catch(() => {});
+      }
       writeFileAtomic(pidFile, `${process.pid}\n`);
       if (!process.env.VITEST && isPricingSyncStale(server.store.readConfig("pricing"))) {
         void server.syncModelPricing({ force: false }).catch(() => {});

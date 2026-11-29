@@ -91,7 +91,16 @@ import {
 } from "../gate/index.js";
 import {
   KilnScheduler,
+  RoleNotConfiguredError,
+  RosterRoleUnavailableError,
+  HeterogeneousReviewConflictError,
+  CapabilityMismatchError,
+  computeNextStageAndRound,
+  getRoleForStage,
   resolveDualSynthesisPeerAssignment,
+  resolveImplementRosterRole,
+  resolveRoleAssignment,
+  resolveRosterStageAssignment,
   type DispatchPlan,
   type ResolvedRoleAssignment,
 } from "../scheduler/index.js";
@@ -2012,6 +2021,334 @@ export class KilnOrchestrator {
     });
   }
 
+  private isConfigurationDispatchError(error: unknown): boolean {
+    if (
+      error instanceof RoleNotConfiguredError ||
+      error instanceof RosterRoleUnavailableError ||
+      error instanceof HeterogeneousReviewConflictError ||
+      error instanceof CapabilityMismatchError ||
+      error instanceof IneligibleRoleAgentError ||
+      error instanceof FullAccessOnlyProviderError
+    ) {
+      return true;
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    return (
+      /is not configured in roles\.yaml/i.test(msg) ||
+      /No registered ExecutionBackend available/i.test(msg) ||
+      /No enabled provider adapter registered/i.test(msg) ||
+      /No connected ExecutionBackend exposes/i.test(msg) ||
+      /Heterogeneous review conflict/i.test(msg) ||
+      /Roster role .* is unavailable/i.test(msg)
+    );
+  }
+
+  private stageDisplayName(stage: StageId): string {
+    switch (stage) {
+      case "intake":
+        return "立项";
+      case "research":
+        return "调研";
+      case "plan":
+        return "方案";
+      case "implement":
+        return "实施";
+      case "verify":
+        return "验真";
+      case "review":
+        return "审查";
+      case "accept":
+        return "验收";
+      case "triage":
+        return "分诊";
+      case "advise":
+        return "顾问";
+      case "deliver":
+        return "交付";
+    }
+  }
+
+  private formatConfigDispatchQuestion(
+    taskId: string,
+    stage: StageId | null,
+    rawMessage: string,
+  ): string {
+    const stageLabel = stage ? this.stageDisplayName(stage) : "当前";
+    const providers = this.store.readEffectiveProvidersConfig().providers;
+    const turns = this.store.listUsageTurns();
+    const pricing = this.store.readConfig("pricing");
+    const statuses = this.providerHealth
+      ? providers.map((entry) => this.providerHealth!.buildRuntimeStatus(entry, turns, pricing))
+      : [];
+    const readyCount = statuses.filter((s) => s.status === "ready").length;
+    const authRequired = statuses.find((s) => s.status === "auth_required");
+
+    if (
+      /is not configured in roles\.yaml/i.test(rawMessage) ||
+      /Roster role .* is unavailable/i.test(rawMessage)
+    ) {
+      if (authRequired) {
+        return `任务 "${taskId}" 在「${stageLabel}」阶段缺少可用执行角色，且检测到 ${authRequired.label} 尚未登录。请先完成终端登录并在「设置 → Providers 订阅底座」测试连通，再到「工作流」确认角色绑定后恢复任务。`;
+      }
+      if (statuses.length > 0 && readyCount === 0) {
+        return `任务 "${taskId}" 在「${stageLabel}」阶段缺少可用执行角色（当前没有就绪的 Agent 底座）。请先到「设置 → Providers 订阅底座」安装或启用 CLI 并测试连通，配置就绪后再恢复原卡。`;
+      }
+      return `任务 "${taskId}" 在「${stageLabel}」阶段尚未绑定执行角色模型。请到「工作流」为对应阶段选择可用底座与模型并保存，然后再恢复原卡。`;
+    }
+
+    if (/Heterogeneous review conflict/i.test(rawMessage)) {
+      return `任务 "${taskId}" 的「${stageLabel}」阶段触发了异构审查模型冲突。请到「工作流」为审查阶段选择与实施不同的模型，或关闭异构审查后恢复原卡。`;
+    }
+
+    if (
+      /No registered ExecutionBackend available/i.test(rawMessage) ||
+      /No enabled provider adapter/i.test(rawMessage)
+    ) {
+      if (authRequired) {
+        return `任务 "${taskId}" 在「${stageLabel}」阶段所绑定的 ${authRequired.label} 需要登录认证。请先在终端完成登录并在「设置 → Providers 订阅底座」测试连通后再恢复原卡。`;
+      }
+      return `任务 "${taskId}" 在「${stageLabel}」阶段绑定的 Agent 底座当前未就绪。请到「设置 → Providers 订阅底座」检查 CLI 与连通性，或到「工作流」切换至其他就绪模型后恢复原卡。`;
+    }
+
+    return `任务 "${taskId}" 在「${stageLabel}」阶段执行配置未就绪（${rawMessage}）。请到「设置 → Providers 订阅底座」或「工作流」补齐配置后再恢复原卡。`;
+  }
+
+  /**
+   * Verifies whether `taskId` has a valid role/model binding and reachable `ExecutionBackend`
+   * for `targetStage` (or its current derived stage) before allowing `dispatch_error` resume.
+   */
+  async checkTaskStageConfigReadiness(
+    taskId: string,
+    targetStage?: StageId,
+  ): Promise<{ ok: true } | { ok: false; reason: string; message: string }> {
+    const card = this.store.readTaskCard(taskId);
+    const events = this.store.readStateEvents(taskId);
+    const derived = deriveTaskStatus(card, events);
+    const resolvedStageInfo = computeNextStageAndRound(
+      card,
+      targetStage ? { ...derived, stage: targetStage, stepIndex: null } : derived,
+      events,
+    );
+    const stage = targetStage ?? resolvedStageInfo.stage;
+    const stageNode = resolvedStageInfo.stageNode;
+
+    if (stage === "accept" && stageNode?.kind === "approval") {
+      return { ok: true };
+    }
+
+    const rosterConfig = this.store.readConfig("roster");
+    const rolesConfig = rosterConfig === null ? this.store.readConfig("roles") : null;
+    if (rosterConfig === null && rolesConfig === null) {
+      return {
+        ok: false,
+        reason: "role_unconfigured",
+        message: this.formatConfigDispatchQuestion(
+          taskId,
+          stage,
+          `Role "${getRoleForStage(stage) ?? stage}" is not configured in roles.yaml`,
+        ),
+      };
+    }
+
+    let role: RoleId | null = null;
+    let roleAssignment: ResolvedRoleAssignment | null = null;
+
+    try {
+      const nodeOverride =
+        stageNode?.kind === "agent" &&
+        (stageNode.binding !== undefined ||
+          stageNode.instructions !== undefined ||
+          stageNode.label !== undefined ||
+          stageNode.id !== undefined)
+          ? {
+              ...(stageNode.id !== undefined ? { id: stageNode.id } : {}),
+              ...(stageNode.label !== undefined ? { label: stageNode.label } : {}),
+              ...(stageNode.binding !== undefined ? { binding: stageNode.binding } : {}),
+              ...(stageNode.instructions !== undefined
+                ? { instructions: stageNode.instructions }
+                : {}),
+            }
+          : undefined;
+
+      if (stage === "verify" || stage === "deliver") {
+        if (rosterConfig !== null) {
+          roleAssignment = resolveRosterStageAssignment(rosterConfig, stage, "worker", {
+            ...(stageNode?.kind === "agent" && stageNode.roster_role
+              ? { rosterRoleId: stageNode.roster_role }
+              : {}),
+            ...(nodeOverride !== undefined ? { nodeOverride } : {}),
+            ...(stage === "deliver" ? { allowOnConflictDeliverer: true } : {}),
+          });
+          role = roleAssignment ? "worker" : null;
+        }
+      } else {
+        role = getRoleForStage(stage);
+        if (rosterConfig !== null && role !== null) {
+          const workflowNodes = getWorkflowFlatSteps(card, derived.track);
+          const effectiveNode =
+            stageNode ?? workflowNodes.find((n) => n.kind === "agent" && n.stage === stage) ?? null;
+          const explicitRosterRoleId =
+            effectiveNode?.kind === "agent" && effectiveNode.roster_role
+              ? effectiveNode.roster_role
+              : undefined;
+          let resolvedRosterRoleId = explicitRosterRoleId;
+          if (stage === "implement") {
+            const isTestFirstLockNode =
+              effectiveNode?.kind === "agent" && effectiveNode.mode === "test_first_lock";
+            if (isTestFirstLockNode) {
+              const testerEntry = rosterConfig.roster.tester;
+              if (
+                !resolvedRosterRoleId &&
+                testerEntry?.enabled &&
+                (testerEntry.primary !== undefined || (testerEntry.fallbacks?.length ?? 0) > 0)
+              ) {
+                resolvedRosterRoleId = "tester";
+              } else if (!resolvedRosterRoleId) {
+                resolvedRosterRoleId = rosterConfig.roster.main_dev?.enabled
+                  ? "main_dev"
+                  : undefined;
+              }
+            } else {
+              resolvedRosterRoleId = resolveImplementRosterRole(
+                this.store,
+                card,
+                rosterConfig,
+                explicitRosterRoleId,
+              ).rosterRoleId;
+            }
+          }
+          const avoidPeers: Array<{ stage: StageId; agent: string; model: string }> = [];
+          if (stage === "review") {
+            const runs = this.listCurrentWindowRuns(taskId, card);
+            const latestImplRun = [...runs].reverse().find((r) => r.meta.stage === "implement");
+            if (latestImplRun) {
+              avoidPeers.push({
+                stage: "implement",
+                agent: latestImplRun.meta.agent,
+                model: latestImplRun.meta.model,
+              });
+            } else {
+              const implNode = [...workflowNodes]
+                .reverse()
+                .find((n) => n.kind === "agent" && n.stage === "implement");
+              if (implNode?.kind === "agent" && implNode.binding) {
+                avoidPeers.push({
+                  stage: "implement",
+                  agent: implNode.binding.provider,
+                  model: implNode.binding.model,
+                });
+              } else {
+                const implKey =
+                  implNode?.kind === "agent" && implNode.roster_role
+                    ? implNode.roster_role
+                    : "main_dev";
+                const implEntry = rosterConfig.roster[implKey];
+                if (implEntry?.enabled && implEntry.primary) {
+                  avoidPeers.push({
+                    stage: "implement",
+                    agent: implEntry.primary.provider,
+                    model: implEntry.primary.model,
+                  });
+                }
+              }
+            }
+            const latestPlanRun = [...runs].reverse().find((r) => r.meta.stage === "plan");
+            if (latestPlanRun) {
+              avoidPeers.push({
+                stage: "plan",
+                agent: latestPlanRun.meta.agent,
+                model: latestPlanRun.meta.model,
+              });
+            }
+          }
+          roleAssignment = resolveRosterStageAssignment(rosterConfig, stage, role, {
+            ...(resolvedRosterRoleId !== undefined ? { rosterRoleId: resolvedRosterRoleId } : {}),
+            ...(nodeOverride !== undefined ? { nodeOverride } : {}),
+            ...(avoidPeers.length > 0 ? { avoidPeers } : {}),
+          });
+        } else if (rolesConfig !== null && role !== null) {
+          if (nodeOverride?.binding) {
+            roleAssignment = {
+              role,
+              ...(nodeOverride.binding.backend_id !== undefined
+                ? { backendId: nodeOverride.binding.backend_id }
+                : {}),
+              agent: nodeOverride.binding.provider,
+              model: nodeOverride.binding.model,
+              ...(nodeOverride.binding.effort !== undefined
+                ? { reasoningEffort: nodeOverride.binding.effort }
+                : {}),
+              freshContext: stage !== "implement",
+              allowFullAccessFallback: false,
+              usedFallback: false,
+            };
+          } else {
+            const shouldResolveRole =
+              (stage !== "accept" && stage !== "plan") || rolesConfig.roles[role] !== undefined;
+            if (shouldResolveRole) {
+              roleAssignment = resolveRoleAssignment(rolesConfig, role);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        reason: "role_unconfigured",
+        message: this.formatConfigDispatchQuestion(taskId, stage, errMsg),
+      };
+    }
+
+    if (roleAssignment === null) {
+      if (
+        stage === "verify" ||
+        stage === "deliver" ||
+        stage === "research" ||
+        stage === "plan" ||
+        stage === "accept"
+      ) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        reason: "role_unconfigured",
+        message: this.formatConfigDispatchQuestion(
+          taskId,
+          stage,
+          `Role "${role ?? stage}" is not configured in roles.yaml`,
+        ),
+      };
+    }
+
+    const backend = await this.findBackendWithAgent(roleAssignment.backendId, roleAssignment.agent);
+    if (!backend) {
+      return {
+        ok: false,
+        reason: "backend_unavailable",
+        message: this.formatConfigDispatchQuestion(
+          taskId,
+          stage,
+          `No registered ExecutionBackend available for agent "${roleAssignment.agent}"`,
+        ),
+      };
+    }
+
+    try {
+      const caps = await backend.capabilities(roleAssignment.agent);
+      assertRoleAgentEligible(role ?? "worker", roleAssignment.agent, caps);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        reason: "role_ineligible",
+        message: this.formatConfigDispatchQuestion(taskId, stage, errMsg),
+      };
+    }
+
+    return { ok: true };
+  }
+
   private async handleSchedulerDispatchError(taskId: string, error: unknown): Promise<void> {
     if (this.stopped) {
       return;
@@ -2032,20 +2369,44 @@ export class KilnOrchestrator {
         return;
       }
 
+      const isConfigErr = this.isConfigurationDispatchError(error);
+      let resolvedStageHint = derived.stage;
+      if (resolvedStageHint === null) {
+        try {
+          resolvedStageHint = computeNextStageAndRound(
+            card,
+            derived,
+            this.store.readStateEvents(taskId),
+          ).stage;
+        } catch {
+          resolvedStageHint = null;
+        }
+      }
+
+      const question = isConfigErr
+        ? this.formatConfigDispatchQuestion(taskId, resolvedStageHint, message)
+        : `任务 "${taskId}" 派发失败：${message}。请修正配置后继续或取消任务。`;
+
       const decision = PendingDecisionSchema.parse({
         id: `dec-${randomUUID().slice(0, 8)}`,
         task_id: taskId,
         contract_version: card.contract_version,
         reason: "dispatch_error",
         category: "dispatch_error",
-        question: `任务 "${taskId}" 派发失败：${message}。请修正配置后继续或取消任务。`,
+        question,
         options: [
           {
             id: "opt-retry",
-            label: "重新入队重试",
+            label: isConfigErr ? "补齐配置后恢复推进" : "重新入队重试",
             action: "resume",
             ...(derived.stage ? { target_stage: derived.stage } : {}),
-            recommended: true,
+            ...(isConfigErr
+              ? {
+                  cost_note:
+                    "请先前往「设置 → Providers 订阅底座」或「工作流」补齐执行配置，确认可用后再恢复原卡",
+                }
+              : {}),
+            recommended: !isConfigErr,
           },
           {
             id: "opt-cancel",

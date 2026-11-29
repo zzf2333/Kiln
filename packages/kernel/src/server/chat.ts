@@ -1206,6 +1206,114 @@ export class KilnChatEngine {
     return null;
   }
 
+  private buildInteractiveUnavailablePayload(
+    role: "intake" | "resolver",
+    explicitAgent?: string,
+  ): {
+    error: "backend_unavailable";
+    role: "intake" | "resolver";
+    agent?: string;
+    reason: "no_cli" | "auth_required" | "provider_unavailable" | "role_ineligible";
+    providerId?: string;
+    providerLabel?: string;
+    message: string;
+  } {
+    const roleLabel = role === "intake" ? "立项助手" : "待决讨论";
+    const providersCfg = this.store.readEffectiveProvidersConfig();
+    const turns = this.store.listUsageTurns();
+    const pricing = this.store.readConfig("pricing");
+    const statuses = this.providerHealth
+      ? providersCfg.providers.map((entry) =>
+          this.providerHealth!.buildRuntimeStatus(entry, turns, pricing),
+        )
+      : [];
+
+    if (explicitAgent) {
+      const targetEntry = providersCfg.providers.find((p) => p.id === explicitAgent);
+      const targetStatus = statuses.find((s) => s.provider_id === explicitAgent);
+      const label = targetStatus?.label ?? targetEntry?.label ?? explicitAgent;
+      if (targetStatus?.status === "auth_required") {
+        return {
+          error: "backend_unavailable",
+          role,
+          agent: explicitAgent,
+          reason: "auth_required",
+          providerId: explicitAgent,
+          providerLabel: label,
+          message: `「${roleLabel}」绑定的 ${label} 尚未完成登录认证，请先在终端完成登录并到「设置 → Providers 订阅底座」测试连通。`,
+        };
+      }
+      if (targetStatus?.detail && /not found/i.test(targetStatus.detail)) {
+        return {
+          error: "backend_unavailable",
+          role,
+          agent: explicitAgent,
+          reason: "no_cli",
+          providerId: explicitAgent,
+          providerLabel: label,
+          message: `「${roleLabel}」绑定的 ${label} 尚未检测到本机 CLI，请先安装并登录后到「设置 → Providers 订阅底座」点击「重新探测」或「测试连通」。`,
+        };
+      }
+      if (targetEntry && !targetEntry.enabled) {
+        return {
+          error: "backend_unavailable",
+          role,
+          agent: explicitAgent,
+          reason: "provider_unavailable",
+          providerId: explicitAgent,
+          providerLabel: label,
+          message: `「${roleLabel}」绑定的 ${label} 未启用，请到「设置 → Providers 订阅底座」启用并测试连通，或在「工作流」切换其他可用模型。`,
+        };
+      }
+      return {
+        error: "backend_unavailable",
+        role,
+        agent: explicitAgent,
+        reason: "provider_unavailable",
+        providerId: explicitAgent,
+        providerLabel: label,
+        message: `「${roleLabel}」绑定的 ${label} 当前不可用，请到「设置 → Providers 订阅底座」检查并测试连通，或在「工作流」更换模型。`,
+      };
+    }
+
+    const authRequired = statuses.find((s) => s.status === "auth_required");
+    if (authRequired) {
+      return {
+        error: "backend_unavailable",
+        role,
+        reason: "auth_required",
+        providerId: authRequired.provider_id,
+        providerLabel: authRequired.label,
+        message: `检测到 ${authRequired.label} CLI 已安装但尚未登录认证，请先在终端完成登录后到「设置 → Providers 订阅底座」点击「测试连通」。`,
+      };
+    }
+
+    const enabledProviders = providersCfg.providers.filter(
+      (p) => p.enabled && p.adapter !== "paseo",
+    );
+    const allEnabledMissingCli =
+      enabledProviders.length > 0 &&
+      enabledProviders.every((p) => {
+        const st = statuses.find((s) => s.provider_id === p.id);
+        return Boolean(st?.detail && /not found/i.test(st.detail));
+      });
+    if (enabledProviders.length === 0 || allEnabledMissingCli) {
+      return {
+        error: "backend_unavailable",
+        role,
+        reason: "no_cli",
+        message: `尚未检测到可用的本机 Agent CLI，请先安装并登录受支持的 CLI（如 Codex / Claude Code / Gemini CLI / Pi），再到「设置 → Providers 订阅底座」点击「重新探测」。`,
+      };
+    }
+
+    return {
+      error: "backend_unavailable",
+      role,
+      reason: "provider_unavailable",
+      message: `当前没有可用的「${roleLabel}」对话底座，请到「设置 → Providers 订阅底座」测试连通，并在「工作流」确认角色绑定。`,
+    };
+  }
+
   private async resolveInteractiveExecutor(
     role: "intake" | "resolver",
   ): Promise<ResolvedInteractiveExecutor | null> {
@@ -1248,12 +1356,10 @@ export class KilnChatEngine {
       if (this.chatResponder) {
         return null;
       }
-      throw new ServerHttpError(409, {
-        error: "backend_unavailable",
-        role,
-        agent: rosterAssignment.agent,
-        message: `No connected ExecutionBackend exposes agent "${rosterAssignment.agent}" for role "${role}"`,
-      });
+      throw new ServerHttpError(
+        409,
+        this.buildInteractiveUnavailablePayload(role, rosterAssignment.agent),
+      );
     }
 
     const rolesConfig = this.store.readConfig("roles");
@@ -1266,12 +1372,10 @@ export class KilnChatEngine {
         if (this.chatResponder) {
           return null;
         }
-        throw new ServerHttpError(409, {
-          error: "backend_unavailable",
-          role,
-          agent: assignment.agent,
-          message: `No connected ExecutionBackend exposes agent "${assignment.agent}" for role "${role}"`,
-        });
+        throw new ServerHttpError(
+          409,
+          this.buildInteractiveUnavailablePayload(role, assignment.agent),
+        );
       }
 
       const caps = await targetBackend.capabilities(assignment.agent);
@@ -1339,11 +1443,7 @@ export class KilnChatEngine {
       assertRoleAgentEligible(role, firstIneligible.agent, firstIneligible.caps);
     }
 
-    throw new ServerHttpError(409, {
-      error: "backend_unavailable",
-      role,
-      message: `No interactive ExecutionBackend available for role "${role}"`,
-    });
+    throw new ServerHttpError(409, this.buildInteractiveUnavailablePayload(role));
   }
 
   private buildMcpMount(token: string): McpStdioMountSpec {

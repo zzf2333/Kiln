@@ -364,6 +364,8 @@ function isReadOnlyStage(stage: StageId | null, perm?: RosterPermission): boolea
   return false;
 }
 
+export { computeNextStageAndRound, resolveImplementRosterRole, getRoleForStage };
+
 function computeNextStageAndRound(
   card: TaskCard,
   derived: DerivedTaskState,

@@ -82,6 +82,11 @@ export {
   type KilndServerOptions,
 } from "./daemon.js";
 export {
+  isWorkflowStoreUnconfigured,
+  maybeSeedDefaultWorkflowBindings,
+  type AutoSeedWorkflowResult,
+} from "./workflow-autoseed.js";
+export {
   createHttpApiApp,
   type HttpApiDependencies,
   type HttpApiListenerMode,

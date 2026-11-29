@@ -59,6 +59,10 @@ import { SseHub } from "./sse.js";
 import type { AcceptEnvStarterFn } from "./accept-env.js";
 import type { EmbeddedStaticAssets } from "./static-files.js";
 import { signRunToken, verifyRunToken } from "./token.js";
+import {
+  maybeSeedDefaultWorkflowBindings,
+  type AutoSeedWorkflowResult,
+} from "./workflow-autoseed.js";
 
 export const DEFAULT_KILND_HOST = "127.0.0.1";
 export const DEFAULT_KILND_PORT = 4310;
@@ -193,6 +197,8 @@ export class KilndServer {
   private readonly pricingCacheTtlMs: number | undefined;
   private readonly pricingFetchTimeoutMs: number | undefined;
   private readonly extensionsHomeDir: string | undefined;
+  private readonly backendQueryTimeoutMs: number | undefined;
+  private seedWorkflowInFlight: Promise<AutoSeedWorkflowResult> | null = null;
 
   private activeShutdownToken: string | null = null;
   private httpServer: ServerType | null = null;
@@ -242,6 +248,7 @@ export class KilndServer {
     this.pricingCacheTtlMs = options.pricingCacheTtlMs;
     this.pricingFetchTimeoutMs = options.pricingFetchTimeoutMs;
     this.extensionsHomeDir = options.extensionsHomeDir;
+    this.backendQueryTimeoutMs = options.backendQueryTimeoutMs;
 
     this.unsubscribeNotify = this.sseHub.subscribe((event) => {
       if (event.type === "decision.requested") {
@@ -400,6 +407,8 @@ export class KilndServer {
       onApproveSubtaskSplit: async (taskId, decisionId, opts) => {
         await this.orchestrator.approvePendingSubtaskSplit(taskId, decisionId, opts);
       },
+      checkTaskDispatchReadiness: (taskId, targetStage) =>
+        this.orchestrator.checkTaskStageConfigReadiness(taskId, targetStage),
       getActiveAcceptEnv: (taskId) => this.orchestrator.getActiveAcceptEnvSnapshot(taskId),
       onSettingsUpdated: async (section) => {
         if (section === "roles" || section === "roster") {
@@ -417,6 +426,9 @@ export class KilndServer {
               await backend.syncFromConfig(nextProviders);
             }
           }
+          const seeded = await this.ensureDefaultWorkflowSeeded().catch(
+            (): AutoSeedWorkflowResult => ({ seeded: false }),
+          );
           void this.orchestrator.wake();
           if (
             fs.existsSync(this.store.paths.pricingCacheFile) ||
@@ -424,6 +436,7 @@ export class KilndServer {
           ) {
             void this.syncModelPricing({ force: false }).catch(() => undefined);
           }
+          return seeded;
         } else if (section === "limits") {
           void this.orchestrator.wake();
         } else if (
@@ -908,10 +921,47 @@ export class KilndServer {
   }
 
   /**
+   * Seeds default core stage bindings from ready `CompositeBackend` providers when no role/workflow
+   * bindings have been configured yet, and wakes the orchestrator if bindings were created.
+   */
+  async ensureDefaultWorkflowSeeded(): Promise<AutoSeedWorkflowResult> {
+    if (this.seedWorkflowInFlight !== null) {
+      return await this.seedWorkflowInFlight;
+    }
+    const pending = (async (): Promise<AutoSeedWorkflowResult> => {
+      const seeded = await maybeSeedDefaultWorkflowBindings({
+        store: this.store,
+        backendRegistry: this.backendRegistry,
+        ...(this.backendQueryTimeoutMs !== undefined
+          ? { queryTimeoutMs: this.backendQueryTimeoutMs }
+          : {}),
+      });
+      if (seeded.seeded) {
+        void this.orchestrator.wake();
+      }
+      return seeded;
+    })();
+    this.seedWorkflowInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.seedWorkflowInFlight === pending) {
+        this.seedWorkflowInFlight = null;
+      }
+    }
+  }
+
+  /**
    * Probes an agent provider (`POST /api/providers/:id/test`), updates `ProviderHealthTracker`,
    * emits a `provider.status` SSE event, and returns sanitized runtime telemetry.
    */
-  async testProvider(providerId: string): Promise<TestProviderResult> {
+  async testProvider(providerId: string): Promise<
+    TestProviderResult & {
+      seededWorkflows?: AutoSeedWorkflowResult["workflows"];
+      seededRoster?: AutoSeedWorkflowResult["roster"];
+      seededRoles?: AutoSeedWorkflowResult["roles"];
+    }
+  > {
     const providersConfig = this.store.readEffectiveProvidersConfig();
     const entry = providersConfig.providers.find((p) => p.id === providerId);
     if (!entry) {
@@ -962,6 +1012,11 @@ export class KilndServer {
       result = { status, modelsCount: 0 };
     }
 
+    let autoSeeded: AutoSeedWorkflowResult | null = null;
+    if (result.status.status === "ready") {
+      autoSeeded = await this.ensureDefaultWorkflowSeeded().catch(() => null);
+    }
+
     this.sseHub.publish({
       type: "provider.status",
       providerId: result.status.provider_id,
@@ -971,7 +1026,16 @@ export class KilndServer {
       at: new Date().toISOString(),
     });
 
-    return result;
+    return {
+      ...result,
+      ...(autoSeeded?.seeded
+        ? {
+            seededWorkflows: autoSeeded.workflows,
+            seededRoster: autoSeeded.roster,
+            seededRoles: autoSeeded.roles,
+          }
+        : {}),
+    };
   }
 
   /**
@@ -982,6 +1046,9 @@ export class KilndServer {
   async detectProviders(): Promise<{
     data: ProvidersConfig;
     providers: ProviderRuntimeStatus[];
+    seededWorkflows?: AutoSeedWorkflowResult["workflows"];
+    seededRoster?: AutoSeedWorkflowResult["roster"];
+    seededRoles?: AutoSeedWorkflowResult["roles"];
   }> {
     const current = this.store.readEffectiveProvidersConfig();
     const nextConfig = await detectProvidersConfigOnHost(current, {
@@ -994,6 +1061,7 @@ export class KilndServer {
         await backend.refreshProviders();
       }
     }
+    const autoSeeded = await this.ensureDefaultWorkflowSeeded().catch(() => null);
     const turns = this.store.listUsageTurns();
     const pricing = this.store.readConfig("pricing");
     const providers = nextConfig.providers.map((entry) =>
@@ -1011,7 +1079,17 @@ export class KilndServer {
       });
     }
     void this.orchestrator.wake();
-    return { data: nextConfig, providers };
+    return {
+      data: nextConfig,
+      providers,
+      ...(autoSeeded?.seeded
+        ? {
+            seededWorkflows: autoSeeded.workflows,
+            seededRoster: autoSeeded.roster,
+            seededRoles: autoSeeded.roles,
+          }
+        : {}),
+    };
   }
 
   /**

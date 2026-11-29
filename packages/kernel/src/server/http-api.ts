@@ -95,6 +95,7 @@ import {
   isBlockingChecklistItem,
   persistChecklistDispositions,
 } from "./review-checklist.js";
+import type { AutoSeedWorkflowResult } from "./workflow-autoseed.js";
 import {
   KilnStore,
   assertSafeSegment,
@@ -282,9 +283,13 @@ export interface HttpApiDependencies {
       ledgerRule?: string;
     },
   ) => Promise<void> | void;
+  checkTaskDispatchReadiness?: (
+    taskId: string,
+    targetStage?: StageId,
+  ) => Promise<{ ok: true } | { ok: false; reason: string; message: string }>;
   onSettingsUpdated?: (
     section: "roles" | "limits" | "pricing" | "providers" | "roster",
-  ) => Promise<void> | void;
+  ) => Promise<AutoSeedWorkflowResult | void> | AutoSeedWorkflowResult | void;
   version?: string;
 }
 
@@ -1574,6 +1579,9 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   });
 
   app.get("/api/bootstrap", async (c) => {
+    const backendSnap = await snapshotBackends(backendRegistry, {
+      timeoutMs: backendQueryTimeoutMs,
+    });
     const roles = store.readConfig("roles");
     const limits = store.readConfig("limits");
     const pricing = store.readConfig("pricing");
@@ -1591,9 +1599,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       ...Object.keys(spaces),
       ...taskRows.map((row) => row.space),
     ]);
-    const backendSnap = await snapshotBackends(backendRegistry, {
-      timeoutMs: backendQueryTimeoutMs,
-    });
 
     const tasks = taskRows.map((row) => {
       const card = store.readTaskCard(row.id);
@@ -3079,6 +3084,22 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       selectedOption.action === "resume" &&
       (pending.reason === "upstream_cancelled" || pending.category === "upstream_cancelled");
 
+    if (
+      (pending.reason === "dispatch_error" || pending.category === "dispatch_error") &&
+      selectedOption.action === "resume" &&
+      deps.checkTaskDispatchReadiness
+    ) {
+      const readiness = await deps.checkTaskDispatchReadiness(taskId, selectedOption.target_stage);
+      if (!readiness.ok) {
+        throw new ServerHttpError(409, {
+          error: "execution_config_incomplete",
+          taskId,
+          reason: readiness.reason,
+          message: readiness.message,
+        });
+      }
+    }
+
     await Promise.resolve(onBeforeDecisionApply?.(taskId));
 
     if (pending.reason === "subtask_split_approval") {
@@ -3529,8 +3550,21 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     if (section === "providers") {
       const data = ProvidersConfigSchema.parse(rawBody);
       store.writeConfig("providers", data);
-      await Promise.resolve(onSettingsUpdated?.("providers"));
-      return c.json({ ok: true, section, data });
+      const seedResult = await Promise.resolve(onSettingsUpdated?.("providers"));
+      return c.json({
+        ok: true,
+        section,
+        data,
+        ...(seedResult && seedResult.seeded && seedResult.workflows
+          ? { seededWorkflows: seedResult.workflows }
+          : {}),
+        ...(seedResult && seedResult.seeded && seedResult.roster
+          ? { seededRoster: seedResult.roster }
+          : {}),
+        ...(seedResult && seedResult.seeded && seedResult.roles
+          ? { seededRoles: seedResult.roles }
+          : {}),
+      });
     }
     if (section === "limits") {
       const data = LimitsConfigSchema.parse(rawBody);
