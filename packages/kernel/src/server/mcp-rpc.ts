@@ -20,6 +20,7 @@ import {
   WbSubmitReceiptInputSchema,
   isAdvisorEligibleDecisionCategory,
   isRoleAllowedForTool,
+  normalizeReceiptMarkdown,
   parseAndValidateReceipt,
   type DecisionOption,
   type McpToolName,
@@ -1501,7 +1502,8 @@ export class McpRpcServer {
 
     // Validate schema, required sections, and token identity BEFORE consuming the active lease
     // so an agent can fix formatting errors and resubmit within the same turn.
-    const validation = parseAndValidateReceipt(claims.role, input.markdown);
+    const normalizedMarkdown = normalizeReceiptMarkdown(input.markdown);
+    const validation = parseAndValidateReceipt(claims.role, normalizedMarkdown);
     const errors: string[] = validation.ok ? [] : [...validation.errors];
     if (validation.ok) {
       if (validation.frontmatter.run_id !== effectiveRunId) {
@@ -1528,7 +1530,7 @@ export class McpRpcServer {
     if (
       this.onSubmitAuxiliaryReceipt?.({
         claims: { ...claims, runId: effectiveRunId },
-        rawMarkdown: input.markdown,
+        rawMarkdown: normalizedMarkdown,
       })
     ) {
       return {
@@ -1612,7 +1614,7 @@ export class McpRpcServer {
       runId: effectiveRunId,
       contractVersion: claims.contractVersion,
       runDirName: matchedRun.runDirName,
-      markdown: input.markdown,
+      markdown: normalizedMarkdown,
     });
 
     if (submitResult.accepted) {

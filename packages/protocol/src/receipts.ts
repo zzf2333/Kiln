@@ -160,8 +160,21 @@ export interface ParsedFrontmatterMarkdown {
   body: string;
 }
 
+export function normalizeReceiptMarkdown(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:markdown|md|yaml|yml|text)?\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+  if (fenced?.[1]) {
+    const inner = fenced[1].trim();
+    if (/^---\r?\n/.test(inner)) {
+      return inner;
+    }
+  }
+  return trimmed;
+}
+
 export function parseFrontmatterMarkdown(raw: string): ParsedFrontmatterMarkdown {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/);
+  const normalized = normalizeReceiptMarkdown(raw);
+  const match = normalized.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/);
   if (!match) {
     throw new Error("Missing YAML frontmatter delimited by ---");
   }
