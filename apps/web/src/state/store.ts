@@ -4755,8 +4755,14 @@ export class KilnWebStore {
       workflows: this.state.workflows,
       agents: this.state.agents,
       customModels: providerEntry?.custom_models ?? [],
+      providersConfig: this.state.providersConfig ?? null,
+      providerStatuses: this.state.providerStatuses,
     });
-    if (plan.bindableKeys.length === 0 && !plan.hasSingleProviderCollision) {
+    if (
+      plan.bindableKeys.length === 0 &&
+      plan.repairedKeys.length === 0 &&
+      !plan.hasSingleProviderCollision
+    ) {
       return true;
     }
     const ok = await this.saveSettingsSection("workflows", plan.nextWorkflows);

@@ -987,10 +987,15 @@ export function WorkflowView() {
           workflows: draft,
           agents,
           customModels: customModelsByProvider.get(singleReadyProvider.provider_id) ?? [],
+          providersConfig,
+          providerStatuses,
         })
       : null;
+    const batchActionCount = batchPlan
+      ? batchPlan.bindableKeys.length + batchPlan.repairedKeys.length
+      : 0;
     const hasBatchActions = Boolean(
-      batchPlan && (batchPlan.bindableKeys.length > 0 || batchPlan.hasSingleProviderCollision),
+      batchPlan && (batchActionCount > 0 || batchPlan.hasSingleProviderCollision),
     );
 
     return (
@@ -1011,9 +1016,11 @@ export function WorkflowView() {
               data-batch-bind-btn="true"
               onClick={() => setBatchPreviewOpen((prev) => !prev)}
             >
-              {batchPlan.bindableKeys.length > 0
-                ? `一键补齐未绑定阶段 (${batchPlan.bindableKeys.length})`
-                : "一键消除单底座审查撞车"}
+              {batchPlan.repairedKeys.length > 0 && batchPlan.bindableKeys.length === 0
+                ? `一键修复失效绑定 (${batchPlan.repairedKeys.length})`
+                : batchActionCount > 0
+                  ? `一键补齐/修复核心阶段 (${batchActionCount})`
+                  : "一键消除单底座审查撞车"}
             </button>
           ) : null}
           {authMode === "local" ? (
@@ -1047,9 +1054,21 @@ export function WorkflowView() {
                 <span className="mono">{batchPlan.model}</span>）
               </b>
               <div className="muted" style={{ marginTop: "4px" }}>
-                {batchPlan.bindableKeys.length > 0
-                  ? `将仅补齐以下 ${batchPlan.bindableKeys.length} 个未绑定阶段：${batchPlan.bindableKeys.map((k) => STAGE_META[k].title).join("、")}（已有自定义绑定保持不变）。`
-                  : "全部兼容阶段均已有绑定（将保留现有自定义绑定）。"}
+                {batchActionCount > 0
+                  ? `${
+                      batchPlan.bindableKeys.length > 0
+                        ? `补齐 ${batchPlan.bindableKeys.length} 个未绑定阶段（${batchPlan.bindableKeys.map((k) => STAGE_META[k].title).join("、")}）`
+                        : ""
+                    }${
+                      batchPlan.bindableKeys.length > 0 && batchPlan.repairedKeys.length > 0
+                        ? "，"
+                        : ""
+                    }${
+                      batchPlan.repairedKeys.length > 0
+                        ? `修复 ${batchPlan.repairedKeys.length} 个失效默认绑定（${batchPlan.repairedKeys.map((k) => STAGE_META[k].title).join("、")}）`
+                        : ""
+                    }（有效自定义绑定保持不变）。`
+                  : "全部兼容阶段均已有有效绑定（将保留现有自定义绑定）。"}
               </div>
               {batchPlan.skippedStages.length > 0 ? (
                 <div className="muted" data-batch-bind-skipped="true" style={{ marginTop: "4px" }}>

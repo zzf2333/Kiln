@@ -4,6 +4,7 @@ import {
   normalizeWorkflowBlueprintSafety,
   type PendingDecision,
   type ProviderRuntimeStatus,
+  type ProvidersConfig,
   type RoleAssignment,
   type RolesConfig,
   type RosterConfig,
@@ -82,6 +83,7 @@ export interface ReadinessStateSlice {
   bootstrapLoaded: boolean;
   authMode: "local" | "remote";
   providerStatuses: readonly ProviderRuntimeStatus[];
+  providersConfig?: ProvidersConfig | null;
   agents: readonly AgentDescriptorInfo[];
   roles: RolesConfig;
   roster: RosterConfig;
@@ -139,6 +141,65 @@ export function summarizeProviderReadiness(
     authRequiredProviders,
     readyProviders,
   };
+}
+
+function collectKnownModelsForProvider(
+  providerId: string,
+  agents: readonly AgentDescriptorInfo[],
+  customModels: readonly string[] = [],
+): string[] {
+  const agent = agents.find((a) => a.id === providerId || a.backendId === providerId);
+  const discovered = (agent?.models ?? [])
+    .map((m) => (typeof m === "string" ? m.trim() : m.id.trim()))
+    .filter(Boolean);
+  const custom = customModels.map((m) => m.trim()).filter(Boolean);
+  return Array.from(new Set([...discovered, ...custom]));
+}
+
+function resolveProviderAdapter(
+  providerId: string,
+  providerStatuses?: readonly ProviderRuntimeStatus[],
+  providersConfig?: ProvidersConfig | null,
+): string | undefined {
+  return (
+    providerStatuses?.find((p) => p.provider_id === providerId)?.adapter ??
+    providersConfig?.providers.find((p) => p.id === providerId)?.adapter
+  );
+}
+
+function allowsImplicitDefaultModel(providerId: string, adapter?: string): boolean {
+  if (adapter) {
+    return adapter === "acp" || adapter === "claude_direct";
+  }
+  return providerId !== "pi" && providerId !== "codex";
+}
+
+function isInvalidStageModelBinding(
+  binding: { provider: string; model: string },
+  state: ReadinessStateSlice,
+): boolean {
+  const custom =
+    state.providersConfig?.providers.find((p) => p.id === binding.provider)?.custom_models ?? [];
+  const known = collectKnownModelsForProvider(binding.provider, state.agents, custom);
+  const adapter = resolveProviderAdapter(
+    binding.provider,
+    state.providerStatuses,
+    state.providersConfig,
+  );
+  const agent = state.agents.find(
+    (a) => a.id === binding.provider || a.backendId === binding.provider,
+  );
+
+  if (adapter === "pi_rpc" && agent?.models !== undefined && known.length === 0) {
+    return true;
+  }
+  if (known.length > 0 && !known.includes(binding.model)) {
+    return !(binding.model === "default" && allowsImplicitDefaultModel(binding.provider, adapter));
+  }
+  if (binding.model === "default" && !allowsImplicitDefaultModel(binding.provider, adapter)) {
+    return !known.includes("default");
+  }
+  return false;
 }
 
 function isProviderSelectable(
@@ -271,6 +332,20 @@ export function diagnoseIntakeReadiness(state: ReadinessStateSlice): IntakeReadi
 
   if (explicitIntake) {
     const check = isProviderSelectable(explicitIntake.provider, state);
+    if (check.ok && isInvalidStageModelBinding(explicitIntake, state)) {
+      return {
+        status: "blocked",
+        reason: "role_unconfigured",
+        title: `立项阶段绑定的模型 "${explicitIntake.provider} / ${explicitIntake.model}" 不可用`,
+        description: `已接入底座但当前绑定的模型「${explicitIntake.model}」不存在或未配齐可用模型。请前往「工作流」切换为可用模型，或在设置确认模型列表后再发送。`,
+        primaryAction: { view: "lineup", label: "前往工作流选择可用模型" },
+        secondaryAction: providerSettingsAction(
+          state,
+          "查看 Providers 底座",
+          explicitIntake.provider,
+        ),
+      };
+    }
     if (check.ok) {
       return { status: "ready" };
     }
@@ -431,6 +506,22 @@ function checkStageReadiness(
             : { view: "lineup", label: "查看工作流" },
       };
     }
+
+    if (isInvalidStageModelBinding(explicitBinding, state)) {
+      return {
+        status: "blocked",
+        reason: "role_unconfigured",
+        stage,
+        stageLabel,
+        message: `「${stageLabel}」阶段绑定的模型 "${explicitBinding.provider} / ${explicitBinding.model}" 不存在或未就绪，请前往「工作流」选择可用模型。`,
+        primaryAction: { view: "lineup", label: "前往工作流选择可用模型" },
+        secondaryAction: providerSettingsAction(
+          state,
+          "查看 Providers 底座",
+          explicitBinding.provider,
+        ),
+      };
+    }
   }
 
   return null;
@@ -533,7 +624,13 @@ export function diagnoseWorkflowExecutionReadiness(
   return { status: "ready" };
 }
 
+const MODEL_OR_AUTH_FAILURE_RE =
+  /Model\s+["']?[^"'\r\n]+["']?\s+(?:not found|does not exist|is not available|is invalid)|model_not_found|Use --list-models to see available models|\brequiresOpenaiAuth\b|authentication required|not logged in/i;
+
 function isConfigMissingDecision(decision: PendingDecision): boolean {
+  if (decision.category === "stage_failure_escalation") {
+    return MODEL_OR_AUTH_FAILURE_RE.test(`${decision.question} ${decision.reason}`);
+  }
   if (decision.reason !== "dispatch_error" && decision.category !== "dispatch_error") {
     return false;
   }
@@ -541,14 +638,16 @@ function isConfigMissingDecision(decision: PendingDecision): boolean {
   if (!hasExplicitRec) {
     return true;
   }
-  return /not configured in roles\.yaml|No registered ExecutionBackend|No enabled provider adapter|Heterogeneous review conflict|缺少可用执行角色|尚未绑定执行角色模型|异构审查模型冲突|配置未就绪/i.test(
-    decision.question,
+  return (
+    /not configured in roles\.yaml|No registered ExecutionBackend|No enabled provider adapter|Heterogeneous review conflict|缺少可用执行角色|尚未绑定执行角色模型|异构审查模型冲突|配置未就绪|不存在或底座尚未配置可用模型/i.test(
+      decision.question,
+    ) || MODEL_OR_AUTH_FAILURE_RE.test(`${decision.question} ${decision.reason}`)
   );
 }
 
 /**
- * Classifies a `dispatch_error` pending decision card into:
- * - `needs_config`: still missing CLI / login / stage binding -> steer user to settings instead of retry loop
+ * Classifies a `dispatch_error` (or legacy model/auth escalation) pending decision card into:
+ * - `needs_config`: still missing CLI / login / model / stage binding -> steer user to settings instead of retry loop
  * - `ready_to_resume`: previously blocked on missing config, now ready -> offer one-click resume
  * - `normal`: transient runtime dispatch error (keep standard decision actions)
  */
@@ -557,15 +656,7 @@ export function diagnoseDispatchErrorCard(
   task: Pick<BootstrapTask, "stage" | "track" | "workflow">,
   decision: PendingDecision | undefined,
 ): DispatchErrorCardDiagnosis {
-  if (
-    !decision ||
-    (decision.reason !== "dispatch_error" && decision.category !== "dispatch_error")
-  ) {
-    return { kind: "normal" };
-  }
-
-  const configIssue = isConfigMissingDecision(decision);
-  if (!configIssue) {
+  if (!decision || !isConfigMissingDecision(decision)) {
     return { kind: "normal" };
   }
 
@@ -614,6 +705,7 @@ export interface SingleProviderWorkflowInitPlan {
   model: string;
   binding: WorkflowNodeBinding;
   bindableKeys: WorkflowBindingKey[];
+  repairedKeys: WorkflowBindingKey[];
   preservedKeys: WorkflowBindingKey[];
   skippedStages: Array<{ key: WorkflowBindingKey; reason: string }>;
   willDisableHeteroReview: boolean;
@@ -640,24 +732,84 @@ const SINGLE_PROVIDER_READONLY_KEYS = new Set<WorkflowBindingKey>([
   "advisor",
 ]);
 
+function shouldRepairExistingBinding(params: {
+  existing: WorkflowNodeBinding;
+  targetProviderId: string;
+  targetKnownModels: readonly string[];
+  agents: readonly AgentDescriptorInfo[];
+  providersConfig?: ProvidersConfig | null;
+  providerStatuses?: readonly ProviderRuntimeStatus[];
+}): boolean {
+  const {
+    existing,
+    targetProviderId,
+    targetKnownModels,
+    agents,
+    providersConfig,
+    providerStatuses,
+  } = params;
+  const existingCustom =
+    providersConfig?.providers.find((p) => p.id === existing.provider)?.custom_models ?? [];
+  const existingKnown =
+    existing.provider === targetProviderId
+      ? targetKnownModels
+      : collectKnownModelsForProvider(existing.provider, agents, existingCustom);
+  const existingAdapter = resolveProviderAdapter(
+    existing.provider,
+    providerStatuses,
+    providersConfig,
+  );
+  if (
+    existing.model === "default" &&
+    !existingKnown.includes("default") &&
+    !allowsImplicitDefaultModel(existing.provider, existingAdapter)
+  ) {
+    return true;
+  }
+  if (
+    existing.provider === targetProviderId &&
+    targetKnownModels.length > 0 &&
+    !targetKnownModels.includes(existing.model)
+  ) {
+    return true;
+  }
+  const existingEntry = providersConfig?.providers.find((p) => p.id === existing.provider);
+  const existingStatus = providerStatuses?.find((p) => p.provider_id === existing.provider)?.status;
+  if (
+    existing.provider !== targetProviderId &&
+    (existingEntry?.enabled === false || existingStatus === "unavailable") &&
+    existing.model === "default"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Plans safe single-provider workflow initialization without overwriting existing custom bindings,
- * filtering incompatible stages (`interactiveChat=false` on intake, full-access-only on read-only stages),
- * and disabling `heterogeneous_review` so single-provider `implement` + `review` never clash.
+ * Plans safe single-provider workflow initialization:
+ * fills unbound core stages AND repairs invalid cold-start/placeholder bindings (such as `pi/default`),
+ * while preserving valid user-customized bindings, filtering incompatible stages, and disabling
+ * `heterogeneous_review` so single-provider `implement` + `review` never clash.
  */
 export function planSingleProviderWorkflowInit(params: {
   providerId: string;
   workflows: WorkflowsConfig;
   agents: readonly AgentDescriptorInfo[];
   customModels?: readonly string[];
+  providersConfig?: ProvidersConfig | null;
+  providerStatuses?: readonly ProviderRuntimeStatus[];
 }): SingleProviderWorkflowInitPlan {
-  const { providerId, workflows, agents, customModels = [] } = params;
+  const {
+    providerId,
+    workflows,
+    agents,
+    customModels = [],
+    providersConfig,
+    providerStatuses,
+  } = params;
   const agent = agents.find((a) => a.id === providerId || a.backendId === providerId);
-  const discoveredModels = (agent?.models ?? [])
-    .map((m) => (typeof m === "string" ? m.trim() : m.id.trim()))
-    .filter(Boolean);
-  const firstCustom = customModels.map((m) => m.trim()).find(Boolean);
-  const model = discoveredModels[0] ?? firstCustom ?? "default";
+  const targetKnownModels = collectKnownModelsForProvider(providerId, agents, customModels);
+  const model = targetKnownModels[0] ?? "default";
   const binding: WorkflowNodeBinding = {
     provider: providerId,
     model,
@@ -672,6 +824,7 @@ export function planSingleProviderWorkflowInit(params: {
   const noInteractiveChat = agent?.capabilities?.interactiveChat === false;
 
   const bindableKeys: WorkflowBindingKey[] = [];
+  const repairedKeys: WorkflowBindingKey[] = [];
   const preservedKeys: WorkflowBindingKey[] = [];
   const skippedStages: Array<{ key: WorkflowBindingKey; reason: string }> = [];
   const nextBindings: WorkflowsConfig["stage_bindings"] = {
@@ -679,16 +832,38 @@ export function planSingleProviderWorkflowInit(params: {
   };
 
   for (const key of SINGLE_PROVIDER_CORE_STAGE_KEYS) {
-    if (workflows.stage_bindings[key]) {
-      preservedKeys.push(key);
+    const existing = workflows.stage_bindings[key];
+    const incompatibleReason =
+      key === "intake" && noInteractiveChat
+        ? "不支持交互式立项对话"
+        : SINGLE_PROVIDER_READONLY_KEYS.has(key) && isFullAccessOnly
+          ? "仅支持全权限模式，不可绑定只读阶段"
+          : null;
+
+    if (existing) {
+      const needsRepair = shouldRepairExistingBinding({
+        existing,
+        targetProviderId: providerId,
+        targetKnownModels,
+        agents,
+        ...(providersConfig !== undefined ? { providersConfig } : {}),
+        ...(providerStatuses !== undefined ? { providerStatuses } : {}),
+      });
+      if (!needsRepair) {
+        preservedKeys.push(key);
+        continue;
+      }
+      if (incompatibleReason) {
+        skippedStages.push({ key, reason: incompatibleReason });
+        continue;
+      }
+      repairedKeys.push(key);
+      nextBindings[key] = { ...binding };
       continue;
     }
-    if (key === "intake" && noInteractiveChat) {
-      skippedStages.push({ key, reason: "不支持交互式立项对话" });
-      continue;
-    }
-    if (SINGLE_PROVIDER_READONLY_KEYS.has(key) && isFullAccessOnly) {
-      skippedStages.push({ key, reason: "仅支持全权限模式，不可绑定只读阶段" });
+
+    if (incompatibleReason) {
+      skippedStages.push({ key, reason: incompatibleReason });
       continue;
     }
     bindableKeys.push(key);
@@ -705,7 +880,7 @@ export function planSingleProviderWorkflowInit(params: {
   );
   const willDisableHeteroReview =
     Boolean(workflows.heterogeneous_review) &&
-    (bindableKeys.length > 0 || hasSingleProviderCollision);
+    (bindableKeys.length > 0 || repairedKeys.length > 0 || hasSingleProviderCollision);
 
   const nextWorkflows: WorkflowsConfig = {
     ...workflows,
@@ -722,6 +897,7 @@ export function planSingleProviderWorkflowInit(params: {
     model,
     binding,
     bindableKeys,
+    repairedKeys,
     preservedKeys,
     skippedStages,
     willDisableHeteroReview,

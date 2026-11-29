@@ -31,8 +31,40 @@ function translateReasonSummary(reason: string): string {
   if (/Missing advisor PLAN RECEIPT\.md/i.test(reason)) return "方案阶段未产出合规回执";
   if (/Missing researcher RECEIPT\.md/i.test(reason)) return "调研阶段未产出合规回执";
   if (/Missing .*RECEIPT\.md/i.test(reason)) return "当前阶段未产出合规回执";
+  if (
+    /Model\s+["']?[^"'\r\n]+["']?\s+(?:not found|does not exist|is not available|is invalid)|model_not_found|Use --list-models/i.test(
+      reason,
+    )
+  ) {
+    return "所绑定的模型不存在或不可用";
+  }
+  if (/authentication required|not logged in|\brequiresOpenaiAuth\b|API key/i.test(reason)) {
+    return "订阅底座尚未完成登录认证";
+  }
+  if (/StdioRpcProcess exited|exited unexpectedly|exited before emitting result/i.test(reason)) {
+    return "底层进程启动或执行异常";
+  }
   if (reason === "dispatch_error") return "执行配置尚未就绪";
   return reason;
+}
+
+function formatDecisionQuestionForDisplay(decision: PendingDecision): string {
+  const modelMatch =
+    /Model\s+["']?([^"'\r\n]+)["']?\s+(?:not found|does not exist|is not available|is invalid)/i.exec(
+      `${decision.question}\n${decision.reason}`,
+    );
+  if (
+    modelMatch ||
+    /StdioRpcProcess exited[^\r\n]*Model\s+["']?[^"'\r\n]+["']?/i.test(decision.question)
+  ) {
+    if (
+      !/无法启动：当前绑定的模型|请前往「工作流」切换为已就绪的真实模型/.test(decision.question)
+    ) {
+      const badModel = modelMatch?.[1] ?? "default";
+      return `当前阶段绑定的模型 \`${badModel}\` 不存在或底座尚未配置可用模型，导致任务无法启动。请前往「工作流」切换为已就绪的真实模型（或在「设置 → Providers 订阅底座」接入模型后一键初始化），然后再恢复原卡。`;
+    }
+  }
+  return decision.question;
 }
 
 const ACTION_DESC: Record<DecisionAction, string> = {
@@ -105,9 +137,11 @@ export function DecisionBox({
     selectedOption?.action === "resume" &&
     selectedOption?.target_stage === "accept";
   const isDispatchError = decision.category === "dispatch_error";
+  const displayQuestion = formatDecisionQuestionForDisplay(decision);
   const hasRawTechTokens =
     isDispatchError ||
-    /roles\.yaml|dispatch_error|stage_failure_escalation|Missing .*RECEIPT\.md/i.test(
+    displayQuestion !== decision.question ||
+    /roles\.yaml|dispatch_error|stage_failure_escalation|Missing .*RECEIPT\.md|StdioRpcProcess exited|Model\s+["']?[^"'\r\n]+["']?\s+not found|Use --list-models/i.test(
       `${decision.question} ${decision.reason} ${decision.category}`,
     );
 
@@ -165,7 +199,7 @@ export function DecisionBox({
         </div>
       </div>
       <div className="decision-q">
-        <MarkdownContent text={decision.question} />
+        <MarkdownContent text={displayQuestion} />
         {hasRawTechTokens ? (
           <details style={{ marginTop: "6px", fontSize: "12px" }} className="muted">
             <summary style={{ cursor: "pointer" }}>展开技术详情</summary>

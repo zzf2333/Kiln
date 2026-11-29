@@ -1592,4 +1592,259 @@ describe("MULTI-ANGLE QA UI fixes", () => {
       label: "前往工作流切换底座",
     });
   });
+
+  it("608b878 regression (08): SettingsView single-provider init repairs cold-start pi/default bindings while keeping valid custom models", async () => {
+    const boot = makeBootstrap();
+    boot.settings!.providers = {
+      schema_version: 1,
+      providers: [
+        {
+          id: "pi",
+          label: "Pi Coding Agent",
+          adapter: "pi_rpc",
+          enabled: true,
+          command: "pi",
+          args: ["--mode", "rpc"],
+          env: {},
+          custom_models: [],
+        },
+        {
+          id: "codex",
+          label: "Codex CLI",
+          adapter: "codex_app_server",
+          enabled: false,
+          command: "codex",
+          args: ["app-server"],
+          env: {},
+          custom_models: [],
+        },
+      ],
+    };
+    boot.providers = [
+      {
+        provider_id: "pi",
+        label: "Pi Coding Agent",
+        adapter: "pi_rpc",
+        status: "ready",
+        cooldown_until: null,
+        detail: "ready",
+        native_quota: null,
+        local_window_cost_usd: 0,
+        local_window_tokens: 0,
+      },
+      {
+        provider_id: "codex",
+        label: "Codex CLI",
+        adapter: "codex_app_server",
+        status: "unavailable",
+        cooldown_until: null,
+        detail: "disabled",
+        native_quota: null,
+        local_window_cost_usd: 0,
+        local_window_tokens: 0,
+      },
+    ];
+    boot.agents = [
+      {
+        id: "pi",
+        label: "Pi Coding Agent",
+        modes: [],
+        models: [{ id: "local-qa/qa-qwen3-4b", label: "qa-qwen3-4b" }],
+        capabilities: {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: true,
+        },
+      },
+    ];
+    // Cold-start leftover `pi/default` on intake/implement/review/accept plus one valid custom codex/gpt-5.4 on advisor
+    boot.workflows = {
+      ...boot.workflows!,
+      heterogeneous_review: true,
+      stage_bindings: {
+        intake: { provider: "pi", model: "default" },
+        implement: { provider: "pi", model: "default" },
+        review: { provider: "pi", model: "default" },
+        accept: { provider: "pi", model: "default" },
+        advisor: { provider: "codex", model: "gpt-5.4" },
+      },
+    };
+    let savedWorkflows: unknown = null;
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      if (url === "/api/settings/workflows" && init?.method === "PUT") {
+        savedWorkflows = JSON.parse(String(init.body));
+        return jsonResponse({ ok: true, saved: true, settings: savedWorkflows });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=settings&tab=providers";
+    render(<App />);
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-single-provider-init-guide="true"]')?.textContent,
+      ).toContain("修复 4 个失效默认绑定");
+    });
+    fireEvent.click(document.querySelector('[data-init-single-provider-workflow="true"]')!);
+
+    await waitFor(() => {
+      expect(savedWorkflows).toBeTruthy();
+    });
+    const wf = savedWorkflows as {
+      heterogeneous_review: boolean;
+      stage_bindings: Record<string, { provider: string; model: string }>;
+    };
+    expect(wf.heterogeneous_review).toBe(false);
+    expect(wf.stage_bindings.intake).toMatchObject({
+      provider: "pi",
+      model: "local-qa/qa-qwen3-4b",
+    });
+    expect(wf.stage_bindings.research).toMatchObject({
+      provider: "pi",
+      model: "local-qa/qa-qwen3-4b",
+    });
+    expect(wf.stage_bindings.plan).toMatchObject({ provider: "pi", model: "local-qa/qa-qwen3-4b" });
+    expect(wf.stage_bindings.implement).toMatchObject({
+      provider: "pi",
+      model: "local-qa/qa-qwen3-4b",
+    });
+    expect(wf.stage_bindings.review).toMatchObject({
+      provider: "pi",
+      model: "local-qa/qa-qwen3-4b",
+    });
+    expect(wf.stage_bindings.accept).toMatchObject({
+      provider: "pi",
+      model: "local-qa/qa-qwen3-4b",
+    });
+    expect(wf.stage_bindings.advisor).toMatchObject({ provider: "codex", model: "gpt-5.4" });
+  });
+
+  it("608b878 regression (03/17): DecisionBox translates Model not found errors into Chinese, blocks invalid retry, and unlocks 恢复原卡 after binding a real model", async () => {
+    const boot = makeBootstrap();
+    boot.providers = [
+      {
+        provider_id: "pi",
+        label: "Pi Coding Agent",
+        adapter: "pi_rpc",
+        status: "ready",
+        cooldown_until: null,
+        detail: "ready",
+        native_quota: null,
+        local_window_cost_usd: 0,
+        local_window_tokens: 0,
+      },
+    ];
+    boot.agents = [
+      {
+        id: "pi",
+        label: "Pi Coding Agent",
+        modes: [],
+        models: [{ id: "local-qa/qa-qwen3-4b", label: "qa-qwen3-4b" }],
+        capabilities: {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+        },
+      },
+    ];
+    boot.workflows = {
+      ...boot.workflows!,
+      heterogeneous_review: false,
+      stage_bindings: {
+        implement: { provider: "pi", model: "default" },
+      },
+    };
+    boot.tasks = [
+      {
+        id: "t-201",
+        space: "demo",
+        parent_id: null,
+        title: "Legacy default model task",
+        priority: "P2",
+        effective_priority: "P2",
+        track: "L2",
+        workspace_mode: "git_worktree",
+        workflow: buildWorkflowPreset("standard_dev"),
+        status: "waiting",
+        stage: "implement",
+        round: null,
+        active_run_id: null,
+        contract_version: 1,
+        depends_on: [],
+        created_at: "2026-11-29T08:00:00Z",
+        updated_at: "2026-11-29T08:00:00Z",
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0,
+        summary: "Legacy default model task",
+        waiting_reason: "Model not found",
+      },
+    ];
+    const now = new Date().toISOString();
+    const rawEnglishDecision = {
+      id: "dec-model-missing",
+      task_id: "t-201",
+      contract_version: 1,
+      category: "stage_failure_escalation",
+      reason: 'StdioRpcProcess exited (code=1, signal=null): Error: Model "default" not found.',
+      question:
+        '任务 "t-201" 在「实施」阶段多次失败待人工处理（StdioRpcProcess exited (code=1, signal=null): Error: Model "default" not found. Use --list-models to see available models.）',
+      options: [
+        {
+          id: "opt-retry",
+          label: "重试「实施」阶段",
+          action: "resume" as const,
+          target_stage: "implement" as const,
+          recommended: true,
+        },
+        { id: "opt-cancel", label: "取消任务", action: "cancel" as const, recommended: false },
+      ],
+      created_at: now,
+    };
+    boot.pendingDecisions = [rawEnglishDecision];
+
+    installMockFetch(async (url) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=inbox";
+    render(<App />);
+    await waitFor(() => {
+      expect(document.querySelector('[data-decision-config-guide="needs_config"]')).toBeTruthy();
+    });
+    expect(screen.getByText(/所绑定的模型不存在或不可用/)).toBeTruthy();
+    expect(document.querySelector(".decision-q")?.textContent).toContain(
+      "当前阶段绑定的模型 default 不存在或底座尚未配置可用模型",
+    );
+    expect(screen.getByRole("button", { name: "前往工作流选择可用模型" })).toBeTruthy();
+    const submitBtn = screen.getByRole("button", { name: "确认执行" }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    // Fix model binding to real model -> re-render unlocks 「恢复原卡」
+    cleanup();
+    boot.workflows = {
+      ...boot.workflows!,
+      stage_bindings: {
+        implement: { provider: "pi", model: "local-qa/qa-qwen3-4b" },
+      },
+    };
+    window.location.hash = "#view=inbox";
+    render(<App />);
+    await waitFor(() => {
+      expect(document.querySelector('[data-decision-config-guide="ready"]')).toBeTruthy();
+    });
+    const resumeBtn = screen.getByRole("button", { name: "恢复原卡" }) as HTMLButtonElement;
+    expect(resumeBtn.disabled).toBe(false);
+  });
 });

@@ -394,12 +394,16 @@ export function SettingsView() {
           workflows,
           agents,
           customModels: singleCustomModels,
+          providersConfig: providersDraft,
+          providerStatuses,
         })
       : null;
     const showSingleProviderInitGuide = Boolean(
       singleReadyProvider &&
       singleInitPlan &&
-      (singleInitPlan.bindableKeys.length > 0 || singleInitPlan.hasSingleProviderCollision),
+      (singleInitPlan.bindableKeys.length > 0 ||
+        singleInitPlan.repairedKeys.length > 0 ||
+        singleInitPlan.hasSingleProviderCollision),
     );
 
     return (
@@ -423,8 +427,21 @@ export function SettingsView() {
               <div>
                 检测到唯一可用订阅 <b>{singleReadyProvider.label}</b>（默认模型{" "}
                 <span className="mono">{singleInitPlan.model}</span>）：
-                {singleInitPlan.bindableKeys.length > 0
-                  ? `可一键补齐 ${singleInitPlan.bindableKeys.length} 个未绑定核心阶段（${singleInitPlan.bindableKeys.map((k) => WORKFLOW_STAGE_LABELS[k] ?? k).join("、")}），保留已有自定义绑定。`
+                {singleInitPlan.bindableKeys.length > 0 || singleInitPlan.repairedKeys.length > 0
+                  ? `${
+                      singleInitPlan.bindableKeys.length > 0
+                        ? `可补齐 ${singleInitPlan.bindableKeys.length} 个未绑定阶段（${singleInitPlan.bindableKeys.map((k) => WORKFLOW_STAGE_LABELS[k] ?? k).join("、")}）`
+                        : ""
+                    }${
+                      singleInitPlan.bindableKeys.length > 0 &&
+                      singleInitPlan.repairedKeys.length > 0
+                        ? "，并"
+                        : ""
+                    }${
+                      singleInitPlan.repairedKeys.length > 0
+                        ? `修复 ${singleInitPlan.repairedKeys.length} 个失效默认绑定（${singleInitPlan.repairedKeys.map((k) => WORKFLOW_STAGE_LABELS[k] ?? k).join("、")}）`
+                        : ""
+                    }，其余有效自定义绑定保持不变。`
                   : "可一键关闭「异构审查强制避让」，消除单底座实施/审查撞车。"}
               </div>
               {singleInitPlan.skippedStages.length > 0 || singleInitPlan.willDisableHeteroReview ? (
