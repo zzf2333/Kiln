@@ -29,7 +29,11 @@ import {
   formatAcceptanceModeSummary,
   stageMeta,
 } from "../state/format";
-import { diagnoseIntakeReadiness, diagnoseWorkflowExecutionReadiness } from "../state/readiness";
+import {
+  diagnoseDualSynthesisFallbackReadiness,
+  diagnoseIntakeReadiness,
+  diagnoseWorkflowExecutionReadiness,
+} from "../state/readiness";
 import {
   getProjectSpaces,
   isProjectSpace,
@@ -159,6 +163,10 @@ export function IntakeView() {
       ? `/api/drafts/${encodeURIComponent(intakeDraftId)}/attachments/${encodeURIComponent(att.id)}`
       : "";
   const wfToggles = extractWorkflowToggles(effectiveWorkflow);
+  const dualSynthesisReadiness =
+    wfToggles.includePlan && wfToggles.dualSynthesis
+      ? diagnoseDualSynthesisFallbackReadiness(state, effectiveWorkflow)
+      : null;
   const customLabels = agentStepNodes
     .filter((n) => Boolean(n.id && n.label))
     .map((n) => n.label!.trim());
@@ -1133,6 +1141,52 @@ export function IntakeView() {
                             交付审批
                           </button>
                         </div>
+
+                        {dualSynthesisReadiness && !dualSynthesisReadiness.ready ? (
+                          <div
+                            role="status"
+                            data-dual-synthesis-warning="true"
+                            style={{
+                              marginTop: "8px",
+                              padding: "8px 10px",
+                              borderRadius: "6px",
+                              border: "1px solid var(--warn-bd, rgba(180, 120, 40, 0.35))",
+                              background: "var(--warn-bg, rgba(180, 120, 40, 0.08))",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "8px",
+                              flexWrap: "wrap",
+                              fontSize: "12px",
+                            }}
+                          >
+                            <span>
+                              当前顾问尚未配置异构备选模型（Brain B），直接提交将退化为单脑规划。
+                            </span>
+                            <span style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap" }}>
+                              {dualSynthesisReadiness.suggestedPeer ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-light"
+                                  onClick={() =>
+                                    void store.autoConfigureDualSynthesisPeer(
+                                      dualSynthesisReadiness.suggestedPeer!,
+                                    )
+                                  }
+                                >
+                                  一键配齐异构备选
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => store.go("lineup")}
+                              >
+                                前往工作流配置
+                              </button>
+                            </span>
+                          </div>
+                        ) : null}
 
                         {wfToggles.includeReview ? (
                           <div className="bp-rounds">

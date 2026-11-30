@@ -467,6 +467,7 @@ export interface TaskDetailResponse {
   usage: UsageSnapshot;
   budget?: BudgetScopeStatus;
   liveViewUrl?: string | null;
+  scratchWorkspace?: { dir: string; files: string[] } | null;
   activeAcceptEnv?: ActiveAcceptEnvSnapshot | null;
   hostBackup?: HostBackupManifestInfo | null;
   hostStagedDiffs?: HostStagedDiffEntry[];

@@ -7,6 +7,7 @@ import {
   buildWorkflowPreset,
   createDefaultWorkflowTemplates,
   ensureWorkflowAcceptStep,
+  flattenWorkflowSteps,
   normalizeWorkflowBlueprintSafety,
   type ReasoningEffort,
   type StageId,
@@ -840,26 +841,83 @@ export function WorkflowView() {
       : "custom";
 
   const toggleOptionalStageInTemplate = (stage: "research" | "plan"): void => {
-    mutateActiveTemplate((bp) => {
-      const steps = [...bp.steps];
-      const existingIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === stage);
-      if (existingIdx >= 0) {
-        steps.splice(existingIdx, 1);
-        return { ...bp, preset: preservedTogglePreset(), steps };
+    mutateDraft((prev) => {
+      let hasResearchAfter = false;
+      const nextTemplates = prev.templates.map((tpl) => {
+        if (tpl.id === activeTemplate.id) {
+          const steps = [...tpl.blueprint.steps];
+          const existingIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === stage);
+          if (existingIdx >= 0) {
+            steps.splice(existingIdx, 1);
+          } else {
+            const newNode: WorkflowAgentNode = {
+              kind: "agent",
+              stage,
+              role: defaultRoleForStage(stage),
+              fresh_context: true,
+            };
+            if (stage === "research") {
+              steps.unshift(newNode);
+            } else {
+              const resIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === "research");
+              steps.splice(resIdx >= 0 ? resIdx + 1 : 0, 0, newNode);
+            }
+          }
+          const updatedBp: WorkflowBlueprint = {
+            ...tpl.blueprint,
+            preset: preservedTogglePreset(),
+            steps,
+          };
+          const normalized = normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(updatedBp));
+          const preservedPreset: WorkflowBlueprint["preset"] =
+            tpl.builtin && (tpl.id === "standard_dev" || tpl.id === "quick")
+              ? tpl.id
+              : normalized.preset;
+          const finalBp =
+            normalized.preset === preservedPreset
+              ? normalized
+              : { ...normalized, preset: preservedPreset };
+          if (
+            flattenWorkflowSteps(finalBp).some((n) => n.kind === "agent" && n.stage === "research")
+          ) {
+            hasResearchAfter = true;
+          }
+          return { ...tpl, blueprint: finalBp };
+        }
+        if (
+          flattenWorkflowSteps(tpl.blueprint).some(
+            (n) => n.kind === "agent" && n.stage === "research",
+          )
+        ) {
+          hasResearchAfter = true;
+        }
+        return tpl;
+      });
+
+      if (stage !== "research") {
+        return { ...prev, templates: nextTemplates };
       }
-      const newNode: WorkflowAgentNode = {
-        kind: "agent",
-        stage,
-        role: defaultRoleForStage(stage),
-        fresh_context: true,
-      };
-      if (stage === "research") {
-        steps.unshift(newNode);
+
+      const nextStageBindings = { ...prev.stage_bindings };
+      if (hasResearchAfter) {
+        if (!nextStageBindings.research) {
+          const fallback =
+            prev.stage_bindings.advisor ??
+            prev.stage_bindings.intake ??
+            prev.stage_bindings.review ??
+            prev.stage_bindings.implement ??
+            pickDefaultBinding();
+          nextStageBindings.research = { ...fallback };
+        }
       } else {
-        const resIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === "research");
-        steps.splice(resIdx >= 0 ? resIdx + 1 : 0, 0, newNode);
+        delete nextStageBindings.research;
       }
-      return { ...bp, preset: preservedTogglePreset(), steps };
+
+      return {
+        ...prev,
+        templates: nextTemplates,
+        stage_bindings: nextStageBindings,
+      };
     });
   };
 

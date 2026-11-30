@@ -16,6 +16,7 @@ import { ReviewChecklistPanel } from "../components/ReviewChecklistPanel";
 import { fmtResetLocalExact } from "../state/format";
 import { KilnWebStore, StoreContext } from "../state/store";
 import { IntakeView } from "../views/IntakeView";
+import { DetailView } from "../views/DetailView";
 import { UsageView } from "../views/UsageView";
 import { WorkflowView } from "../views/WorkflowView";
 
@@ -707,5 +708,363 @@ describe("Full Real Audit UI & Store Fixes", () => {
     expect(screen.getByText("所有真实验收场景均已核验通过")).toBeTruthy();
     expect(screen.queryByText(/缺陷清单/)).toBeNull();
     expect(screen.queryByRole("button", { name: "打回修复" })).toBeNull();
+  });
+
+  it("GA-003/004/005: warns & auto-pairs dual synthesis fallback, links research toggle to roster.researcher, and exposes scratch reveal, handoff download, and B18 skipped gates", async () => {
+    let workflowsConfig = {
+      schema_version: 1 as const,
+      default_template_id: "standard_dev",
+      heterogeneous_review: true,
+      stage_bindings: {
+        intake: { provider: "codex", model: "gpt-5.4" },
+        plan: { provider: "codex", model: "gpt-5.4" },
+        implement: { provider: "codex", model: "gpt-5.4" },
+        review: { provider: "pi", model: "sonnet-4-6" },
+        accept: { provider: "codex", model: "gpt-5.4" },
+      } as Record<string, { provider: string; model: string }>,
+      stage_fallbacks: {} as Record<string, Array<{ provider: string; model: string }>>,
+      allow_full_access_fallback: {},
+      verifier_capabilities: ["cli" as const],
+      deliver_mode: "kernel" as const,
+      templates: createDefaultWorkflowTemplates(),
+    };
+    const roster = makeRoster();
+    roster.architect = {
+      ...roster.architect!,
+      enabled: true,
+      primary: { provider: "codex", model: "gpt-5.4" },
+      fallbacks: [],
+    };
+    roster.advisor = {
+      ...roster.advisor!,
+      enabled: false,
+      primary: undefined,
+      fallbacks: [],
+    };
+    roster.researcher = { ...roster.researcher!, enabled: false, primary: undefined };
+
+    let savedWorkflowPayload: Record<string, unknown> | null = null;
+    const revealedPaths: string[] = [];
+    const copiedTexts: string[] = [];
+    const writeTextMock = vi.fn(async (txt: string) => {
+      copiedTexts.push(txt);
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : (input as Request).url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/auth/status") {
+        return jsonResponse({ ok: true, mode: "local", authenticated: true, device: null });
+      }
+      if (url === "/api/bootstrap") {
+        const boot = makeBootstrap({
+          agents: [
+            {
+              id: "codex",
+              label: "Codex",
+              capabilities: {
+                interactiveChat: true,
+                approvals: true,
+                mcpInjection: true,
+                usageCacheBreakdown: true,
+                interrupt: true,
+                readOnlySandbox: true,
+              },
+              modes: [
+                { id: "read_only", label: "Read Only" },
+                { id: "workspace_write", label: "Workspace Write" },
+              ],
+              models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+            },
+            {
+              id: "pi",
+              label: "Pi",
+              capabilities: {
+                interactiveChat: true,
+                approvals: true,
+                mcpInjection: false,
+                usageCacheBreakdown: true,
+                interrupt: true,
+                readOnlySandbox: true,
+              },
+              modes: [
+                { id: "read_only", label: "Read Only" },
+                { id: "workspace_write", label: "Workspace Write" },
+              ],
+              models: [{ id: "sonnet-4-6", label: "Sonnet 4.6" }],
+            },
+          ],
+          providers: [
+            {
+              provider_id: "codex",
+              label: "Codex",
+              adapter: "codex_app_server",
+              status: "ready",
+            },
+            {
+              provider_id: "pi",
+              label: "Pi",
+              adapter: "pi_rpc",
+              status: "ready",
+            },
+          ],
+        });
+        boot.workflows = workflowsConfig as unknown as BootstrapResponse["workflows"];
+        boot.roster!.roster = roster;
+        return jsonResponse(boot);
+      }
+      if (url === "/api/settings/workflows" && method === "PUT") {
+        savedWorkflowPayload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        workflowsConfig = savedWorkflowPayload as typeof workflowsConfig;
+        const advisorFbs = workflowsConfig.stage_fallbacks.advisor ?? [];
+        if (workflowsConfig.stage_bindings.advisor) {
+          roster.advisor = {
+            ...roster.advisor!,
+            enabled: true,
+            primary: workflowsConfig.stage_bindings.advisor,
+            fallbacks: advisorFbs,
+          };
+        }
+        if (workflowsConfig.stage_bindings.research) {
+          roster.researcher = {
+            ...roster.researcher!,
+            enabled: true,
+            primary: workflowsConfig.stage_bindings.research,
+          };
+        }
+        return jsonResponse({
+          ok: true,
+          section: "workflows",
+          data: workflowsConfig,
+          roster: { schema_version: 2, heterogeneous_review: true, roster },
+        });
+      }
+      if (url === "/api/system/reveal-path" && method === "POST") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { path: string };
+        revealedPaths.push(parsed.path);
+        return jsonResponse({ ok: true, path: parsed.path });
+      }
+      if (url === "/api/tasks/t-ga-detail") {
+        return jsonResponse({
+          card: {
+            schema_version: 1,
+            id: "t-ga-detail",
+            title: "GA Scratch & B18 Task",
+            space: "local",
+            priority: "P2",
+            effective_priority: "P2",
+            track: "L2",
+            workspace_mode: "scratch_dir",
+            depends_on: [],
+            contract_version: 1,
+            limits: {
+              retries_per_stage: 2,
+              review_rounds: 3,
+              advisor_calls: 1,
+              max_tokens: 5_000_000,
+            },
+            workflow: {
+              preset: "standard_dev",
+              steps: [
+                { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+                { kind: "gate", stage: "verify", check: "full" },
+                { kind: "agent", stage: "review", role: "reviewer", fresh_context: true },
+                { kind: "agent", stage: "accept", role: "verifier", fresh_context: true },
+                { kind: "command", stage: "deliver", mode: "manual" },
+              ],
+            },
+            contract: {
+              goal: "Generate output",
+              end: "Done",
+              accept_cmd: "echo ok",
+              accept_files_hash: "pending",
+              scope: ["README.md"],
+              non_goals: [],
+              deliver: { mode: "manual" },
+              human_accept: false,
+              external_actions: "ask",
+            },
+            created_at: "2026-11-30T00:00:00Z",
+            updated_at: "2026-11-30T00:01:00Z",
+          },
+          state: {
+            status: "done",
+            stage: "deliver",
+            round: 1,
+            activeRunId: null,
+            priority: "P2",
+            effectivePriority: "P2",
+            track: "L2",
+            contractVersion: 1,
+            updatedAt: "2026-11-30T00:01:00Z",
+          },
+          brief: "# Brief\n\nDocs update",
+          decisions: "",
+          pendingDecision: null,
+          ledgerProposals: [],
+          scratchWorkspace: {
+            dir: "/tmp/kiln-home/workspaces/t-ga-detail",
+            files: ["README.md"],
+          },
+          runs: [
+            {
+              dirName: "001-implement",
+              meta: {
+                schema_version: 1,
+                run_id: "run-1",
+                task_id: "t-ga-detail",
+                stage: "implement",
+                round: 1,
+                contract_version: 1,
+                role: "worker",
+                agent: "codex",
+                model: "gpt-5.4",
+                started_at: "2026-11-30T00:00:10Z",
+              },
+              handoff: "# Handoff Body",
+              receipt: null,
+              gate: {
+                schema_version: 1,
+                run_id: "run-1",
+                contract_version: 1,
+                accept_exit_code: 0,
+                schema_ok: true,
+                scope_ok: true,
+                artifacts_ok: true,
+                frozen_files_changed: [],
+                out_of_scope_paths: [],
+                checked_at: "2026-11-30T00:00:20Z",
+              },
+              events: [],
+              eventsCount: 0,
+            },
+          ],
+          usageTurns: [],
+          usage: {
+            inputTokens: 0,
+            cachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 0,
+            costUsd: 0,
+            cacheNetSavedUsd: 0,
+            unknownPricingModels: [],
+            byAgent: {},
+            byModel: {},
+          },
+          stateEvents: [
+            {
+              type: "running",
+              at: "2026-11-30T00:00:10Z",
+              run_id: "run-1",
+              stage: "implement",
+              round: 1,
+              contract_version: 1,
+            },
+            {
+              type: "stage_fast_forwarded",
+              at: "2026-11-30T00:00:25Z",
+              contract_version: 1,
+              skipped_stage: "review",
+              to_stage: "deliver",
+              reason: "docs_only",
+              changed_paths: ["README.md"],
+            },
+          ],
+          steers: [],
+          chatMessages: [],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const store = new KilnWebStore();
+    await store.bootstrap();
+
+    // 1. GA-003: Dual synthesis without Brain B displays inline warning & one-click auto-pair resolves it
+    const { unmount: unmountIntake } = render(
+      <StoreContext.Provider value={store}>
+        <IntakeView />
+      </StoreContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /立项设置/ }));
+    fireEvent.click(screen.getByRole("button", { name: "顾问方案" }));
+    fireEvent.click(screen.getByRole("button", { name: "双脑博弈方案" }));
+    expect(document.querySelector('[data-dual-synthesis-warning="true"]')?.textContent).toContain(
+      "尚未配置异构备选模型",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "一键配齐异构备选" }));
+    await waitFor(() => {
+      expect(document.querySelector('[data-dual-synthesis-warning="true"]')).toBeNull();
+    });
+    expect(
+      (savedWorkflowPayload!.stage_bindings as Record<string, { provider: string; model: string }>)
+        .advisor,
+    ).toEqual({ provider: "codex", model: "gpt-5.4" });
+    expect(store.getState().roster.roster.advisor?.enabled).toBe(true);
+    expect(
+      (savedWorkflowPayload!.stage_fallbacks as Record<string, Array<{ provider: string }>>)
+        .advisor,
+    ).toEqual([{ provider: "pi", model: "sonnet-4-6" }]);
+    unmountIntake();
+
+    // 2. GA-004: Toggling 前置调研 in WorkflowView populates stage_bindings.research & saves into roster.researcher.enabled=true
+    const { unmount: unmountWf } = render(
+      <StoreContext.Provider value={store}>
+        <WorkflowView />
+      </StoreContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "前置调研" }));
+    const saveWfBtn = await waitFor(() => {
+      const b = screen.getByRole("button", { name: /保存/ }) as HTMLButtonElement;
+      expect(b.disabled).toBe(false);
+      return b;
+    });
+    fireEvent.click(saveWfBtn);
+    await waitFor(() => {
+      expect(
+        (savedWorkflowPayload!.stage_bindings as Record<string, unknown>).research,
+      ).toBeTruthy();
+    });
+    expect(store.getState().roster.roster.researcher?.enabled).toBe(true);
+    unmountWf();
+
+    // 3. GA-005: DetailView scratch_dir reveal/copy, 复制交接包 + 下载 .md, and B18 已跳过 gates
+    await act(async () => {
+      store.openTask("t-ga-detail");
+    });
+    render(
+      <StoreContext.Provider value={store}>
+        <DetailView />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "复制交接包" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "下载交接包 Markdown" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "导出交接包" })).toBeNull();
+
+    const scratchBar = await screen.findByLabelText("临时沙盒产物目录");
+    fireEvent.click(within(scratchBar).getByRole("button", { name: "打开目录" }));
+    await waitFor(() => {
+      expect(revealedPaths).toContain("/tmp/kiln-home/workspaces/t-ga-detail");
+    });
+    fireEvent.click(within(scratchBar).getByRole("button", { name: "README.md" }));
+    await waitFor(() => {
+      expect(revealedPaths).toContain("/tmp/kiln-home/workspaces/t-ga-detail/README.md");
+    });
+    fireEvent.click(within(scratchBar).getByRole("button", { name: "复制路径" }));
+    await waitFor(() => {
+      expect(copiedTexts).toContain("/tmp/kiln-home/workspaces/t-ga-detail");
+    });
+
+    const gatesPanel = screen.getByLabelText("防跑偏门禁状态");
+    expect(gatesPanel.textContent).toContain("快进已跳过");
+    const matrix = screen.getByLabelText("验真与验收矩阵");
+    expect(matrix.textContent).not.toContain("待执行");
+    expect(matrix.textContent).toContain("已跳过");
   });
 });

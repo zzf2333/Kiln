@@ -604,6 +604,44 @@ export function DetailView() {
     return null;
   })();
 
+  const stateEventsList = detail.stateEvents ?? [];
+  const activeFastForwards: Array<
+    Extract<(typeof stateEventsList)[number], { type: "stage_fast_forwarded" }>
+  > = [];
+  for (let i = stateEventsList.length - 1; i >= 0; i -= 1) {
+    const ev = stateEventsList[i]!;
+    if (ev.type === "contract_updated" || (ev.type === "running" && ev.stage === "implement")) {
+      break;
+    }
+    if (
+      ev.type === "stage_fast_forwarded" &&
+      (ev.contract_version === undefined || ev.contract_version === card.contract_version)
+    ) {
+      activeFastForwards.push(ev);
+    }
+  }
+  const latestFastForward = activeFastForwards[0];
+  const reviewSkippedByFastForward = activeFastForwards.some(
+    (ev) => ev.skipped_stage === "review" || ev.reason === "docs_only",
+  );
+  const acceptSkippedByFastForward = activeFastForwards.some(
+    (ev) =>
+      ev.skipped_stage === "accept" ||
+      (ev.to_stage === "deliver" && (ev.reason === "docs_only" || ev.reason === "tests_only")),
+  );
+  const latestRunCwd = (() => {
+    for (let i = normalizedRuns.length - 1; i >= 0; i -= 1) {
+      const cwd = normalizedRuns[i]!.raw.session?.cwd;
+      if (cwd) return cwd;
+    }
+    return null;
+  })();
+  const scratchWorkspaceDir =
+    state.authMode === "local" && card.workspace_mode === "scratch_dir"
+      ? (detail.scratchWorkspace?.dir ?? latestRunCwd ?? null)
+      : null;
+  const scratchWorkspaceFiles = detail.scratchWorkspace?.files ?? [];
+
   const antiDriftGates: Array<{
     label: string;
     text: string;
@@ -651,13 +689,15 @@ export function DetailView() {
               ? "bad"
               : "ok",
         }
-      : !pipelineStages.includes("review")
-        ? { label: "流程模式", text: "直出短链", tone: "ok" }
-        : {
-            label: "异构审查",
-            text: state.roster.heterogeneous_review ? "异构开启" : "同家族允许",
-            tone: state.roster.heterogeneous_review ? "ok" : "warn",
-          },
+      : reviewSkippedByFastForward
+        ? { label: "异构审查", text: "快进已跳过", tone: "ok" }
+        : !pipelineStages.includes("review")
+          ? { label: "流程模式", text: "直出短链", tone: "ok" }
+          : {
+              label: "异构审查",
+              text: state.roster.heterogeneous_review ? "异构开启" : "同家族允许",
+              tone: state.roster.heterogeneous_review ? "ok" : "warn",
+            },
     latestGate
       ? {
           label: "验收门禁",
@@ -675,8 +715,8 @@ export function DetailView() {
   const taskAttachmentUrl = (att: TaskAttachment): string =>
     `/api/tasks/${encodeURIComponent(card.id)}/attachments/${encodeURIComponent(att.id)}`;
 
-  const handleExportHandoff = async (): Promise<void> => {
-    const content = [
+  const buildHandoffContent = (): string =>
+    [
       `# ${card.id}: ${card.title}`,
       `space: ${card.space} | track: ${taskState.track} | contract_version: v${taskState.contractVersion}`,
       `goal: ${card.contract.goal}`,
@@ -685,10 +725,13 @@ export function DetailView() {
     ]
       .filter(Boolean)
       .join("\n\n");
+
+  const handleCopyHandoff = async (): Promise<void> => {
+    const content = buildHandoffContent();
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(content);
-        store.showToast("已导出交接上下文到剪贴板");
+        store.showToast("已复制交接包到剪贴板");
       } else {
         setShowHandoff(true);
         store.showToast("已展开交接包全文");
@@ -699,9 +742,36 @@ export function DetailView() {
     }
   };
 
+  const handleDownloadHandoff = (): void => {
+    const content = buildHandoffContent();
+    if (
+      typeof document === "undefined" ||
+      typeof Blob === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      setShowHandoff(true);
+      store.showToast("已展开交接包全文");
+      return;
+    }
+    const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = `${card.id}-HANDOFF.md`;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      store.showToast(`已下载 ${card.id}-HANDOFF.md`);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
+
   const restoreErr = state.restoreResult && !state.restoreResult.ok ? state.restoreResult : null;
 
-  const stateEventsList = detail.stateEvents ?? [];
   const latestWorkflowPatch = [...stateEventsList]
     .reverse()
     .find(
@@ -714,21 +784,6 @@ export function DetailView() {
       (ev): ev is Extract<typeof ev, { type: "subtasks_spawned" }> =>
         ev.type === "subtasks_spawned" && ev.contract_version === card.contract_version,
     );
-  let latestFastForward:
-    | Extract<(typeof stateEventsList)[number], { type: "stage_fast_forwarded" }>
-    | undefined;
-  for (let i = stateEventsList.length - 1; i >= 0; i -= 1) {
-    const ev = stateEventsList[i]!;
-    if (ev.type === "contract_updated" || (ev.type === "running" && ev.stage === "implement")) {
-      break;
-    }
-    if (ev.type === "stage_fast_forwarded") {
-      if (ev.contract_version === undefined || ev.contract_version === card.contract_version) {
-        latestFastForward = ev;
-      }
-      break;
-    }
-  }
   const latestTestsLock = [...stateEventsList]
     .reverse()
     .find(
@@ -852,8 +907,16 @@ export function DetailView() {
               {hasRunningScript ? <span className="dot dot-run" /> : null}
             </button>
           ) : null}
-          <button type="button" className="btn" onClick={() => void handleExportHandoff()}>
-            导出交接包
+          <button type="button" className="btn" onClick={() => void handleCopyHandoff()}>
+            复制交接包
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="下载交接包 Markdown"
+            onClick={() => handleDownloadHandoff()}
+          >
+            下载 .md
           </button>
           {taskState.status !== "done" && taskState.status !== "cancelled" ? (
             <button
@@ -1014,6 +1077,66 @@ export function DetailView() {
           </div>
         </section>
 
+        {scratchWorkspaceDir ? (
+          <section
+            className="align-panel"
+            aria-label="临时沙盒产物目录"
+            data-scratch-workspace="true"
+          >
+            <div className="align-top" style={{ flexWrap: "wrap", gap: "8px" }}>
+              <b>沙盒产物目录</b>
+              <span className="align-txt mono" title={scratchWorkspaceDir}>
+                {scratchWorkspaceDir}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-light"
+                onClick={() => void store.revealLocalPath(scratchWorkspaceDir)}
+              >
+                打开目录
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard
+                      .writeText(scratchWorkspaceDir)
+                      .then(() => store.showToast("已复制产物目录路径"))
+                      .catch(() => store.showToast("复制路径失败"));
+                  } else {
+                    store.showToast(scratchWorkspaceDir);
+                  }
+                }}
+              >
+                复制路径
+              </button>
+            </div>
+            {scratchWorkspaceFiles.length > 0 ? (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "6px",
+                  marginTop: "8px",
+                }}
+              >
+                {scratchWorkspaceFiles.map((relFile) => (
+                  <button
+                    key={relFile}
+                    type="button"
+                    className="btn btn-sm mono"
+                    title={`在文件管理器中定位 ${scratchWorkspaceDir}/${relFile}`}
+                    onClick={() => void store.revealLocalPath(`${scratchWorkspaceDir}/${relFile}`)}
+                  >
+                    {relFile}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
         {childTasks.length > 0 ? (
           <section className="align-panel" aria-label="并行裂变子卡">
             <div className="align-top">
@@ -1096,7 +1219,9 @@ export function DetailView() {
           const reviewMatrixStatus = !hasReviewStage
             ? "未启用"
             : !latestReviewRun
-              ? "待执行"
+              ? reviewSkippedByFastForward
+                ? "已跳过"
+                : "待执行"
               : latestReviewRun.visualState === "done"
                 ? "已审查"
                 : latestReviewRun.visualState === "active"
@@ -1110,15 +1235,17 @@ export function DetailView() {
                 : latestReport.verdict === "blocked"
                   ? "已拦截（防假门禁）"
                   : "未通过"
-              : acceptMode === "human_approval"
-                ? taskState.status === "waiting" && taskState.stage === "accept"
-                  ? "等待人工审批"
-                  : taskState.status === "done"
-                    ? "已审批通过"
-                    : "待人工审批"
-                : acceptMode === "none"
-                  ? "仅门禁核验"
-                  : "待执行";
+              : acceptSkippedByFastForward
+                ? "已跳过"
+                : acceptMode === "human_approval"
+                  ? taskState.status === "waiting" && taskState.stage === "accept"
+                    ? "等待人工审批"
+                    : taskState.status === "done"
+                      ? "已审批通过"
+                      : "待人工审批"
+                  : acceptMode === "none"
+                    ? "仅门禁核验"
+                    : "待执行";
 
           const openEvidenceLightbox = (
             runDir: string,
@@ -1192,13 +1319,23 @@ export function DetailView() {
                 </div>
                 <div className="accept-svc-pill" style={{ justifyContent: "space-between" }}>
                   <span>代码审查（review）</span>
-                  <span className="chip">{reviewMatrixStatus}</span>
+                  <span
+                    className={`chip ${
+                      reviewMatrixStatus === "已审查" || reviewMatrixStatus === "已跳过"
+                        ? "is-ok"
+                        : ""
+                    }`}
+                  >
+                    {reviewMatrixStatus}
+                  </span>
                 </div>
                 <div className="accept-svc-pill" style={{ justifyContent: "space-between" }}>
                   <span>验收：{acceptModeDesc.label}</span>
                   <span
                     className={`chip ${
-                      acceptMatrixStatus === "通过" || acceptMatrixStatus === "已审批通过"
+                      acceptMatrixStatus === "通过" ||
+                      acceptMatrixStatus === "已审批通过" ||
+                      acceptMatrixStatus === "已跳过"
                         ? "is-ok"
                         : acceptMatrixStatus === "命令执行异常" ||
                             acceptMatrixStatus === "已拦截（防假门禁）" ||

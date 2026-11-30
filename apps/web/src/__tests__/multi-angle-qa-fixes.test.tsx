@@ -393,8 +393,11 @@ describe("MULTI-ANGLE QA UI fixes", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getAllByText("尚未开放").length).toBe(2);
+      expect(screen.getAllByRole("button", { name: "总览" }).length).toBeGreaterThan(0);
     });
+    expect(screen.queryByText("尚未开放")).toBeNull();
+    expect(screen.queryByText("执行台")).toBeNull();
+    expect(screen.queryByText("动态")).toBeNull();
     expect(screen.queryByText("M2+")).toBeNull();
 
     // Verify catalog.changed(remote_devices) auto-refreshes paired device list in RemoteSettingsPanel
@@ -1319,17 +1322,15 @@ describe("MULTI-ANGLE QA UI fixes", () => {
     });
     failReconnect = false;
 
-    // Item 18: CommandPalette renders disabled 执行台 & 动态 (尚未开放)
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    // GA-005: CommandPalette hides unreleased 执行台 & 动态 placeholders cleanly
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
     await waitFor(() => {
-      expect(screen.getByText("执行台")).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "命令面板" })).toBeTruthy();
     });
-    const execBtn = screen.getByText("执行台").closest("button") as HTMLButtonElement;
-    const feedBtn = screen.getByText("动态").closest("button") as HTMLButtonElement;
-    expect(execBtn.disabled).toBe(true);
-    expect(feedBtn.disabled).toBe(true);
-    expect(screen.getAllByText("尚未开放").length).toBeGreaterThanOrEqual(2);
-    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("执行台")).toBeNull();
+    expect(screen.queryByText("动态")).toBeNull();
+    expect(screen.queryByText("尚未开放")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
 
     // Item 17: SpaceModal retains repoPath and renders [data-space-tech-details] on save error
     fireEvent.click(screen.getByRole("button", { name: "+ 添加项目空间" }));

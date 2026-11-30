@@ -137,8 +137,6 @@ export function CommandPalette() {
     { label: "等你决定", run: nav("inbox") },
     { label: "用量与费用", run: nav("usage") },
     { label: "决策账本", run: nav("ledger") },
-    { label: "执行台", secondary: "尚未开放", disabled: true, run: () => {} },
-    { label: "动态", secondary: "尚未开放", disabled: true, run: () => {} },
     { label: "设置 · Providers 订阅底座", run: nav("settings", "providers") },
     { label: "设置 · 项目空间", run: nav("settings", "spaces") },
     { label: "设置 · 模型单价", run: nav("settings", "pricing") },

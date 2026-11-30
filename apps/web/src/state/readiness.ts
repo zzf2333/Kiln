@@ -905,3 +905,112 @@ export function planSingleProviderWorkflowInit(params: {
     nextWorkflows,
   };
 }
+
+export interface DualSynthesisFallbackReadiness {
+  ready: boolean;
+  canAutoPair: boolean;
+  suggestedPeer: { provider: string; model: string; label: string } | null;
+}
+
+/**
+ * Checks whether dual-brain synthesis (`plan` / `advise`) has at least one healthy
+ * distinct fallback peer (`Brain B`), and proposes a ready heterogeneous peer when missing.
+ */
+export function diagnoseDualSynthesisFallbackReadiness(
+  state: ReadinessStateSlice,
+  blueprint: WorkflowBlueprint,
+): DualSynthesisFallbackReadiness {
+  const planNode = flattenWorkflowSteps(blueprint).find(
+    (node): node is WorkflowAgentNode => node.kind === "agent" && node.stage === "plan",
+  );
+  const archEntry = state.roster.roster.architect;
+  const advisorEntry = state.roster.roster.advisor;
+  const primary =
+    planNode?.binding ??
+    (archEntry?.enabled && archEntry.mode === "agent" ? archEntry.primary : undefined) ??
+    (advisorEntry?.enabled && advisorEntry.mode === "agent" ? advisorEntry.primary : undefined) ??
+    state.workflows.stage_bindings.plan ??
+    state.workflows.stage_bindings.advisor ??
+    null;
+
+  if (!primary) {
+    return { ready: false, canAutoPair: false, suggestedPeer: null };
+  }
+
+  const isHealthyProvider = (providerId: string): boolean => {
+    const st = state.providerStatuses.find((p) => p.provider_id === providerId);
+    if (!st) {
+      return state.providerStatuses.length === 0 || state.agents.some((a) => a.id === providerId);
+    }
+    return st.status === "ready";
+  };
+
+  const candidates: Array<{ provider: string; model: string }> = [];
+  for (const key of ["architect", "advisor"] as const) {
+    const entry = state.roster.roster[key];
+    if (!entry || !entry.enabled || entry.mode !== "agent") continue;
+    if (entry.primary) candidates.push(entry.primary);
+    for (const fb of entry.fallbacks ?? []) candidates.push(fb);
+  }
+  if (state.workflows.stage_bindings.advisor) {
+    candidates.push(state.workflows.stage_bindings.advisor);
+  }
+  if (state.workflows.stage_bindings.advisor || advisorEntry?.enabled) {
+    for (const fb of state.workflows.stage_fallbacks.advisor ?? []) {
+      candidates.push(fb);
+    }
+  }
+
+  const seen = new Set<string>();
+  const healthyPeers = candidates.filter((cand) => {
+    const sig = `${cand.provider}:${cand.model}`;
+    if (seen.has(sig)) return false;
+    seen.add(sig);
+    if (cand.provider === primary.provider && cand.model === primary.model) return false;
+    if (!isHealthyProvider(cand.provider)) return false;
+    return !isInvalidStageModelBinding(cand, state);
+  });
+
+  if (healthyPeers.length > 0) {
+    return { ready: true, canAutoPair: false, suggestedPeer: null };
+  }
+
+  const fullAccessPattern = /full.?access|bypass|danger|auto.?edit/i;
+  const readyProviderIds =
+    state.providerStatuses.length > 0
+      ? state.providerStatuses.filter((p) => p.status === "ready").map((p) => p.provider_id)
+      : state.agents.map((a) => a.id);
+
+  for (const providerId of readyProviderIds) {
+    if (providerId === primary.provider) continue;
+    const agent = state.agents.find((a) => a.id === providerId || a.backendId === providerId);
+    if (
+      agent?.modes &&
+      agent.modes.length > 0 &&
+      agent.modes.every((m) => m.isFullAccess || fullAccessPattern.test(m.id))
+    ) {
+      continue;
+    }
+    const custom =
+      state.providersConfig?.providers.find((p) => p.id === providerId)?.custom_models ?? [];
+    const known = collectKnownModelsForProvider(providerId, state.agents, custom);
+    const adapter = resolveProviderAdapter(
+      providerId,
+      state.providerStatuses,
+      state.providersConfig,
+    );
+    const model =
+      known[0] ?? (allowsImplicitDefaultModel(providerId, adapter) ? "default" : undefined);
+    if (!model) continue;
+
+    const statusEntry = state.providerStatuses.find((p) => p.provider_id === providerId);
+    const label = statusEntry?.label || agent?.label || providerId;
+    return {
+      ready: false,
+      canAutoPair: true,
+      suggestedPeer: { provider: providerId, model, label },
+    };
+  }
+
+  return { ready: false, canAutoPair: false, suggestedPeer: null };
+}

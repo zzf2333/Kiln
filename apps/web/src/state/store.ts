@@ -5001,6 +5001,47 @@ export class KilnWebStore {
     return ok;
   }
 
+  async autoConfigureDualSynthesisPeer(peer: {
+    provider: string;
+    model: string;
+  }): Promise<boolean> {
+    const cur = this.state.workflows;
+    const archEntry = this.state.roster.roster.architect;
+    const advisorPrimary =
+      cur.stage_bindings.advisor ??
+      cur.stage_bindings.plan ??
+      (archEntry?.enabled && archEntry.mode === "agent" ? archEntry.primary : undefined) ??
+      cur.stage_bindings.intake ??
+      cur.stage_bindings.implement;
+    const existingFallbacks = cur.stage_fallbacks.advisor ?? [];
+    const alreadyPresent = existingFallbacks.some(
+      (b) => b.provider === peer.provider && b.model === peer.model,
+    );
+    const nextAdvisorFallbacks = alreadyPresent
+      ? existingFallbacks
+      : [...existingFallbacks, { provider: peer.provider, model: peer.model }];
+    const nextWorkflows: WorkflowsConfig = {
+      ...cur,
+      ...(advisorPrimary && !cur.stage_bindings.advisor
+        ? {
+            stage_bindings: {
+              ...cur.stage_bindings,
+              advisor: advisorPrimary,
+            },
+          }
+        : {}),
+      stage_fallbacks: {
+        ...cur.stage_fallbacks,
+        advisor: nextAdvisorFallbacks,
+      },
+    };
+    const ok = await this.saveSettingsSection("workflows", nextWorkflows);
+    if (ok) {
+      this.showToast(`已自动为顾问配齐异构备选 (${peer.provider}/${peer.model})`);
+    }
+    return ok;
+  }
+
   async toggleSpacePin(spaceId: string): Promise<void> {
     const sp = this.state.spaces[spaceId];
     if (!isProjectSpace(sp)) return;

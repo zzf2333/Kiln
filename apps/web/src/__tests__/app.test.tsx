@@ -459,10 +459,9 @@ describe("@kiln/web M2-S3 MVP Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "展开切片" }));
     expect(screen.getByText("子切片运行中（应被收拢）")).toBeTruthy();
 
-    // M2+ entries in sidebar are disabled and do not navigate
-    const consoleBtn = screen.getByRole("button", { name: /执行台/ });
-    expect((consoleBtn as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(consoleBtn);
+    // GA-005: Unreleased placeholder entries (执行台, 动态) are removed from Sidebar
+    expect(screen.queryByRole("button", { name: /执行台/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /动态/ })).toBeNull();
     expect(screen.getByRole("heading", { name: "总览" })).toBeTruthy();
   });
 

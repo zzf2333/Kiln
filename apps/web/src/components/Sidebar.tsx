@@ -2,8 +2,6 @@ import { isProjectSpace, useKilnStore } from "../state/store";
 import {
   BoardIcon,
   BrandIcon,
-  ConsoleIcon,
-  FeedIcon,
   InboxIcon,
   LedgerIcon,
   LineupIcon,
@@ -147,20 +145,6 @@ export function Sidebar() {
 
         <button
           type="button"
-          className="nav-btn is-disabled"
-          disabled
-          aria-disabled="true"
-          title="该视图尚未开放"
-        >
-          <span className="nav-l">
-            <ConsoleIcon />
-            <span>执行台</span>
-            <span className="nav-tag">尚未开放</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
           className={`nav-btn ${view === "inbox" || view === "resolve" ? "on" : ""}`}
           data-nav="inbox"
           onClick={() => store.go("inbox")}
@@ -171,20 +155,6 @@ export function Sidebar() {
           </span>
           <span className="nav-count ask" id="nInbox">
             {waitingCount || ""}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className="nav-btn is-disabled"
-          disabled
-          aria-disabled="true"
-          title="该视图尚未开放"
-        >
-          <span className="nav-l">
-            <FeedIcon />
-            <span>动态</span>
-            <span className="nav-tag">尚未开放</span>
           </span>
         </button>
 
