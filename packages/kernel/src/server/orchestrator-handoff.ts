@@ -53,6 +53,44 @@ export function extractActiveSteerNotes(
   return notes;
 }
 
+/**
+ * Returns true if a non-interrupt `steered` directive arrived after the current run started
+ * so the worker could not have observed it in its initial dispatch prompt.
+ */
+export function hasUnconsumedPostDispatchSteer(
+  events: readonly StateEvent[],
+  runId: string,
+  runStartedAt: string,
+  contractVersion: number,
+): boolean {
+  let runEventIdx = -1;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (ev.type === "running" && ev.run_id === runId) {
+      runEventIdx = i;
+      break;
+    }
+  }
+  if (runEventIdx >= 0) {
+    return events
+      .slice(runEventIdx + 1)
+      .some(
+        (ev) => ev.type === "steered" && !ev.interrupt && ev.contract_version === contractVersion,
+      );
+  }
+  const startedMs = Date.parse(runStartedAt);
+  if (!Number.isFinite(startedMs)) {
+    return false;
+  }
+  return events.some(
+    (ev) =>
+      ev.type === "steered" &&
+      !ev.interrupt &&
+      ev.contract_version === contractVersion &&
+      Date.parse(ev.at) > startedMs,
+  );
+}
+
 export function extractSection(markdownBody: string, heading: string): string {
   const pattern = new RegExp(`^#{1,3}[ \\t]+${heading}(?:[ \\t:(（][^\\r\\n]*)?(?=\\r?\\n|$)`, "m");
   const match = pattern.exec(markdownBody);

@@ -1,3 +1,4 @@
+export { hasUnconsumedPostDispatchSteer } from "./orchestrator-handoff.js";
 export {
   KilnScriptRunner,
   DEFAULT_SCRIPT_TIMEOUT_MS,

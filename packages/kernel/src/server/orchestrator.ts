@@ -166,6 +166,7 @@ import {
   extractActiveSteerNotes,
   extractDecisionFromNeedDecisionReceipt,
   extractSection,
+  hasUnconsumedPostDispatchSteer,
   type AcceptEnvHandoffContext,
   type HandoffPayload,
 } from "./orchestrator-handoff.js";
@@ -6860,6 +6861,26 @@ export class KilnOrchestrator {
         effectiveStage,
         stageDecision.effectiveTrack,
       );
+      if (effectiveStage === "implement" && postNext?.stage !== "implement") {
+        const postRunEvents = this.store.readStateEvents(taskId);
+        if (
+          hasUnconsumedPostDispatchSteer(
+            postRunEvents,
+            runMeta.run_id,
+            runMeta.started_at,
+            latestCard.contract_version,
+          )
+        ) {
+          const steerStepIndex = this.resolveImplementReworkStepIndex(
+            taskId,
+            latestCard,
+            runMeta.step_index ?? null,
+            stageDecision.effectiveTrack,
+          );
+          await this.advanceToNextStage(taskId, "implement", guard, steerStepIndex);
+          return;
+        }
+      }
       if (effectiveStage === "implement" && postNext?.stage === "verify") {
         if (
           this.isTesterAgentModeEnabled() &&

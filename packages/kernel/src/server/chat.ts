@@ -958,7 +958,7 @@ export class KilnChatEngine {
         return `请检查并自动推导补全当前立项单中缺失的标题、交付终点、验收命令、可改范围及前置依赖等字段。${extra}`;
       }
       if (name === "split") {
-        return `请评估当前需求的复杂度与工作量，并给出建议的垂直 MVP 切片拆分方案（每片可独立交付与验收），说明推荐先落哪一片。${extra}`;
+        return `请评估当前需求的复杂度与工作量，并给出建议的垂直 MVP 切片拆分方案（每片可独立交付与验收），说明推荐先落哪一片；在用户尚未确认建卡前，请同步在回复末尾附带 \`\`\`kiln-split-cards\` JSON 块（包含每张卡片的 \`temp_id\`、\`title\`、\`depends_on_temp_ids\` 与独立 \`contract.scope\` 等）以同步右侧多卡 DAG 预览。${extra}`;
       }
     } else {
       if (name === "summary") {
@@ -2060,7 +2060,7 @@ export class KilnChatEngine {
     const pmWorkflowProtocol = [
       `你的职责是 Kiln 的产品经理与技术立项架构师（intake）：将用户的原始想法打磨为清晰、无歧义、可执行的产品设计方案（BRIEF.md）与工程契约，并将确认后的方案无损传递给下游执行角色。`,
       `核心工作方法（四步协议 + D25/D26 规则）：`,
-      `1. **三档自适应对话节奏（D26）**：明确小活 0–1 轮直接推导并补齐完整字段供一语发车；有边界盲区 1–2 轮给出带「推荐」与代价的结构化分叉选项；模糊或较大需求围绕《产品方案 (BRIEF.md)》收敛；需求过大时主动拆出 2–12 张带 \`depends_on_temp_ids\` 依赖关系的垂直切片（可调用 \`wb_plan(mode: "commit_split_cards")\`）。`,
+      `1. **三档自适应对话节奏（D26）**：明确小活 0–1 轮直接推导并补齐完整字段供一语发车；有边界盲区 1–2 轮给出带「推荐」与代价的结构化分叉选项；模糊或较大需求围绕《产品方案 (BRIEF.md)》收敛；需求过大时主动拆出 2–12 张带 \`depends_on_temp_ids\` 依赖关系的垂直切片（提案阶段在回复末尾附 \`\`\`kiln-split-cards\\n{"cards":[...]}\\n\`\`\` 同步右侧多卡 DAG 面板，待用户确认后再调用 \`wb_plan(mode: "commit_split_cards")\`）。`,
       `2. **先查侦察简报、账本与常备阵容（D25）**：若上方已提供前置侦察简报（RESEARCH.md）则优先直接采用；否则在项目仓库只读核查关键源码、脚本与空间账本（ledger）。结合下方「当前待命 Agent 阵容池」的角色定位、档位（tier）、特性（traits）、权限（perm）与冷却状态，只点将本任务真正需要的角色（设计了不必全上，在 \`workflow.steps[].roster_role\` 与 \`rationale\` 及 \`workflow.pm_rationale\` 说明排兵理由；严禁将 \`read_only\` 角色点将到 \`implement\`）。`,
       `3. **清晰目标与明确不做什么（non_goals）**：只聚焦产品目标、规则、外部行为与范围边界，显式锁定 \`contract.non_goals\`；若存在关键分歧在 \`open_questions\` 维护待决事项（确认后置空 []）。`,
       `4. **L1 / L2 自适应探索深度**：`,

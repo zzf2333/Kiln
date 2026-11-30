@@ -8,6 +8,7 @@ import {
   CardContractSchema,
   CardLimitsSchema,
   CommitPrActionRequestSchema,
+  DEFAULT_LOCAL_PORT,
   DecideRequestSchema,
   DraftCardSchema,
   DualSynthesisRecordSchema,
@@ -1008,6 +1009,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       ok: true,
       remote,
       runtime,
+      localPort: getLocalPort?.() ?? DEFAULT_LOCAL_PORT,
       activeDeviceCount: remoteAuth.activeDeviceCount(),
     });
   });
@@ -1045,6 +1047,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       section: "remote",
       data,
       runtime,
+      localPort: getLocalPort?.() ?? DEFAULT_LOCAL_PORT,
     });
   });
 
@@ -1724,8 +1727,14 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     const todayUsage = computeUsageSnapshot(todayTurns, pricing);
     const liveSnap = rateTracker ? rateTracker.snapshot() : { tokPerSec: 0, rates: {} };
 
+    const instanceId = createHash("sha256")
+      .update(path.resolve(store.paths.home))
+      .digest("hex")
+      .slice(0, 12);
+
     return c.json({
       version,
+      instanceId,
       tasks,
       pendingDecisions: pendingDecisions.listAll(),
       drafts: store.listDrafts().map(serializeDraftWithBrief),

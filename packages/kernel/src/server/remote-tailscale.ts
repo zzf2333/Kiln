@@ -37,13 +37,29 @@ async function defaultExecFile(
 }
 
 function isCommandNotFoundError(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "code" in err &&
-    (err as { code?: unknown }).code === "ENOENT"
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const code = (err as { code?: unknown }).code;
+  if (code === "ENOENT" || code === 127) {
+    return true;
+  }
+  const message = (err as { message?: unknown }).message;
+  const stderr = (err as { stderr?: unknown }).stderr;
+  const combined = [
+    typeof message === "string" ? message : "",
+    typeof stderr === "string" ? stderr : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return /No such file or directory|command not found|not recognized as an internal or external command/i.test(
+    combined,
   );
 }
+
+const TAILSCALE_NOT_INSTALLED_DETAIL =
+  "未检测到可用的 Tailscale 客户端（安装并启动 Tailscale 后可执行上方命令开启转发）";
+const TAILSCALE_NOT_RUNNING_DETAIL = "Tailscale 后台服务尚未运行或未登录，请先启动并登录 Tailscale";
 
 function extractServeTargets(rawServeJson: unknown): string[] {
   if (rawServeJson === null || typeof rawServeJson !== "object") {
@@ -126,9 +142,10 @@ export async function inspectTailscaleStatus(
         const fallbackRes = await execImpl(binary, ["status", "--json"]);
         statusRaw = fallbackRes.stdout;
       } catch (fallbackErr) {
+        const missingFallback = isCommandNotFoundError(fallbackErr);
         return TailscaleStatusResponseSchema.parse({
           ok: true,
-          installed: !isCommandNotFoundError(fallbackErr),
+          installed: !missingFallback,
           running: false,
           backendState: null,
           dnsName: null,
@@ -138,7 +155,7 @@ export async function inspectTailscaleStatus(
           serveTargets: [],
           remotePort,
           recommendedCommand,
-          detail: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+          detail: missingFallback ? TAILSCALE_NOT_INSTALLED_DETAIL : TAILSCALE_NOT_RUNNING_DETAIL,
         });
       }
     } else if (isCommandNotFoundError(err)) {
@@ -154,10 +171,9 @@ export async function inspectTailscaleStatus(
         serveTargets: [],
         remotePort,
         recommendedCommand,
-        detail: "tailscale CLI is not installed or not in PATH",
+        detail: TAILSCALE_NOT_INSTALLED_DETAIL,
       });
     } else {
-      const msg = err instanceof Error ? err.message : String(err);
       return TailscaleStatusResponseSchema.parse({
         ok: true,
         installed: true,
@@ -170,7 +186,7 @@ export async function inspectTailscaleStatus(
         serveTargets: [],
         remotePort,
         recommendedCommand,
-        detail: `tailscale status failed: ${msg}`,
+        detail: TAILSCALE_NOT_RUNNING_DETAIL,
       });
     }
   }

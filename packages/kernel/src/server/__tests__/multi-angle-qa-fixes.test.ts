@@ -38,8 +38,10 @@ import {
   MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS,
   MAX_READONLY_SAME_TOOL_TARGET_CALLS,
   extractDeterministicTaskRetro,
+  hasUnconsumedPostDispatchSteer,
   importGithubIssueToDraft,
   inspectGitSpacePath,
+  inspectTailscaleStatus,
 } from "../index.js";
 import { buildHandoffMarkdown } from "../orchestrator-handoff.js";
 
@@ -3823,5 +3825,315 @@ process.stdin.on("data", (chunk) => {
     expect(execFileSync("sh", ["app.sh"], { cwd: repoPath, encoding: "utf8" })).toBe(
       "hello kiln\n",
     );
+  });
+
+  it("re-enters implement before review when a non-interrupt steer arrives after implement starts, without looping", async () => {
+    const root = makeTempDir("kiln-st-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+
+    let server!: KilndServer;
+    let implementStarts = 0;
+    let reviewStarts = 0;
+    const seenImplementHandoffs: string[] = [];
+    let releaseFirstImplement!: () => void;
+    const firstImplementEntered = new Promise<void>((resolve) => {
+      releaseFirstImplement = resolve;
+    });
+    let resolveSteerPosted!: () => void;
+    const steerPosted = new Promise<void>((resolve) => {
+      resolveSteerPosted = resolve;
+    });
+
+    const steerBackend: ExecutionBackend = {
+      backendId: "mock-steer-gate",
+      async listAgents() {
+        return [];
+      },
+      async listModels() {
+        return [{ id: "m1", label: "M1", thinkingOptions: [] }];
+      },
+      async capabilities(): Promise<BackendCapabilities> {
+        return {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: false,
+        };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        if (spec.role === "worker") {
+          implementStarts += 1;
+          seenImplementHandoffs.push(spec.prompt);
+        } else if (spec.role === "reviewer") {
+          reviewStarts += 1;
+        }
+        return {
+          backendId: "mock-steer-gate",
+          sessionId: spec.runId,
+          meta: {
+            taskId: spec.taskId,
+            role: spec.role,
+            runId: spec.runId,
+            cwd: spec.cwd,
+          },
+        };
+      },
+      async send() {},
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const meta = sessionRef.meta as Record<string, string>;
+        const taskId = meta.taskId!;
+        const role = meta.role!;
+        const runId = meta.runId!;
+        const cwd = meta.cwd!;
+        const now = new Date().toISOString();
+        const runDirs = fs.readdirSync(server.store.paths.runsDir(taskId));
+        const runDirName = [...runDirs]
+          .reverse()
+          .find((d) => d.includes(role === "reviewer" ? "review" : "implement"))!;
+        const rPath = server.store.paths.receiptMd(taskId, runDirName);
+        if (role === "worker") {
+          if (implementStarts === 1) {
+            releaseFirstImplement();
+            await steerPosted;
+            fs.writeFileSync(path.join(cwd, "app.sh"), "printf 'hello kiln\\n'\n", {
+              mode: 0o755,
+            });
+          } else {
+            fs.writeFileSync(
+              path.join(cwd, "app.sh"),
+              "# JSDoc: demo script\nprintf 'hello kiln\\n'\n",
+              { mode: 0o755 },
+            );
+          }
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${runId}"\ncontract_version: 1\noutcome: completed\ninput_ref: HEAD\noutput_ref: HEAD\nchanged_paths:\n  - app.sh\naccept_result: pass\nis_bugfix: false\ncomplexity_escalate: false\n---\n## 改动说明\nUpdated app.sh\n## 验证命令与真实输出\nhello kiln\n## 未完成或待决问题\n无\n`,
+            "utf8",
+          );
+          yield { kind: "exit", at: now, reason: "completed" };
+          return;
+        }
+        fs.writeFileSync(
+          rPath,
+          `---\nrun_id: "${runId}"\ncontract_version: 1\nreviewed_ref: HEAD\nverdict: pass\np0: 0\np1: 0\np2: 0\n---\n## 结论\n通过\n## 缺陷清单\n- 无\n## 测试真实性与复现核查\n- 已核对。\n`,
+          "utf8",
+        );
+        yield { kind: "exit", at: now, reason: "completed" };
+      },
+      async cancel() {},
+      async probe() {
+        return { alive: true, status: "idle" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+
+    const registry = new BackendRegistry();
+    registry.register(steerBackend);
+    server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "steer-handoff-gate-secret-0123",
+    });
+    servers.push(server);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              main_dev: {
+                ...rosterSeed.main_dev!,
+                enabled: true,
+                primary: { provider: "pi", model: "m1", backend_id: "mock-steer-gate" },
+                fallbacks: [],
+              },
+              reviewer: {
+                ...rosterSeed.reviewer!,
+                enabled: true,
+                primary: { provider: "pi", model: "m1", backend_id: "mock-steer-gate" },
+                fallbacks: [],
+              },
+              deliverer: {
+                ...rosterSeed.deliverer!,
+                enabled: true,
+                mode: "kernel",
+              },
+            },
+          }),
+        ),
+      }),
+    );
+
+    const draftRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "d-steer-gate",
+          title: "Steer Handoff Gate",
+          space: "demo",
+        }),
+      }),
+    );
+    expect(draftRes.status).toBe(201);
+
+    const taskRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-steer-gate/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-steer-gate",
+          title: "Steer Handoff Gate",
+          space: "demo",
+          priority: "P1",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildWorkflowPreset("standard_dev"),
+          contract: {
+            goal: "Consume mid-flight non-interrupt steer before review",
+            end: "Done",
+            accept_cmd: "sh app.sh",
+            scope: ["app.sh"],
+            non_goals: [],
+            deliver: { mode: "merge_main", cmd: null },
+            human_accept: false,
+            external_actions: "ask",
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(taskRes.status).toBe(201);
+
+    await firstImplementEntered;
+    const steerRes = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-steer-gate/steer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "补充 JSDoc 注释", interrupt: false }),
+      }),
+    );
+    expect(steerRes.status).toBe(200);
+    resolveSteerPosted();
+
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-steer-gate");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `Unexpected waiting state: ${JSON.stringify(server.pendingDecisions.get("t-steer-gate"))}`,
+        );
+      }
+      return idx?.status === "done";
+    }, 10_000);
+
+    expect(implementStarts).toBe(2);
+    expect(reviewStarts).toBe(1);
+    expect(seenImplementHandoffs[0]).not.toContain("补充 JSDoc 注释");
+    expect(seenImplementHandoffs[1]).toContain("补充 JSDoc 注释");
+    expect(fs.readFileSync(path.join(repoPath, "app.sh"), "utf8")).toContain("JSDoc: demo script");
+    expect(
+      hasUnconsumedPostDispatchSteer(
+        server.store.readStateEvents("t-steer-gate"),
+        "nonexistent",
+        "2026-01-01T00:00:00.000Z",
+        1,
+      ),
+    ).toBe(true);
+  });
+
+  it("exposes per-KILN_HOME instanceId on bootstrap, localPort on remote settings, and Chinese missing detail for broken Tailscale wrapper", async () => {
+    const rootA = makeTempDir("kiln-id-a-");
+    const rootB = makeTempDir("kiln-id-b-");
+    tempDirs.push(rootA, rootB);
+
+    const serverA = new KilndServer({
+      kilnHome: path.join(rootA, "kiln-home"),
+      port: 4390,
+      enableOrchestrator: false,
+      tokenSecret: "instance-a-secret-0123456789",
+    });
+    const serverB = new KilndServer({
+      kilnHome: path.join(rootB, "kiln-home"),
+      port: 4395,
+      enableOrchestrator: false,
+      tokenSecret: "instance-b-secret-0123456789",
+    });
+    servers.push(serverA, serverB);
+
+    const bootARes = await serverA.app.request(new Request("http://127.0.0.1/api/bootstrap"));
+    const bootBRes = await serverB.app.request(new Request("http://127.0.0.1/api/bootstrap"));
+    expect(bootARes.status).toBe(200);
+    expect(bootBRes.status).toBe(200);
+    const bootA = (await bootARes.json()) as { instanceId: string };
+    const bootB = (await bootBRes.json()) as { instanceId: string };
+    expect(bootA.instanceId).toMatch(/^[a-f0-9]{12}$/);
+    expect(bootB.instanceId).toMatch(/^[a-f0-9]{12}$/);
+    expect(bootA.instanceId).not.toBe(bootB.instanceId);
+
+    const remoteGetRes = await serverA.app.request(
+      new Request("http://127.0.0.1/api/settings/remote"),
+    );
+    expect(remoteGetRes.status).toBe(200);
+    const remoteGet = (await remoteGetRes.json()) as { localPort: number };
+    expect(remoteGet.localPort).toBe(4390);
+
+    const brokenWrapperStatus = await inspectTailscaleStatus({
+      remotePort: 4391,
+      platform: "darwin",
+      existsSync: () => false,
+      execFileImpl: async () => {
+        const err = new Error(
+          "Command failed: tailscale status --json\n/usr/local/bin/tailscale: line 2: /Applications/Tailscale.app/Contents/MacOS/Tailscale: No such file or directory",
+        ) as Error & { code?: number; stderr?: string };
+        err.code = 127;
+        err.stderr =
+          "/usr/local/bin/tailscale: line 2: /Applications/Tailscale.app/Contents/MacOS/Tailscale: No such file or directory";
+        throw err;
+      },
+    });
+    expect(brokenWrapperStatus.installed).toBe(false);
+    expect(brokenWrapperStatus.running).toBe(false);
+    expect(brokenWrapperStatus.detail).toContain("未检测到可用的 Tailscale 客户端");
+    expect(brokenWrapperStatus.detail).not.toContain("/Applications/Tailscale.app");
+
+    // Verify built Web CSS preserves non-native appearance & high-contrast .chip-tab.on styling (BUG-003)
+    const assetsDir = path.resolve(import.meta.dirname, "../../../public/assets");
+    const cssFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith(".css"));
+    expect(cssFiles.length).toBeGreaterThan(0);
+    const bundledCss = fs.readFileSync(path.join(assetsDir, cssFiles[0]!), "utf8");
+    expect(bundledCss).toMatch(/\.chip-tab\{[^}]*appearance:none/s);
+    expect(bundledCss).toMatch(/\.chip-tab\.on\{[^}]*background-color:var\(--t1\)/s);
   });
 });
