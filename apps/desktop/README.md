@@ -1,3 +1,5 @@
+> 相关文档：项目总览见 [`README.md`](../../README.md)，打包与发版核对见 [`packaging/README.md`](../../packaging/README.md)。
+
 # `@kiln/desktop` — Kiln 桌面常驻壳（Electron）
 
 Kiln 桌面客户端基于 Electron 构建，定位为「常驻系统托盘 + 按需创建/销毁 `BrowserWindow` + `kilnd` 生命周期看护」：
@@ -29,6 +31,7 @@ apps/desktop/
 │   ├── window-manager.ts     # BrowserWindow 按需创建、销毁与回环导航守卫
 │   ├── tray.ts               # 菜单栏/系统托盘菜单组装与状态更新
 │   └── __tests__/
+│       ├── daemon-client.socket.test.ts  # Loopback 超时与长空闲 SSE 断线重连 Socket 测试
 │       └── desktop.test.ts   # Vitest 单元测试（URL 守卫、SSE 解析、E1 路径解析与 CLI 包装器）
 ├── electron-builder.yml      # macOS (.dmg) 与 Windows (user-level NSIS .exe) 打包配置
 ├── tsconfig.json
@@ -42,6 +45,7 @@ apps/desktop/
 pnpm --filter @kiln/desktop build      # 编译 dist/main.js 并生成 runtime/
 pnpm --filter @kiln/desktop typecheck  # TypeScript 类型检查
 pnpm --filter @kiln/desktop test       # 运行 Electron 桌面核心单元测试（Vitest）
+pnpm test:socket                       # 含 daemon-client.socket.test.ts 真实回环 SSE 冒烟测试
 pnpm --filter @kiln/desktop dev        # 构建并启动本地 Electron 开发调试
 pnpm --filter @kiln/desktop pack:dir   # 生成未压缩的应用目录产物验证结构
 pnpm --filter @kiln/desktop pack:mac   # 打包 macOS .dmg（macOS 环境）

@@ -2,7 +2,23 @@
   "name": "@zzf2333/kiln",
   "version": "0.0.8",
   "description": "Local-first autonomous developer workbench and kilnd CLI",
+  "keywords": [
+    "acp",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "developer-tools",
+    "kanban",
+    "local-first",
+    "mcp",
+    "multi-agent",
+    "orchestration",
+    "workflow"
+  ],
   "homepage": "https://github.com/zzf2333/Kiln",
+  "bugs": {
+    "url": "https://github.com/zzf2333/Kiln/issues"
+  },
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
