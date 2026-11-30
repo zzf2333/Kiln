@@ -56,7 +56,7 @@ Most AI coding tools trap you inside a "one conversation window, one manually pi
 ### 2. Prompt-Cache Maximization & Cognitive Tiering
 
 - **4-Layer Prefix-Stable `HANDOFF.md`**: Orders sections strictly from least volatile to most volatile (static rules/templates → space ledger → frozen contract & `BRIEF`/`PLAN` → dynamic run tail) with per-stage progressive projection to limit context rot.
-- **Warm `implement` Session Pool (`WarmSessionPool`)**: Rework after gate or review failures resumes via `backend.send()` with incremental diffs only; automatically forces a fresh cold start at `>= 60%` context usage, `>= 3` consecutive reuses, or `>= 2` identical gate failure fingerprints. `reviewer`, `verifier`, `advisor`, `research`, and `plan` always run cold.
+- **Two-Tier Stage Session Continuity (`WarmSessionPool` + Native Disk Resume)**: Isolates sessions per `(taskId, stageSlot)` (`implement`, `verify`, `plan↔advise`, and Round 2 `review` with a full cumulative diff checklist), preserving warm sessions across `/pause` and `/decide(resume)` (`300s` TTL, up to `6` idle slots, `< 10` consecutive reuses, `< 60%` context watermark) and falling back across daemon restarts to native disk resume (`Codex thread/resume` with cumulative-delta calibration, `Pi --session`, `Claude --resume`, `ACP session/resume|load`) before clean cold rotation. `accept` (`verifier`), `research`, `triage`, `implement(test_first_lock)`, high-risk/Round 3+ `review`, and deadlock `advise` always run cold.
 - **Cognitive Tiering & Heterogeneous Review**: Uses economical recon (`researcher`) before planning (`advisor`/`architect`), starts well-planned implementations on `fast_fix` with automatic escalation to `main_dev`, and avoids the same model family used for `implement` / `plan` during `review`.
 
 ### 3. Deterministic Kernel, Real Acceptance & Unattended Resilience
@@ -120,7 +120,7 @@ pnpm install       # Install monorepo dependencies (zero C++ native builds)
 pnpm check         # Oxfmt format check + Oxlint (typeAware/typeCheck) + tsrs
 pnpm build         # Build all packages, Web UI, and Electron runtime/
 pnpm typecheck     # Workspace-wide TypeScript 7 type checking
-pnpm test          # Run 63 non-socket unit/integration test suites (591 tests)
+pnpm test          # Run 64 non-socket unit/integration test suites (599 tests)
 pnpm test:socket   # Run 5 real UDS / dual-port / accept_entry smoke suites (12 tests)
 ```
 
