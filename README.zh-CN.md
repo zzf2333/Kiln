@@ -86,8 +86,8 @@
 
 从 GitHub Releases 下载对应平台安装包（内置 Electron Node 运行时直接运行捆绑的 `kiln-runtime/{kiln-cli.mjs,kiln-mcp.mjs,public/}`，无需本机预装 Node.js / Bun，并在托盘菜单内置「安装 `kiln` 终端命令」入口）：
 
-- **macOS**：`Kiln-v<ver>-darwin-arm64.dmg` / `Kiln-v<ver>-darwin-x64.dmg`
-- **Windows x64**：`Kiln-v<ver>-windows-x64-setup.exe`（当前用户级安装，无需管理员 UAC）
+- **macOS**：`Kiln-v<ver>-darwin-arm64.dmg` / `Kiln-v<ver>-darwin-x64.dmg`（当前预发布包采用 ad-hoc 签名封条、尚未接入 Apple Developer ID 公证；拖入 `/Applications` 后首次打开可执行 `xattr -cr /Applications/Kiln.app` 或在「系统设置 → 隐私与安全性」中放行）
+- **Windows x64**：`Kiln-v<ver>-windows-x64-setup.exe`（当前用户级 NSIS 安装器，无需管理员 UAC；由 `.github/workflows/release.yml` Windows 云端构建流程产出）
 
 ### 方式 2：零依赖单文件 CLI 一键脚本
 
@@ -104,9 +104,11 @@
 
 ### 方式 3：Homebrew Tap（macOS / Linux）
 
+> 随正式发版将 [`packaging/homebrew/`](packaging/homebrew/Formula/kiln.rb) 模板同步推送至 `zzf2333/homebrew-tap` 后生效（`.dmg` 公证完成前 Cask 需加 `--no-quarantine`）。
+
 ```sh
-brew install zzf2333/tap/kiln            # 零 Node 单文件 CLI（kiln / kl）
-brew install --cask zzf2333/tap/kiln-app # macOS 菜单栏桌面应用（公证 DMG 发布后启用）
+brew install zzf2333/tap/kiln                             # 零 Node 单文件 CLI（kiln / kl）
+brew install --cask --no-quarantine zzf2333/tap/kiln-app  # macOS 菜单栏桌面应用
 ```
 
 ### 方式 4：源码构建与本地开发
@@ -118,7 +120,7 @@ pnpm install       # 安装 Monorepo 全部工作区依赖（零 C++ 原生编�
 pnpm check         # Oxfmt 格式检查 + Oxlint (typeAware/typeCheck) + tsrs 类型校验
 pnpm build         # 构建全部分包、Web 工作台与 Electron runtime/
 pnpm typecheck     # 全仓 TypeScript 7 类型检查
-pnpm test          # 运行全部 58 组（547 条）非 Socket 单元与集成测试
+pnpm test          # 运行全部 63 组（591 条）非 Socket 单元与集成测试
 pnpm test:socket   # 运行 5 组（12 条）真实 Socket / 双端口 / accept_entry 冒烟测试
 ```
 
@@ -164,17 +166,20 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 | 命令                                                                                                                                    | 用途说明                                                                                                  |
 | :-------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
 | `kiln up [--port <port>] [--host <host>] [--foreground] [--kiln-home <dir>] [--paseo-url <url>] [--no-paseo]`                           | 幂等启动 `kilnd` 守护进程                                                                                 |
-| `kiln down`                                                                                                                             | 优先经本地 IPC `POST /rpc/shutdown` 优雅停止托管中的 `kilnd`                                              |
+| `kiln down [--kiln-home <dir>]`                                                                                                         | 优先经本地 IPC `POST /rpc/shutdown` 优雅停止托管中的 `kilnd`                                              |
 | `kiln open [--port <port>] [--host <host>]`                                                                                             | 在系统默认浏览器打开工作台                                                                                |
 | `kiln status [--port <port>] [--host <host>] [--json]`                                                                                  | 查看在跑任务、待决事项、草稿与费用快照                                                                    |
-| `kiln space <list\|add [path]\|rm <id>> [...]`                                                                                          | 列出、自动探测登记或移除项目空间                                                                          |
 | `kiln draft "<idea>" [--space <id>] [--priority <P0\|P1\|P2\|P3>] [--track <L1\|L2>] [--mode <git_worktree\|host_scoped\|scratch_dir>]` | 终端速记丢入任务草稿卡                                                                                    |
 | `kiln decide [task-id] [--option <id>] [--decision <id>] [--rationale <text>] [--apply-ledger]`                                         | 在终端查看或拍板待决决策                                                                                  |
+| `kiln rm <task-id> [--purge-usage] [--json]`                                                                                            | 安全删除非运行中任务（默认保留账单统计，加 `--purge-usage` 一并清理）                                     |
+| `kiln space <list\|add [path]\|rm <id>> [...]`                                                                                          | 列出、自动探测登记或移除项目空间                                                                          |
 | `kiln remote <status\|enable\|disable\|pair\|devices\|revoke\|tailscale> [...]`                                                         | 管理 `:4311` 远程访问开关、配对挑战、设备列表与即时吊销                                                   |
 | `kiln doctor [--json]`                                                                                                                  | 巡检运行环境、Git/APFS、Agent 探测与服务状态                                                              |
 | `kiln service <install\|uninstall\|status>`                                                                                             | 显式安装或清理系统用户级开机自启（macOS `LaunchAgent` / Linux `systemd --user` / Windows `HKCU\...\Run`） |
 | `kiln uninstall [--purge-data]`                                                                                                         | 停止服务、清除自启并巡检工作树（默认保留 `~/.kiln` 数据，加 `--purge-data` 一并清理）                     |
 | `kiln -h, --help` / `kiln -v, --version`                                                                                                | 打印帮助或当前版本号（`0.0.8`）                                                                           |
+
+> 说明：上述全部子命令均支持 `--kiln-home <dir>`（也可前置为 `kiln --kiln-home <dir> <command>`），并在发现端口被其他实例占用时自动隔离防串台。
 
 ---
 
