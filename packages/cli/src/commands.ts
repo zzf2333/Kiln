@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -212,7 +212,7 @@ const GLOBAL_HELP = [
   "Kiln CLI (kiln / kl)",
   "",
   "Usage:",
-  "  kiln <command> [options]",
+  "  kiln [--kiln-home <dir>] <command> [options]",
   "",
   "Commands:",
   "  up [--port <port>] [--host <host>] [--foreground]  Start kilnd (idempotent)",
@@ -233,41 +233,43 @@ const GLOBAL_HELP = [
   "  uninstall [--purge-data]                           Stop daemon, remove service, inspect worktrees",
   "",
   "Global options:",
-  "  -h, --help       Show help",
-  "  -v, --version    Show CLI version",
+  "  --kiln-home <dir>  Override KILN_HOME data directory for any subcommand",
+  "  -h, --help         Show help",
+  "  -v, --version      Show CLI version",
 ].join("\n");
 
 const COMMAND_HELP: Record<string, string> = {
   up: "Usage: kiln up [--port <port>] [--host <host>] [--kiln-home <dir>] [--foreground] [--paseo-url <url>] [--no-paseo]",
   down: "Usage: kiln down [--kiln-home <dir>]",
-  open: "Usage: kiln open [--port <port>] [--host <host>]",
-  status: "Usage: kiln status [--port <port>] [--host <host>] [--json]",
+  open: "Usage: kiln open [--port <port>] [--host <host>] [--kiln-home <dir>]",
+  status: "Usage: kiln status [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
   draft:
-    'Usage: kiln draft "<idea>" [--id <id>] [--space <id>] [--priority <P0|P1|P2|P3>] [--track <L1|L2>] [--mode <git_worktree|host_scoped|scratch_dir>] [--port <port>] [--host <host>]',
+    'Usage: kiln draft "<idea>" [--id <id>] [--space <id>] [--priority <P0|P1|P2|P3>] [--track <L1|L2>] [--mode <git_worktree|host_scoped|scratch_dir>] [--port <port>] [--host <host>] [--kiln-home <dir>]',
   decide:
-    "Usage: kiln decide [task-id] [--option <id>] [--decision <id>] [--rationale <text>] [--apply-ledger] [--port <port>] [--host <host>]",
+    "Usage: kiln decide [task-id] [--option <id>] [--decision <id>] [--rationale <text>] [--apply-ledger] [--port <port>] [--host <host>] [--kiln-home <dir>]",
   space: [
     "Usage:",
-    "  kiln space list [--port <port>] [--host <host>] [--json]",
-    "  kiln space add [path] [--id <id>] [--name <name>] [--branch <branch>] [--accept-cmd <cmd>] [--copy-untracked <csv>] [--clone-deps <csv>] [--port <port>] [--host <host>] [--json]",
-    "  kiln space rm <id> [--port <port>] [--host <host>]",
+    "  kiln space list [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln space add [path] [--id <id>] [--name <name>] [--branch <branch>] [--accept-cmd <cmd>] [--copy-untracked <csv>] [--clone-deps <csv>] [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln space rm <id> [--port <port>] [--host <host>] [--kiln-home <dir>]",
   ].join("\n"),
   remote: [
     "Usage:",
-    "  kiln remote status [--port <port>] [--host <host>] [--json]",
-    "  kiln remote enable [--remote-port <port>] [--public-url <url>] [--keep-awake-ac] [--port <port>] [--host <host>] [--json]",
-    "  kiln remote disable [--port <port>] [--host <host>] [--json]",
-    "  kiln remote pair [--port <port>] [--host <host>] [--json]",
-    "  kiln remote devices [--port <port>] [--host <host>] [--json]",
-    "  kiln remote revoke <device-id> [--port <port>] [--host <host>] [--json]",
-    "  kiln remote revoke --all [--port <port>] [--host <host>] [--json]",
-    "  kiln remote tailscale [--port <port>] [--host <host>] [--json]",
+    "  kiln remote status [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln remote enable [--remote-port <port>] [--public-url <url>] [--keep-awake-ac] [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln remote disable [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln remote pair [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln remote devices [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln remote revoke <device-id> [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln remote revoke --all [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+    "  kiln remote tailscale [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
   ].join("\n"),
-  doctor: "Usage: kiln doctor [--port <port>] [--host <host>] [--json]",
-  rm: "Usage: kiln rm <task-id> [--purge-usage] [--port <port>] [--host <host>] [--json]",
+  doctor: "Usage: kiln doctor [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+  rm: "Usage: kiln rm <task-id> [--purge-usage] [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
   service:
-    "Usage: kiln service <install|uninstall|status> [--platform <darwin|linux|win32>] [--label <label>] [--service-name <name>]",
-  uninstall: "Usage: kiln uninstall [--purge-data] [--platform <darwin|linux|win32>]",
+    "Usage: kiln service <install|uninstall|status> [--platform <darwin|linux|win32>] [--label <label>] [--service-name <name>] [--kiln-home <dir>]",
+  uninstall:
+    "Usage: kiln uninstall [--purge-data] [--platform <darwin|linux|win32>] [--kiln-home <dir>]",
 };
 
 function createOutputCollector(options: CliRuntimeOptions): {
@@ -416,6 +418,81 @@ function parsePlatformFlag(
   return rawPlatform;
 }
 
+function computeKilnInstanceId(kilnHome: string): string {
+  return createHash("sha256").update(path.resolve(kilnHome)).digest("hex").slice(0, 12);
+}
+
+function applyCliKilnHomeOverride(
+  options: CliRuntimeOptions,
+  flagValue: string | undefined,
+  helpText?: string,
+): CliRuntimeOptions {
+  if (flagValue === undefined) {
+    return options;
+  }
+  if (flagValue.trim().length === 0) {
+    throw new CliUsageError("--kiln-home cannot be empty", helpText);
+  }
+  return { ...options, kilnHome: flagValue };
+}
+
+function extractLeadingKilnHomeFlag(argv: readonly string[]): {
+  argv: readonly string[];
+  kilnHomeFlag?: string;
+} {
+  if (argv.length === 0 || argv[0] === "__mcp") {
+    return { argv };
+  }
+  const rest = [...argv];
+  let kilnHomeFlag: string | undefined;
+  while (rest.length > 0) {
+    const token = rest[0]!;
+    if (token === "--kiln-home") {
+      if (rest.length < 2 || rest[1]!.startsWith("-")) {
+        throw new CliUsageError("Option '--kiln-home <dir>' argument missing", GLOBAL_HELP);
+      }
+      const value = rest[1]!;
+      if (value.trim().length === 0) {
+        throw new CliUsageError("--kiln-home cannot be empty", GLOBAL_HELP);
+      }
+      kilnHomeFlag = value;
+      rest.splice(0, 2);
+      continue;
+    }
+    if (token.startsWith("--kiln-home=")) {
+      const value = token.slice("--kiln-home=".length);
+      if (value.trim().length === 0) {
+        throw new CliUsageError("--kiln-home cannot be empty", GLOBAL_HELP);
+      }
+      kilnHomeFlag = value;
+      rest.splice(0, 1);
+      continue;
+    }
+    break;
+  }
+  return {
+    argv: rest,
+    ...(kilnHomeFlag !== undefined ? { kilnHomeFlag } : {}),
+  };
+}
+
+async function resolveTargetDaemonRunning(
+  options: CliRuntimeOptions,
+  kilnHome: string,
+  baseUrl: string,
+  fetchImpl: typeof fetch,
+): Promise<{ explicitRunning: boolean | null; foreignInstanceId?: string }> {
+  if (options.isDaemonRunning) {
+    return { explicitRunning: await options.isDaemonRunning() };
+  }
+  const health = await probeHealth(fetchImpl, baseUrl);
+  const expectedId = computeKilnInstanceId(kilnHome);
+  if (health.ok && health.instance_id && health.instance_id !== expectedId) {
+    return { explicitRunning: false, foreignInstanceId: health.instance_id };
+  }
+  return { explicitRunning: null };
+}
+
 function buildServiceOptions(
   options: CliRuntimeOptions,
   platformOverride?: SupportedServicePlatform | NodeJS.Platform,
@@ -454,7 +531,9 @@ async function fetchWithTimeout(
 async function probeHealth(
   fetchImpl: typeof fetch,
   baseUrl: string,
-): Promise<{ ok: true; pid: number | null; version?: string } | { ok: false }> {
+): Promise<
+  { ok: true; pid: number | null; version?: string; instance_id?: string } | { ok: false }
+> {
   try {
     const res = await fetchWithTimeout(
       fetchImpl,
@@ -469,6 +548,7 @@ async function probeHealth(
       ok?: unknown;
       pid?: unknown;
       version?: unknown;
+      instance_id?: unknown;
     };
     if (json.ok !== true) {
       return { ok: false };
@@ -477,6 +557,7 @@ async function probeHealth(
       ok: true,
       pid: typeof json.pid === "number" ? json.pid : null,
       ...(typeof json.version === "string" ? { version: json.version } : {}),
+      ...(typeof json.instance_id === "string" ? { instance_id: json.instance_id } : {}),
     };
   } catch {
     return { ok: false };
@@ -625,12 +706,17 @@ async function fetchStatusSummary(
   }
 
   const body = (await res.json()) as {
+    instanceId?: unknown;
     tasks?: StatusTaskSummary[];
     pendingDecisions?: PendingDecision[];
     drafts?: DraftCard[];
     usage?: UsageSnapshot;
     runningCount?: number;
   };
+
+  if (typeof body.instanceId === "string" && body.instanceId !== computeKilnInstanceId(kilnHome)) {
+    return { ok: true, summary: readOfflineStatusSummary(kilnHome, baseUrl, now) };
+  }
 
   return {
     ok: true,
@@ -796,10 +882,12 @@ async function handleUp(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
-  const kilnHome = resolveCliKilnHome({
-    ...options,
-    ...(parsed.values["kiln-home"] !== undefined ? { kilnHome: parsed.values["kiln-home"] } : {}),
-  });
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.up,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const allowZeroPort = Boolean(parsed.values.foreground) || Boolean(options.spawnDaemon);
   const port = parsePortValue(
@@ -821,7 +909,19 @@ async function handleUp(
   const pidFile = resolveKilnPidPath(kilnHome);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  const explicitRunning = options.isDaemonRunning ? await options.isDaemonRunning() : null;
+  const targetDaemon = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
+  if (targetDaemon.foreignInstanceId) {
+    io.err(
+      `Port ${port} on ${host} is already occupied by another kilnd instance (${targetDaemon.foreignInstanceId}); pass --port <port> for KILN_HOME ${kilnHome}.`,
+    );
+    return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
+  }
+  const explicitRunning = targetDaemon.explicitRunning;
 
   if (explicitRunning !== false) {
     const health = await probeHealth(fetchImpl, baseUrl);
@@ -1111,10 +1211,12 @@ async function handleDown(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
-  const kilnHome = resolveCliKilnHome({
-    ...options,
-    ...(parsed.values["kiln-home"] !== undefined ? { kilnHome: parsed.values["kiln-home"] } : {}),
-  });
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.down,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const res = await stopManagedDaemon({
     kilnHome,
     platform: options.platform,
@@ -1151,6 +1253,7 @@ async function handleOpen(
     options: {
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -1162,9 +1265,28 @@ async function handleOpen(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.open,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
   const url = buildBaseUrl(host, port);
+  const fetchImpl = overriddenOptions.fetchImpl ?? globalThis.fetch;
+  const targetDaemon = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    url,
+    fetchImpl,
+  );
+  if (targetDaemon.foreignInstanceId) {
+    io.err(
+      `kilnd at ${url} belongs to another KILN_HOME instance (${targetDaemon.foreignInstanceId}); pass --port <port> for KILN_HOME ${kilnHome}.`,
+    );
+    return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
+  }
   const platform = options.platform ?? process.platform;
 
   if (options.openUrl) {
@@ -1212,6 +1334,7 @@ async function handleStatus(
     options: {
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -1224,13 +1347,18 @@ async function handleStatus(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
-  const kilnHome = resolveCliKilnHome(options);
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.status,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
   const baseUrl = buildBaseUrl(host, port);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  const statusRes = await fetchStatusSummary(options, kilnHome, baseUrl, fetchImpl);
+  const statusRes = await fetchStatusSummary(overriddenOptions, kilnHome, baseUrl, fetchImpl);
   if (!statusRes.ok) {
     io.err(statusRes.error);
     return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
@@ -1265,6 +1393,7 @@ async function handleDraft(
       mode: { type: "string", short: "m" },
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -1275,6 +1404,12 @@ async function handleDraft(
     io.out(COMMAND_HELP.draft!);
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
+
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.draft,
+  );
 
   if (parsed.positionals.length !== 1) {
     throw new CliUsageError("draft requires exactly one <idea> argument", COMMAND_HELP.draft);
@@ -1324,13 +1459,18 @@ async function handleDraft(
     );
   }
 
-  const kilnHome = resolveCliKilnHome(options);
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
   const baseUrl = buildBaseUrl(host, port);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  const explicitRunning = options.isDaemonRunning ? await options.isDaemonRunning() : null;
+  const { explicitRunning } = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
 
   if (explicitRunning !== false) {
     let res: Response | null = null;
@@ -1430,6 +1570,7 @@ async function handleDecide(
       "apply-ledger": { type: "boolean", default: false },
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -1454,14 +1595,19 @@ async function handleDecide(
       ? parseSafeCliSegment(rawTaskId, "taskId", COMMAND_HELP.decide)
       : undefined;
 
-  const kilnHome = resolveCliKilnHome(options);
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.decide,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
   const baseUrl = buildBaseUrl(host, port);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
   if (parsed.values.option === undefined) {
-    const statusRes = await fetchStatusSummary(options, kilnHome, baseUrl, fetchImpl);
+    const statusRes = await fetchStatusSummary(overriddenOptions, kilnHome, baseUrl, fetchImpl);
     if (!statusRes.ok) {
       io.err(statusRes.error);
       return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
@@ -1505,6 +1651,19 @@ async function handleDecide(
   const optionId = parsed.values.option.trim();
   if (optionId.length === 0) {
     throw new CliUsageError("--option cannot be empty", COMMAND_HELP.decide);
+  }
+
+  const targetDaemon = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
+  if (targetDaemon.foreignInstanceId) {
+    io.err(
+      `kilnd at ${baseUrl} belongs to another KILN_HOME instance (${targetDaemon.foreignInstanceId}); pass --port <port> for --kiln-home ${kilnHome}.`,
+    );
+    return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
   let taskRes: Response;
@@ -1636,6 +1795,7 @@ async function handleSpace(
       "clone-deps": { type: "string" },
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -1653,12 +1813,22 @@ async function handleSpace(
     throw new CliUsageError("space requires a subcommand: list, add, or rm", COMMAND_HELP.space);
   }
 
-  const kilnHome = resolveCliKilnHome(options);
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.space,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
   const baseUrl = buildBaseUrl(host, port);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const explicitRunning = options.isDaemonRunning ? await options.isDaemonRunning() : null;
+  const { explicitRunning } = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
 
   if (subcommand === "list") {
     if (parsed.positionals.length > 1) {
@@ -1934,6 +2104,7 @@ async function handleRm(
       "purge-usage": { type: "boolean", default: false },
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -1952,12 +2123,22 @@ async function handleRm(
   const taskId = parseSafeCliSegment(parsed.positionals[0]!, "taskId", COMMAND_HELP.rm);
   const purgeUsage = Boolean(parsed.values["purge-usage"]);
 
-  const kilnHome = resolveCliKilnHome(options);
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.rm,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
   const baseUrl = buildBaseUrl(host, port);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const explicitRunning = options.isDaemonRunning ? await options.isDaemonRunning() : null;
+  const { explicitRunning } = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
 
   if (explicitRunning !== false) {
     let res: Response | null = null;
@@ -2091,6 +2272,7 @@ async function handleRemote(
     options: {
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       "remote-port": { type: "string" },
       "public-url": { type: "string" },
       "keep-awake-ac": { type: "boolean", default: false },
@@ -2115,10 +2297,29 @@ async function handleRemote(
     );
   }
 
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.remote,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
   const baseUrl = buildBaseUrl(host, port);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+
+  const targetDaemon = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
+  if (targetDaemon.foreignInstanceId) {
+    io.err(
+      `kilnd at ${baseUrl} belongs to another KILN_HOME instance (${targetDaemon.foreignInstanceId}); pass --port <port> for KILN_HOME ${kilnHome}.`,
+    );
+    return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
+  }
 
   if (subcommand === "status") {
     if (parsed.positionals.length !== 1) {
@@ -2762,6 +2963,7 @@ async function handleDoctor(
     options: {
       port: { type: "string", short: "p" },
       host: { type: "string" },
+      "kiln-home": { type: "string" },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -2774,6 +2976,12 @@ async function handleDoctor(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.doctor,
+  );
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
   const platform = options.platform ?? process.platform;
   const host = parseHostValue(parsed.values.host, options.host);
   const port = parsePortValue(parsed.values.port, options.port ?? DEFAULT_KILND_PORT, false);
@@ -2876,15 +3084,26 @@ async function handleDoctor(
   }
 
   let kilndOnline = false;
-  const explicitRunning = options.isDaemonRunning ? await options.isDaemonRunning() : null;
+  const { explicitRunning, foreignInstanceId } = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
   if (explicitRunning === false) {
     checks.push({
       id: "kilnd",
       ok: false,
       required: false,
       status: "warn",
-      detail: `kilnd is offline (${baseUrl})`,
-      meta: { running: false, baseUrl },
+      detail: foreignInstanceId
+        ? `kilnd at ${baseUrl} belongs to another KILN_HOME instance (${foreignInstanceId})`
+        : `kilnd is offline (${baseUrl})`,
+      meta: {
+        running: false,
+        baseUrl,
+        ...(foreignInstanceId ? { foreignInstanceId } : {}),
+      },
     });
   } else {
     const health = await probeHealth(fetchImpl, baseUrl);
@@ -2906,12 +3125,10 @@ async function handleDoctor(
   }
 
   checks.push(await checkDoctorPaseo(fetchImpl, baseUrl, kilndOnline));
-  checks.push(
-    await checkDoctorProviders(fetchImpl, baseUrl, kilndOnline, resolveCliKilnHome(options)),
-  );
+  checks.push(await checkDoctorProviders(fetchImpl, baseUrl, kilndOnline, kilnHome));
 
   if (platform === "darwin" || platform === "linux" || platform === "win32") {
-    const svc = getServiceStatus(buildServiceOptions(options, platform));
+    const svc = getServiceStatus(buildServiceOptions(overriddenOptions, platform));
     checks.push({
       id: "service",
       ok: true,
@@ -2967,6 +3184,7 @@ async function handleService(
       platform: { type: "string" },
       label: { type: "string" },
       "service-name": { type: "string" },
+      "kiln-home": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -2985,10 +3203,15 @@ async function handleService(
     );
   }
 
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.service,
+  );
   const action = parsed.positionals[0]!;
   const platformOverride = parsePlatformFlag(parsed.values.platform, options.platform);
   const serviceOptions: ServiceOptions = {
-    ...buildServiceOptions(options, platformOverride),
+    ...buildServiceOptions(overriddenOptions, platformOverride),
     ...(parsed.values.label !== undefined ? { label: parsed.values.label } : {}),
     ...(parsed.values["service-name"] !== undefined
       ? { serviceName: parsed.values["service-name"] }
@@ -3037,6 +3260,7 @@ async function handleUninstall(
     options: {
       "purge-data": { type: "boolean", default: false },
       platform: { type: "string" },
+      "kiln-home": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -3048,9 +3272,14 @@ async function handleUninstall(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
+  const overriddenOptions = applyCliKilnHomeOverride(
+    options,
+    parsed.values["kiln-home"],
+    COMMAND_HELP.uninstall,
+  );
   const platformOverride = parsePlatformFlag(parsed.values.platform, options.platform);
   const result = await runUninstall({
-    ...buildServiceOptions(options, platformOverride),
+    ...buildServiceOptions(overriddenOptions, platformOverride),
     socketPath: options.socketPath,
     purgeData: parsed.values["purge-data"],
     stopDaemon: options.stopDaemon,
@@ -3230,11 +3459,24 @@ export async function runCli(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
+  let effectiveArgs = argv;
   try {
-    const first = argv[0]!;
+    const extracted = extractLeadingKilnHomeFlag(argv);
+    effectiveArgs = extracted.argv;
+    const effectiveOptions =
+      extracted.kilnHomeFlag !== undefined
+        ? { ...options, kilnHome: extracted.kilnHomeFlag }
+        : options;
+
+    if (effectiveArgs.length === 0) {
+      io.out(GLOBAL_HELP);
+      return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
+    }
+
+    const first = effectiveArgs[0]!;
     if (first.startsWith("-")) {
       const top = parseArgs({
-        args: [...argv],
+        args: [...effectiveArgs],
         options: {
           help: { type: "boolean", short: "h", default: false },
           version: { type: "boolean", short: "v", default: false },
@@ -3255,37 +3497,37 @@ export async function runCli(
       return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
     }
 
-    const [command, ...rest] = argv;
+    const [command, ...rest] = effectiveArgs;
     switch (command) {
       case "__mcp":
-        return await handleInternalMcp(rest, options, io);
+        return await handleInternalMcp(rest, effectiveOptions, io);
       case "help":
         io.out(GLOBAL_HELP);
         return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
       case "up":
-        return await handleUp(rest, options, io);
+        return await handleUp(rest, effectiveOptions, io);
       case "down":
-        return await handleDown(rest, options, io);
+        return await handleDown(rest, effectiveOptions, io);
       case "open":
-        return await handleOpen(rest, options, io);
+        return await handleOpen(rest, effectiveOptions, io);
       case "status":
-        return await handleStatus(rest, options, io);
+        return await handleStatus(rest, effectiveOptions, io);
       case "draft":
-        return await handleDraft(rest, options, io);
+        return await handleDraft(rest, effectiveOptions, io);
       case "decide":
-        return await handleDecide(rest, options, io);
+        return await handleDecide(rest, effectiveOptions, io);
       case "rm":
-        return await handleRm(rest, options, io);
+        return await handleRm(rest, effectiveOptions, io);
       case "space":
-        return await handleSpace(rest, options, io);
+        return await handleSpace(rest, effectiveOptions, io);
       case "remote":
-        return await handleRemote(rest, options, io);
+        return await handleRemote(rest, effectiveOptions, io);
       case "doctor":
-        return await handleDoctor(rest, options, io);
+        return await handleDoctor(rest, effectiveOptions, io);
       case "service":
-        return await handleService(rest, options, io);
+        return await handleService(rest, effectiveOptions, io);
       case "uninstall":
-        return await handleUninstall(rest, options, io);
+        return await handleUninstall(rest, effectiveOptions, io);
       default:
         throw new CliUsageError(`Unknown command "${command}"`, GLOBAL_HELP);
     }
@@ -3306,7 +3548,8 @@ export async function runCli(
       typeof (err as { code: unknown }).code === "string" &&
       (err as { code: string }).code.startsWith("ERR_PARSE_ARGS_")
     ) {
-      const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : undefined;
+      const command =
+        effectiveArgs[0] && !effectiveArgs[0].startsWith("-") ? effectiveArgs[0] : undefined;
       const help = command && COMMAND_HELP[command] ? COMMAND_HELP[command] : GLOBAL_HELP;
       io.err(err instanceof Error ? err.message : String(err));
       io.err("");

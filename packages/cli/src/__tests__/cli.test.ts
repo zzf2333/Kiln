@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -2152,5 +2153,145 @@ describe("@kiln/cli", () => {
     expect(probedPids).toEqual([424242]);
     expect(res.stdout).toContain("Removed stale kilnd.pid (PID 424242 not running).");
     expect(fs.existsSync(path.join(isolatedHome, "run", "kilnd.pid"))).toBe(false);
+  });
+
+  it("GA-006: supports --kiln-home across all subcommands (including leading global flag) and isolates foreign daemon instance_id on default port", async () => {
+    const tmpRoot = makeTempDir("kiln-cli-global-home-");
+    tempDirs.push(tmpRoot);
+    const homeA = path.join(tmpRoot, "home-a");
+    const homeB = path.join(tmpRoot, "home-b");
+    fs.mkdirSync(homeA, { recursive: true });
+    fs.mkdirSync(homeB, { recursive: true });
+    const idA = createHash("sha256").update(path.resolve(homeA)).digest("hex").slice(0, 12);
+
+    // 1. Offline isolated draft -> status -> rm using trailing & leading --kiln-home against a foreign running daemon (homeA)
+    const foreignFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : (input as Request).url;
+      if (url.endsWith("/api/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pid: 99999,
+            version: "0.0.8",
+            instance_id: idA,
+            mode: "local",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/bootstrap")) {
+        return new Response(
+          JSON.stringify({
+            instanceId: idA,
+            tasks: [{ id: "t-foreign", title: "Foreign task" }],
+            pendingDecisions: [],
+            drafts: [],
+            runningCount: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected_foreign_call" }), { status: 500 });
+    }) as typeof fetch;
+
+    const draftRes = await runCli(
+      ["draft", "HomeB local idea", "--mode", "scratch_dir", "--kiln-home", homeB],
+      { fetchImpl: foreignFetch },
+    );
+    expect(draftRes.exitCode).toBe(0);
+    expect((draftRes.data as { mode: string }).mode).toBe("offline");
+
+    const statusLeadingRes = await runCli(["--kiln-home", homeB, "status", "--json"], {
+      fetchImpl: foreignFetch,
+    });
+    expect(statusLeadingRes.exitCode).toBe(0);
+    const statusData = statusLeadingRes.data as {
+      daemon: string;
+      drafts: Array<{ title: string }>;
+      tasks: Array<{ id: string }>;
+    };
+    expect(statusData.daemon).toBe("offline");
+    expect(statusData.drafts.map((d) => d.title)).toEqual(["HomeB local idea"]);
+    expect(statusData.tasks).toEqual([]);
+
+    // 2. up with explicit --kiln-home homeB fails loudly when port is occupied by homeA
+    const upConflict = await runCli(["up", "--kiln-home", homeB], {
+      fetchImpl: foreignFetch,
+    });
+    expect(upConflict.exitCode).toBe(1);
+    expect(upConflict.stderr).toContain(idA);
+
+    // 3. rm, space, doctor, uninstall accept --kiln-home safely
+    const docRes = await runCli(["doctor", "--kiln-home", homeB, "--json"], {
+      fetchImpl: foreignFetch,
+    });
+    expect(
+      (
+        docRes.data as {
+          checks: Array<{ id: string; status: string; meta?: { foreignInstanceId?: string } }>;
+        }
+      ).checks.find((c) => c.id === "kilnd")?.meta?.foreignInstanceId,
+    ).toBe(idA);
+
+    const spaceListRes = await runCli(["space", "list", "--kiln-home", homeB, "--json"], {
+      fetchImpl: foreignFetch,
+    });
+    expect(spaceListRes.exitCode).toBe(0);
+    expect((spaceListRes.data as { spaces: unknown[] }).spaces).toEqual([]);
+
+    const rmMissRes = await runCli(["rm", "t-missing", "--kiln-home", homeB], {
+      fetchImpl: foreignFetch,
+    });
+    expect(rmMissRes.exitCode).toBe(1);
+    expect(rmMissRes.stderr).toContain('Task "t-missing" does not exist');
+
+    const svcStatusRes = await runCli(
+      ["service", "status", "--platform", "darwin", "--kiln-home", homeB],
+      { homeDir: tmpRoot },
+    );
+    expect(svcStatusRes.exitCode).toBe(0);
+
+    const uninstallRes = await runCli(["uninstall", "--platform", "darwin", "--kiln-home", homeB], {
+      homeDir: tmpRoot,
+      isDaemonRunning: () => false,
+    });
+    expect(uninstallRes.exitCode).toBe(0);
+    expect(uninstallRes.stdout).toContain(path.resolve(homeB));
+
+    // 4. KILN_HOME env var (without --kiln-home flag) and `kiln open --kiln-home` also isolate against foreign daemon idA
+    const openedUrls: string[] = [];
+    const openConflict = await runCli(["open", "--kiln-home", homeB], {
+      fetchImpl: foreignFetch,
+      openUrl: (u) => {
+        openedUrls.push(u);
+      },
+    });
+    expect(openConflict.exitCode).toBe(1);
+    expect(openConflict.stderr).toContain(idA);
+    expect(openedUrls).toEqual([]);
+
+    const prevKilnHomeEnv = process.env.KILN_HOME;
+    process.env.KILN_HOME = homeB;
+    try {
+      const envDraftRes = await runCli(["draft", "Env homeB idea", "--mode", "scratch_dir"], {
+        fetchImpl: foreignFetch,
+      });
+      expect(envDraftRes.exitCode).toBe(0);
+      expect((envDraftRes.data as { mode: string }).mode).toBe("offline");
+
+      const envUpConflict = await runCli(["up"], { fetchImpl: foreignFetch });
+      expect(envUpConflict.exitCode).toBe(1);
+      expect(envUpConflict.stderr).toContain(idA);
+
+      const envRmMiss = await runCli(["rm", "t-foreign-missing"], { fetchImpl: foreignFetch });
+      expect(envRmMiss.exitCode).toBe(1);
+      expect(envRmMiss.stderr).toContain('Task "t-foreign-missing" does not exist');
+    } finally {
+      if (prevKilnHomeEnv === undefined) {
+        delete process.env.KILN_HOME;
+      } else {
+        process.env.KILN_HOME = prevKilnHomeEnv;
+      }
+    }
   });
 });
