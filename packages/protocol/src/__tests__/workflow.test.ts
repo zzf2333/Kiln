@@ -23,6 +23,7 @@ import {
   hasCompleteHostTwoPhaseWorkflow,
   nextWorkflowStepAfter,
   normalizeWorkflowBlueprintSafety,
+  resolveStageSessionContinuity,
   resolveTaskWorkflow,
   resolveWorkflowStepAt,
   validateWorkflowBlueprint,
@@ -175,13 +176,15 @@ describe("workflow composable blueprint schemas & helpers", () => {
       expect(noFinalGate.errors.some((e) => e.includes("final_accept_gate"))).toBe(true);
     }
 
-    // 3. Reviewer / Verifier / Advisor must use fresh_context=true and matching role
+    // 3. Verifier / Research must use fresh_context=true and matching role
     const badRoleAndFresh = validateWorkflowBlueprint({
       schema_version: 1,
       preset: "custom",
       steps: [
+        { kind: "agent", stage: "research", role: "worker", fresh_context: false },
         { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
-        { kind: "agent", stage: "review", role: "worker", fresh_context: false },
+        { kind: "gate", stage: "verify", check: "full" },
+        { kind: "agent", stage: "accept", role: "worker", fresh_context: false },
         {
           kind: "command",
           stage: "deliver",
@@ -194,7 +197,7 @@ describe("workflow composable blueprint schemas & helpers", () => {
     });
     expect(badRoleAndFresh.ok).toBe(false);
     if (!badRoleAndFresh.ok) {
-      expect(badRoleAndFresh.errors.length).toBeGreaterThanOrEqual(2);
+      expect(badRoleAndFresh.errors.length).toBeGreaterThanOrEqual(4);
     }
 
     // 4. Nested loop & out-of-range max_rounds rejected by Zod schema
@@ -1066,5 +1069,157 @@ describe("workflow composable blueprint schemas & helpers", () => {
         ],
       }).ok,
     ).toBe(false);
+  });
+
+  it("supports session_continuity on plan/review while enforcing cold isolation on accept/research/test_first_lock", () => {
+    const allowedPersistentPlanAndReview = WorkflowBlueprintSchema.safeParse({
+      schema_version: 1,
+      preset: "custom",
+      steps: [
+        {
+          kind: "agent",
+          stage: "plan",
+          role: "advisor",
+          fresh_context: false,
+          session_continuity: "persistent",
+        },
+        {
+          kind: "agent",
+          stage: "implement",
+          role: "worker",
+          fresh_context: false,
+          session_continuity: "persistent",
+        },
+        { kind: "gate", stage: "verify", check: "full" },
+        {
+          kind: "agent",
+          stage: "review",
+          role: "reviewer",
+          fresh_context: false,
+          session_continuity: "cold",
+        },
+        {
+          kind: "command",
+          stage: "deliver",
+          apply_staged: false,
+          run_deliver_cmd: false,
+          verify_sha256: false,
+          final_accept_gate: false,
+        },
+      ],
+    });
+    expect(allowedPersistentPlanAndReview.success).toBe(true);
+
+    for (const badNode of [
+      {
+        kind: "agent" as const,
+        stage: "accept" as const,
+        role: "verifier" as const,
+        fresh_context: false,
+      },
+      {
+        kind: "agent" as const,
+        stage: "accept" as const,
+        role: "verifier" as const,
+        fresh_context: true,
+        session_continuity: "persistent" as const,
+      },
+      {
+        kind: "agent" as const,
+        stage: "research" as const,
+        role: "advisor" as const,
+        fresh_context: true,
+        session_continuity: "persistent" as const,
+      },
+    ]) {
+      const check = validateWorkflowBlueprint({
+        schema_version: 1,
+        preset: "custom",
+        steps: [
+          ...(badNode.stage === "research" ? [badNode] : []),
+          { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+          { kind: "gate", stage: "verify", check: "full" },
+          ...(badNode.stage === "accept" ? [badNode] : []),
+          {
+            kind: "command",
+            stage: "deliver",
+            apply_staged: false,
+            run_deliver_cmd: false,
+            verify_sha256: false,
+            final_accept_gate: false,
+          },
+        ],
+      });
+      expect(check.ok).toBe(false);
+    }
+
+    const testFirstPersistent = validateWorkflowBlueprint({
+      schema_version: 1,
+      preset: "custom",
+      steps: [
+        {
+          kind: "agent",
+          stage: "implement",
+          role: "worker",
+          fresh_context: true,
+          mode: "test_first_lock",
+          session_continuity: "persistent",
+        },
+        { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+        { kind: "gate", stage: "verify", check: "full" },
+        {
+          kind: "command",
+          stage: "deliver",
+          apply_staged: false,
+          run_deliver_cmd: false,
+          verify_sha256: false,
+          final_accept_gate: false,
+        },
+      ],
+    });
+    expect(testFirstPersistent.ok).toBe(false);
+
+    expect(resolveStageSessionContinuity({ stage: "implement" })).toBe("persistent");
+    expect(resolveStageSessionContinuity({ stage: "implement", escalatedFrom: "fast_fix" })).toBe(
+      "cold",
+    );
+    expect(
+      resolveStageSessionContinuity({
+        stage: "implement",
+        node: {
+          kind: "agent",
+          stage: "implement",
+          role: "worker",
+          fresh_context: true,
+          mode: "test_first_lock",
+        },
+      }),
+    ).toBe("cold");
+    expect(resolveStageSessionContinuity({ stage: "verify" })).toBe("persistent");
+    expect(resolveStageSessionContinuity({ stage: "plan" })).toBe("persistent");
+    expect(resolveStageSessionContinuity({ stage: "review" })).toBe("persistent");
+    expect(
+      resolveStageSessionContinuity({
+        stage: "review",
+        node: {
+          kind: "agent",
+          stage: "review",
+          role: "reviewer",
+          fresh_context: true,
+          session_continuity: "cold",
+        },
+      }),
+    ).toBe("cold");
+    expect(
+      resolveStageSessionContinuity({ stage: "advise", advisorTrigger: "technical_ambiguity" }),
+    ).toBe("persistent");
+    expect(
+      resolveStageSessionContinuity({ stage: "advise", advisorTrigger: "stuck_same_failure" }),
+    ).toBe("cold");
+    expect(
+      resolveStageSessionContinuity({ stage: "advise", advisorTrigger: "review_deadlock" }),
+    ).toBe("cold");
+    expect(resolveStageSessionContinuity({ stage: "accept" })).toBe("cold");
+    expect(resolveStageSessionContinuity({ stage: "research" })).toBe("cold");
   });
 });

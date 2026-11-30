@@ -29,6 +29,8 @@ export const WorkflowNodeBindingSchema = z
 
 export const WorkflowNodeOnFailSchema = z.enum(WORKFLOW_NODE_ON_FAIL_ACTIONS);
 
+export const WorkflowSessionContinuitySchema = z.enum(["persistent", "cold"]);
+
 export const WorkflowAgentNodeSchema = z.object({
   kind: z.literal("agent"),
   id: z.string().trim().min(1).max(64).optional(),
@@ -36,6 +38,7 @@ export const WorkflowAgentNodeSchema = z.object({
   stage: WorkflowAgentStageSchema,
   role: WorkflowAgentRoleSchema,
   fresh_context: z.boolean(),
+  session_continuity: WorkflowSessionContinuitySchema.optional(),
   mode: z.enum(["normal", "dry_run_only", "test_first_lock"]).optional(),
   plan_mode: z.enum(["single", "dual_synthesis"]).optional(),
   roster_role: z.string().min(1).optional(),

@@ -34,6 +34,8 @@ export interface WorkflowNodeBinding {
 export const WORKFLOW_NODE_ON_FAIL_ACTIONS = ["loop_back", "continue"] as const;
 export type WorkflowNodeOnFail = (typeof WORKFLOW_NODE_ON_FAIL_ACTIONS)[number];
 
+export type WorkflowSessionContinuity = "persistent" | "cold";
+
 export interface WorkflowAgentNode {
   kind: "agent";
   id?: string;
@@ -41,6 +43,7 @@ export interface WorkflowAgentNode {
   stage: WorkflowAgentStage;
   role: WorkflowAgentRole;
   fresh_context: boolean;
+  session_continuity?: WorkflowSessionContinuity;
   mode?: "normal" | "dry_run_only" | "test_first_lock";
   plan_mode?: "single" | "dual_synthesis";
   roster_role?: string;
@@ -710,10 +713,17 @@ export function validateWorkflowBlueprint(
           `Agent node stage "${node.stage}" requires role "${expectedRole}", got "${node.role}"`,
         );
       }
-      if ((expectedRole !== "worker" || node.role !== "worker") && !node.fresh_context) {
-        errors.push(
-          `Stage "${node.stage}" (role "${node.role}") at node[${i}] must run with fresh_context=true`,
-        );
+      const requiresColdIsolation =
+        node.stage === "accept" || node.stage === "research" || node.mode === "test_first_lock";
+      if (node.stage === "accept" || node.stage === "research") {
+        if (!node.fresh_context) {
+          errors.push(
+            `Stage "${node.stage}" (role "${node.role}") at node[${i}] must run with fresh_context=true`,
+          );
+        }
+      }
+      if (requiresColdIsolation && node.session_continuity === "persistent") {
+        errors.push(`Stage "${node.stage}" cannot use session_continuity="persistent"`);
       }
       if (node.plan_mode === "dual_synthesis" && node.stage !== "plan") {
         errors.push(`plan_mode="dual_synthesis" at node[${i}] is only supported on stage "plan"`);
@@ -1564,4 +1574,60 @@ export function describeTaskAcceptanceMode(input: {
     return "none";
   }
   return input.human_accept ? "human_approval" : "none";
+}
+
+export type AdvisorTriggerKind =
+  | "technical_ambiguity"
+  | "stuck_same_failure"
+  | "review_deadlock"
+  | "triage_escalation"
+  | "run_stalled";
+
+/**
+ * Resolves static/structural session continuity for a dispatched stage node:
+ * - `accept` / `research` / `triage` / `deliver` / `intake` / `test_first_lock` / model escalations -> `"cold"`
+ * - `advise` -> `"persistent"` only for `technical_ambiguity` (sharing slot with `plan`), `"cold"` on deadlock/stall triggers
+ * - `implement` / `verify` / `plan` / `review` -> `"persistent"` unless node explicitly opts into `"cold"` (or `fresh_context=true` on worker stages)
+ */
+export function resolveStageSessionContinuity(input: {
+  stage: StageId;
+  node?: WorkflowAtomicNode | null;
+  escalatedFrom?: string;
+  advisorTrigger?: AdvisorTriggerKind;
+}): WorkflowSessionContinuity {
+  const { stage, node, escalatedFrom, advisorTrigger } = input;
+  const agentNode = node?.kind === "agent" ? node : null;
+
+  switch (stage) {
+    case "accept":
+    case "research":
+    case "triage":
+    case "deliver":
+    case "intake":
+      return "cold";
+    case "implement":
+      if (
+        escalatedFrom !== undefined ||
+        agentNode?.mode === "test_first_lock" ||
+        agentNode?.fresh_context === true ||
+        agentNode?.session_continuity === "cold"
+      ) {
+        return "cold";
+      }
+      return "persistent";
+    case "verify":
+      if (agentNode?.session_continuity === "cold" || agentNode?.fresh_context === true) {
+        return "cold";
+      }
+      return "persistent";
+    case "plan":
+      return agentNode?.session_continuity === "cold" ? "cold" : "persistent";
+    case "advise":
+      if (advisorTrigger !== undefined && advisorTrigger !== "technical_ambiguity") {
+        return "cold";
+      }
+      return "persistent";
+    case "review":
+      return agentNode?.session_continuity === "cold" ? "cold" : "persistent";
+  }
 }
