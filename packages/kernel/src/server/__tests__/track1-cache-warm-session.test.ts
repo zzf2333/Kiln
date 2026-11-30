@@ -1181,17 +1181,37 @@ describe("Track 1: B1 layered HANDOFF, B2 warm session reuse & sessionKey MCP au
       "t-labeled-warm waiting for deliver approval",
     );
     expect(implTurn).toBe(2);
-    expect(
-      fakeBackend
-        .getRecordedSpecs()
-        .filter((s) => s.taskId === "t-labeled-warm" && s.role === "worker"),
-    ).toHaveLength(1);
-    expect(fakeBackend.getRecordedSends()).toHaveLength(1);
+    const workerSpecs = fakeBackend
+      .getRecordedSpecs()
+      .filter((s) => s.taskId === "t-labeled-warm" && s.role === "worker");
+    const reviewerSpecs = fakeBackend
+      .getRecordedSpecs()
+      .filter((s) => s.taskId === "t-labeled-warm" && s.role === "reviewer");
+    expect(workerSpecs).toHaveLength(1);
+    expect(reviewerSpecs).toHaveLength(1);
+    const recordedSends = fakeBackend.getRecordedSends();
+    expect(recordedSends).toHaveLength(2);
+    const impl1Meta = readYamlOptional(
+      server.store.paths.runYaml("t-labeled-warm", "001-implement"),
+      RunMetaSchema,
+    );
+    const rev1Meta = readYamlOptional(
+      server.store.paths.runYaml("t-labeled-warm", "002-review"),
+      RunMetaSchema,
+    );
     const impl2Meta = readYamlOptional(
       server.store.paths.runYaml("t-labeled-warm", "003-implement"),
       RunMetaSchema,
     );
+    const rev2Meta = readYamlOptional(
+      server.store.paths.runYaml("t-labeled-warm", "004-review"),
+      RunMetaSchema,
+    );
     expect(impl2Meta?.session_reused).toBe(true);
+    expect(rev2Meta?.session_reused).toBe(true);
+    expect(impl1Meta?.session_ref.sessionId).not.toBe(rev1Meta?.session_ref.sessionId);
+    expect(recordedSends[0]!.sessionRef.sessionId).toBe(impl1Meta?.session_ref.sessionId);
+    expect(recordedSends[1]!.sessionRef.sessionId).toBe(rev1Meta?.session_ref.sessionId);
   });
 
   it("nudges missing/out-of-scope receipt inside the same Run via backend.send() while preserving active lease", async () => {

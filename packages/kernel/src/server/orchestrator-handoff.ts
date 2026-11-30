@@ -327,6 +327,7 @@ export interface BuildHandoffParams {
   deliverConflictNote?: string;
   previousFailureSummary?: string | null;
   previousReviewSummary?: string | null;
+  cumulativeDiffStat?: string | null;
   previousAcceptSummary?: string | null;
   acceptEnvContext?: AcceptEnvHandoffContext | null;
   implementMode?: "normal" | "dry_run_only" | "test_first_lock";
@@ -573,6 +574,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     deliverConflictNote,
     previousFailureSummary,
     previousReviewSummary,
+    cumulativeDiffStat,
     previousAcceptSummary,
     acceptEnvContext,
     implementMode,
@@ -809,6 +811,17 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
       ? [reviewDeltaHeading, previousReviewSummary.trim()].join("\n")
       : "";
 
+  const cumulativeDiffSection =
+    stage === "review" && cumulativeDiffStat && cumulativeDiffStat.trim().length > 0
+      ? [
+          `## 全量变更面核查清单（防局部视野盲区 · 必须全量核对）`,
+          `以下为本任务自基线以来累计变更的全部文件范围（含此前轮次及本轮返工修改）。在延续上轮审查记忆核验 P0/P1 修复情况的同时，**必须对照全量变更面排查修补引入的连带回归**，严禁只盯上轮指出的局部行号：`,
+          "```",
+          cumulativeDiffStat.trim(),
+          "```",
+        ].join("\n")
+      : "";
+
   const acceptDeltaSection =
     previousAcceptSummary && previousAcceptSummary.trim().length > 0
       ? [`## 上轮真实验收失败现场`, previousAcceptSummary.trim()].join("\n")
@@ -924,6 +937,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     ...(acceptDeltaSection ? [acceptDeltaSection, ``] : []),
     ...(failureDeltaSection ? [failureDeltaSection, ``] : []),
     ...(reviewDeltaSection ? [reviewDeltaSection, ``] : []),
+    ...(cumulativeDiffSection ? [cumulativeDiffSection, ``] : []),
     ...(postRunDecidedSection ? [postRunDecidedSection, ``] : []),
     ...(steerSection ? [steerSection, ``] : []),
   ].join("\n");
@@ -1063,4 +1077,40 @@ export function extractDecisionFromNeedDecisionReceipt(
     options,
     created_at: new Date().toISOString(),
   });
+}
+
+const HIGH_RISK_REVIEW_PATH_PREFIXES = [
+  "packages/kernel/src/state/",
+  "packages/kernel/src/store/",
+  "packages/kernel/src/gate/",
+  "packages/kernel/src/backend/",
+  "packages/kernel/src/server/",
+  "packages/mcp/",
+  "packages/cli/",
+  "apps/desktop/",
+  "scripts/install.",
+  "scripts/build-binary.mjs",
+  ".github/workflows/release.yml",
+] as const;
+
+/**
+ * Returns true if any modified relative path touches a `high` risk path defined in `REVIEW.md` §2.
+ */
+export function touchesHighRiskReviewPaths(changedPaths: readonly string[]): boolean {
+  for (const rawPath of changedPaths) {
+    const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+    if (!normalized) {
+      continue;
+    }
+    if (
+      HIGH_RISK_REVIEW_PATH_PREFIXES.some((prefix) =>
+        prefix.endsWith("/") || prefix.endsWith(".")
+          ? normalized.startsWith(prefix)
+          : normalized === prefix,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

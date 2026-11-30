@@ -281,6 +281,8 @@ export interface HttpApiDependencies {
     interrupted: boolean;
   }>;
   onTaskCancelled?: (taskId: string) => Promise<void> | void;
+  onTaskCompleted?: (taskId: string) => Promise<void> | void;
+  onContractUpdated?: (taskId: string) => Promise<void> | void;
   onTaskDeleted?: (taskId: string, card: TaskCard) => Promise<void> | void;
   onBeforeDecisionApply?: (taskId: string) => Promise<void> | void;
   onApproveSubtaskSplit?: (
@@ -690,6 +692,8 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     onTaskPaused,
     onTaskSteered,
     onTaskCancelled,
+    onTaskCompleted,
+    onContractUpdated,
     onTaskDeleted,
     onBeforeDecisionApply,
     onApproveSubtaskSplit,
@@ -2843,6 +2847,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     const body = CompleteTaskBodySchema.parse(await readJsonBodyOptional(c));
     const nextState = stateMachine.completeExternalTask(taskId, body.deliver_ref);
     pendingDecisions.remove(taskId);
+    await Promise.resolve(onTaskCompleted?.(taskId));
     try {
       extractDeterministicTaskRetro(store, taskId);
     } catch {
@@ -3639,6 +3644,14 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
 
     if (result.action === "cancel") {
       fs.rmSync(store.paths.pendingSubtaskSplitYaml(taskId), { force: true });
+      await Promise.resolve(onTaskCancelled?.(taskId));
+      if (!onTaskCancelled) {
+        try {
+          extractDeterministicTaskRetro(store, taskId);
+        } catch {
+          // ignore non-critical retro errors during cancel
+        }
+      }
       const childRows = store
         .listTasks()
         .filter(
@@ -3659,6 +3672,15 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         });
         registerUpstreamCancelledDownstreams(childCancelRes.waitingDownstreamTaskIds);
       }
+    } else if (result.action === "finish") {
+      await Promise.resolve(onTaskCompleted?.(taskId));
+      try {
+        extractDeterministicTaskRetro(store, taskId);
+      } catch {
+        // ignore non-critical retro errors during finish
+      }
+    } else if (contractUpdate !== undefined) {
+      await Promise.resolve(onContractUpdated?.(taskId));
     }
 
     if (nextWaitingDecision) {

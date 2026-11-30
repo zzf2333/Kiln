@@ -1,15 +1,29 @@
 import path from "node:path";
-import type { SessionRef } from "@kiln/protocol";
+import type { SessionRef, StageId } from "@kiln/protocol";
 import type { ExecutionBackend } from "../backend/index.js";
 import { realpathCanonical } from "../store/fs-atomic.js";
 
 export const DEFAULT_WARM_CACHE_TTL_MS = 300_000;
-export const DEFAULT_MAX_IDLE_WARM_SESSIONS = 3;
+export const DEFAULT_MAX_IDLE_WARM_SESSIONS = 6;
 export const WARM_CONTEXT_PERCENT_LIMIT = 60;
-export const WARM_MAX_CONSECUTIVE_REUSES = 3;
+export const WARM_MAX_CONSECUTIVE_REUSES = 10;
+
+const DEFAULT_STAGE_SLOT = "implement:default";
+
+/**
+ * Builds the deterministic stage-slot key so each `(taskId, stageSlot)` keeps an isolated
+ * session (`plan` and regular `advise` share `plan_advise`).
+ */
+export function buildStageSessionSlotKey(stage: StageId, stepIndex?: number | null): string {
+  if (stage === "plan" || stage === "advise") {
+    return "plan_advise";
+  }
+  return `${stage}:${stepIndex ?? "default"}`;
+}
 
 export interface WarmSessionEntry {
   taskId: string;
+  stageSlot?: string;
   sessionRef: SessionRef;
   sessionKey: string;
   backend: ExecutionBackend;
@@ -30,6 +44,7 @@ export interface WarmSessionEntry {
 
 export interface WarmSessionMatchQuery {
   taskId: string;
+  stageSlot?: string;
   backendId: string;
   agent: string;
   model: string;
@@ -42,12 +57,14 @@ export interface WarmSessionMatchQuery {
 }
 
 interface StoredWarmEntry extends WarmSessionEntry {
+  stageSlot: string;
+  poolKey: string;
   idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /**
- * Bounded LRU pool of idle `implement` worker sessions kept alive inside the prompt-cache
- * hot window so retries and review-rework turns can resume via `backend.send()`.
+ * Bounded LRU pool of idle stage-scoped sessions keyed by `(taskId, stageSlot)`
+ * so rework, planning/advising, verify, and review turns can resume via `backend.send()`.
  */
 export class WarmSessionPool {
   private readonly entries = new Map<string, StoredWarmEntry>();
@@ -66,6 +83,10 @@ export class WarmSessionPool {
     this.now = options?.now ?? (() => Date.now());
     this.platform = options?.platform ?? process.platform;
     this.realpathFn = options?.realpathFn ?? realpathCanonical;
+  }
+
+  private buildPoolKey(taskId: string, stageSlot?: string): string {
+    return `${taskId}::${stageSlot ?? DEFAULT_STAGE_SLOT}`;
   }
 
   private normalizeWarmCwd(cwd: string): string {
@@ -98,9 +119,11 @@ export class WarmSessionPool {
   }
 
   park(entry: WarmSessionEntry, ttlMs: number = DEFAULT_WARM_CACHE_TTL_MS): void {
-    const existing = this.entries.get(entry.taskId);
+    const stageSlot = entry.stageSlot ?? DEFAULT_STAGE_SLOT;
+    const poolKey = this.buildPoolKey(entry.taskId, stageSlot);
+    const existing = this.entries.get(poolKey);
     if (existing) {
-      this.entries.delete(entry.taskId);
+      this.entries.delete(poolKey);
       if (existing.sessionRef.sessionId !== entry.sessionRef.sessionId) {
         this.closeEntryQuietly(existing);
       } else {
@@ -111,13 +134,15 @@ export class WarmSessionPool {
     const boundedTtl = Math.max(1_000, ttlMs);
     const stored: StoredWarmEntry = {
       ...entry,
+      stageSlot,
+      poolKey,
       cwd: this.normalizeWarmCwd(entry.cwd),
       idleTimer: null,
     };
     const timer = setTimeout(() => {
-      const current = this.entries.get(entry.taskId);
+      const current = this.entries.get(poolKey);
       if (current === stored) {
-        this.entries.delete(entry.taskId);
+        this.entries.delete(poolKey);
         this.closeEntryQuietly(stored);
       }
     }, boundedTtl);
@@ -125,7 +150,7 @@ export class WarmSessionPool {
       (timer as { unref?: () => void }).unref?.();
     }
     stored.idleTimer = timer;
-    this.entries.set(entry.taskId, stored);
+    this.entries.set(poolKey, stored);
 
     while (this.entries.size > this.maxIdleSessions) {
       let oldestKey: string | null = null;
@@ -149,17 +174,37 @@ export class WarmSessionPool {
     taskId: string,
     nowMs: number = this.now(),
     ttlMs: number = DEFAULT_WARM_CACHE_TTL_MS,
+    stage?: StageId,
   ): boolean {
-    const entry = this.entries.get(taskId);
-    if (!entry) {
-      return false;
+    const taskPrefix = `${taskId}::`;
+    const slotPrefix =
+      stage === undefined
+        ? null
+        : stage === "plan" || stage === "advise"
+          ? "plan_advise"
+          : `${stage}:`;
+
+    for (const [poolKey, entry] of Array.from(this.entries.entries())) {
+      if (!poolKey.startsWith(taskPrefix)) {
+        continue;
+      }
+      if (nowMs - entry.lastUsedAtMs > ttlMs) {
+        this.entries.delete(poolKey);
+        this.closeEntryQuietly(entry);
+        continue;
+      }
+      if (slotPrefix === null) {
+        return true;
+      }
+      if (
+        slotPrefix === "plan_advise"
+          ? entry.stageSlot === "plan_advise"
+          : entry.stageSlot.startsWith(slotPrefix)
+      ) {
+        return true;
+      }
     }
-    if (nowMs - entry.lastUsedAtMs > ttlMs) {
-      this.entries.delete(taskId);
-      this.closeEntryQuietly(entry);
-      return false;
-    }
-    return true;
+    return false;
   }
 
   takeMatching(
@@ -167,24 +212,28 @@ export class WarmSessionPool {
     nowMs: number = this.now(),
     ttlMs: number = DEFAULT_WARM_CACHE_TTL_MS,
   ): WarmSessionEntry | null {
-    const entry = this.entries.get(query.taskId);
+    const stageSlot = query.stageSlot ?? DEFAULT_STAGE_SLOT;
+    const poolKey = this.buildPoolKey(query.taskId, stageSlot);
+    const entry = this.entries.get(poolKey);
     if (!entry) {
       return null;
     }
-    this.entries.delete(query.taskId);
+    this.entries.delete(poolKey);
     this.clearTimer(entry);
 
     const expired = nowMs - entry.lastUsedAtMs > ttlMs;
+    const isPlanAdviseSlot = stageSlot === "plan_advise";
     const mismatch =
       entry.backendId !== query.backendId ||
       entry.agent !== query.agent ||
       entry.model !== query.model ||
       this.normalizeWarmCwdForMatch(entry.cwd) !== this.normalizeWarmCwdForMatch(query.cwd) ||
-      entry.rosterRoleId !== query.rosterRoleId ||
       entry.contractVersion !== query.contractVersion ||
-      (entry.stepIndex ?? null) !== (query.stepIndex ?? null) ||
-      (entry.stepLabel ?? "") !== (query.stepLabel ?? "") ||
-      (entry.customInstructions ?? "") !== (query.customInstructions ?? "");
+      (!isPlanAdviseSlot &&
+        (entry.rosterRoleId !== query.rosterRoleId ||
+          (entry.stepIndex ?? null) !== (query.stepIndex ?? null) ||
+          (entry.stepLabel ?? "") !== (query.stepLabel ?? "") ||
+          (entry.customInstructions ?? "") !== (query.customInstructions ?? "")));
     const overWatermark =
       (entry.lastContextPercent !== null &&
         entry.lastContextPercent >= WARM_CONTEXT_PERCENT_LIMIT) ||
@@ -195,17 +244,29 @@ export class WarmSessionPool {
       return null;
     }
 
-    const { idleTimer: _omitted, ...plain } = entry;
+    const { idleTimer: _omittedTimer, poolKey: _omittedKey, ...plain } = entry;
     return plain;
   }
 
-  evictTask(taskId: string): void {
-    const entry = this.entries.get(taskId);
+  evictStageSlot(taskId: string, stageSlot: string): void {
+    const poolKey = this.buildPoolKey(taskId, stageSlot);
+    const entry = this.entries.get(poolKey);
     if (!entry) {
       return;
     }
-    this.entries.delete(taskId);
+    this.entries.delete(poolKey);
     this.closeEntryQuietly(entry);
+  }
+
+  evictTask(taskId: string): void {
+    const prefix = `${taskId}::`;
+    for (const [poolKey, entry] of Array.from(this.entries.entries())) {
+      if (!poolKey.startsWith(prefix)) {
+        continue;
+      }
+      this.entries.delete(poolKey);
+      this.closeEntryQuietly(entry);
+    }
   }
 
   async evictAll(): Promise<void> {

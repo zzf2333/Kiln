@@ -388,7 +388,7 @@ export class KilndServer {
         void this.orchestrator.wake();
       },
       onTaskPaused: async (taskId) => {
-        await this.orchestrator.abortActiveRun(taskId);
+        await this.orchestrator.abortActiveRun(taskId, { preserveWarmSessions: true });
         void this.orchestrator.wake();
       },
       onTaskSteered: (taskId, input) => this.orchestrator.steerTask(taskId, input),
@@ -397,12 +397,21 @@ export class KilndServer {
         this.orchestrator.handleTaskTerminatedRetro(taskId);
         void this.orchestrator.wake();
       },
+      onTaskCompleted: async (taskId) => {
+        await this.orchestrator.abortActiveRun(taskId);
+        this.orchestrator.handleTaskTerminatedRetro(taskId);
+        void this.orchestrator.wake();
+      },
+      onContractUpdated: async (taskId) => {
+        await this.orchestrator.abortActiveRun(taskId);
+        void this.orchestrator.wake();
+      },
       onTaskDeleted: async (taskId, card) => {
         await this.orchestrator.cleanupDeletedTask(taskId, card);
       },
       triggerTaskRetro: (taskId, useAi) => this.orchestrator.triggerTaskRetro(taskId, { useAi }),
       onBeforeDecisionApply: async (taskId) => {
-        await this.orchestrator.abortActiveRun(taskId);
+        await this.orchestrator.abortActiveRun(taskId, { preserveWarmSessions: true });
       },
       onApproveSubtaskSplit: async (taskId, decisionId, opts) => {
         await this.orchestrator.approvePendingSubtaskSplit(taskId, decisionId, opts);

@@ -27,6 +27,7 @@ import {
   nextWorkflowStepAfter,
   parseAndValidateReceipt,
   parseFrontmatterMarkdown,
+  resolveStageSessionContinuity,
   resolveTaskWorkflow,
   resolveWorkflowStepAt,
   serializeFrontmatterMarkdown,
@@ -167,6 +168,7 @@ import {
   extractDecisionFromNeedDecisionReceipt,
   extractSection,
   hasUnconsumedPostDispatchSteer,
+  touchesHighRiskReviewPaths,
   type AcceptEnvHandoffContext,
   type HandoffPayload,
 } from "./orchestrator-handoff.js";
@@ -187,6 +189,7 @@ import {
   WARM_CONTEXT_PERCENT_LIMIT,
   WARM_MAX_CONSECUTIVE_REUSES,
   WarmSessionPool,
+  buildStageSessionSlotKey,
 } from "./orchestrator-warm-pool.js";
 import { reconcileOrchestratorOnStart } from "./orchestrator-reconcile.js";
 import {
@@ -749,7 +752,7 @@ export class KilnOrchestrator {
       agentCapabilitiesMap: this.agentCapabilitiesMap,
       getCacheAffinity: ({ taskId, space, stage }, nowMs) => {
         const ttlMs = this.getWarmCacheTtlMs();
-        if (stage === "implement" && this.warmPool.hasWarmSession(taskId, nowMs, ttlMs)) {
+        if (this.warmPool.hasWarmSession(taskId, nowMs, ttlMs, stage)) {
           return 2;
         }
         const recentAt = this.recentSpaceCompletedAtMs.get(space);
@@ -1010,12 +1013,17 @@ export class KilnOrchestrator {
     await this.scheduler.wake();
   }
 
-  async abortActiveRun(taskId: string): Promise<void> {
+  async abortActiveRun(
+    taskId: string,
+    options?: { preserveWarmSessions?: boolean },
+  ): Promise<void> {
     const safeTaskId = assertSafeSegment(taskId, "taskId");
     const handle = this.activeRuns.get(safeTaskId);
     const op = this.inFlightOperations.get(safeTaskId);
     this.rateTracker.clearTask(safeTaskId);
-    this.warmPool.evictTask(safeTaskId);
+    if (!options?.preserveWarmSessions) {
+      this.warmPool.evictTask(safeTaskId);
+    }
     await this.stopAcceptEnv(safeTaskId);
     this.activeAcceptEnvConfigs.delete(safeTaskId);
     if (handle) {
@@ -2222,6 +2230,7 @@ export class KilnOrchestrator {
     escalatedFrom?: string;
     escalatedDiffStat?: string;
     deliverConflictNote?: string;
+    cumulativeDiffStat?: string | null;
     acceptEnvContext?: AcceptEnvHandoffContext | null;
     implementMode?: "normal" | "dry_run_only" | "test_first_lock";
     lockedContractTests?: readonly string[];
@@ -2240,6 +2249,372 @@ export class KilnOrchestrator {
       previousReviewSummary,
       previousAcceptSummary,
     });
+  }
+
+  private async collectCumulativeChangeInfo(params: {
+    taskId: string;
+    card: TaskCard;
+    cwd: string;
+    inputRef?: string;
+  }): Promise<{ changedPaths: string[]; diffStat: string | null }> {
+    const { taskId, card, cwd, inputRef } = params;
+    const pathSet = new Set<string>();
+    const contractRuns = this.listTaskRunDirs(taskId).filter(
+      (r): r is ScannedRunDir & { meta: RunMeta } =>
+        r.meta !== null && !r.rateLimited && r.meta.contract_version === card.contract_version,
+    );
+
+    for (const r of contractRuns) {
+      if (r.meta.stage !== "implement" || !r.hasReceipt) {
+        continue;
+      }
+      const raw = readOptionalText(this.store.paths.receiptMd(taskId, r.dirName));
+      if (!raw) continue;
+      const parsed = parseAndValidateReceipt("worker", raw);
+      if (parsed.ok) {
+        for (const p of parsed.frontmatter.changed_paths) {
+          if (p.trim()) pathSet.add(p.trim());
+        }
+      }
+    }
+
+    let diffStat: string | null = null;
+    if (card.workspace_mode === "git_worktree" && fs.existsSync(cwd)) {
+      const firstImpl = contractRuns.find((r) => r.meta.stage === "implement" && r.meta.input_ref);
+      const subtaskBase = this.findActiveSubtaskBaseRefSha(taskId, card.contract_version);
+      let baseRef =
+        subtaskBase !== null && (!firstImpl || subtaskBase.at <= firstImpl.meta!.started_at)
+          ? subtaskBase.sha
+          : (firstImpl?.meta?.input_ref ?? inputRef);
+      if (!baseRef) {
+        baseRef = this.store.readSpace(card.space)?.default_branch ?? "main";
+      }
+      if (baseRef) {
+        try {
+          const inspected = await inspectGitWorktreeChanges(cwd, baseRef);
+          for (const p of inspected.changedPaths) {
+            pathSet.add(p);
+          }
+        } catch {
+          // Best-effort git inspection.
+        }
+        const rawStat = await runGitCommand(["-C", cwd, "diff", "--stat", baseRef]).catch(() => "");
+        if (rawStat.trim().length > 0) {
+          diffStat = rawStat.trim().slice(0, 1_500);
+        }
+      }
+    } else if (card.workspace_mode === "host_scoped") {
+      const stagedDir = this.store.paths.stagedDir(taskId);
+      if (fs.existsSync(stagedDir)) {
+        const stagedFiles = collectRelativeFiles(stagedDir);
+        for (const f of stagedFiles) {
+          pathSet.add(f);
+        }
+        if (stagedFiles.length > 0 && diffStat === null) {
+          diffStat = stagedFiles
+            .map((f) => `- staged/${f}`)
+            .join("\n")
+            .slice(0, 1_500);
+        }
+      }
+    }
+
+    if (diffStat === null && pathSet.size > 0) {
+      diffStat = Array.from(pathSet)
+        .map((p) => `- ${p}`)
+        .join("\n")
+        .slice(0, 1_500);
+    }
+
+    return {
+      changedPaths: Array.from(pathSet),
+      diffStat,
+    };
+  }
+
+  private isReviewStagePathologicallyBlocked(
+    taskId: string,
+    card: TaskCard,
+    round: number,
+    cumulativeChangedPaths: readonly string[],
+  ): boolean {
+    if (round >= 3 || touchesHighRiskReviewPaths(cumulativeChangedPaths)) {
+      return true;
+    }
+    const events = this.store.readStateEvents(taskId);
+    let lastContractStartIdx = -1;
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]!.type === "contract_updated") {
+        lastContractStartIdx = i;
+        break;
+      }
+    }
+    const windowEvents = lastContractStartIdx >= 0 ? events.slice(lastContractStartIdx) : events;
+    if (windowEvents.some((ev) => ev.type === "track_escalated")) {
+      return true;
+    }
+
+    const windowRuns = this.listCurrentWindowRuns(taskId, card);
+    let latestFp: string | null = null;
+    let streak = 0;
+    for (let i = windowRuns.length - 1; i >= 0; i--) {
+      const r = windowRuns[i]!;
+      if (r.meta.stage === "advise" || r.meta.stage === "triage") {
+        break;
+      }
+      if (r.meta.stage !== "review") {
+        continue;
+      }
+      const raw = r.hasReceipt
+        ? readOptionalText(this.store.paths.receiptMd(taskId, r.dirName))
+        : null;
+      if (!raw) break;
+      const parsed = parseAndValidateReceipt("reviewer", raw);
+      if (!parsed.ok || parsed.frontmatter.verdict !== "changes_requested") {
+        break;
+      }
+      const fp = computeReviewerFailureFingerprint(parsed.frontmatter, parsed.body);
+      if (!fp) break;
+      if (latestFp === null) {
+        latestFp = fp;
+        streak = 1;
+      } else if (fp === latestFp) {
+        streak += 1;
+      } else {
+        break;
+      }
+      if (streak >= 2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findResumableStageSessionFromDisk(params: {
+    taskId: string;
+    currentRunId: string;
+    card: TaskCard;
+    stage: StageId;
+    stepIndex: number | null;
+    backendId: string;
+    agent: string;
+    model: string;
+    rosterRoleId: string | undefined;
+    stepLabel?: string;
+    customInstructions?: string;
+  }): {
+    lastRunId: string;
+    providerSessionId?: string;
+    providerSessionPath?: string;
+    priorSessionKey?: string;
+    priorReuseCount: number;
+    priorCumulativeUsage?: {
+      inputTokens: number;
+      cachedReadTokens: number;
+      cacheWriteTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+    };
+  } | null {
+    const {
+      taskId,
+      currentRunId,
+      card,
+      stage,
+      stepIndex,
+      backendId,
+      agent,
+      model,
+      rosterRoleId,
+      stepLabel,
+      customInstructions,
+    } = params;
+    const isPlanAdviseSlot = stage === "plan" || stage === "advise";
+    const expectedStepLabel = stepLabel?.trim() || undefined;
+    const expectedCustomInstructions = customInstructions?.trim() || undefined;
+
+    let continuityResetIso = card.created_at;
+    for (const ev of this.store.readStateEvents(taskId)) {
+      if (
+        (ev.type === "contract_updated" ||
+          ((ev.type === "workflow_patched" || ev.type === "subtasks_spawned") &&
+            ev.contract_version === card.contract_version)) &&
+        ev.at > continuityResetIso
+      ) {
+        continuityResetIso = ev.at;
+      }
+    }
+
+    const allContractRuns = this.listTaskRunDirs(taskId).filter(
+      (r): r is ScannedRunDir & { meta: RunMeta } =>
+        r.meta !== null &&
+        !r.rateLimited &&
+        r.meta.contract_version === card.contract_version &&
+        r.meta.run_id !== currentRunId,
+    );
+    const continuityRuns = allContractRuns.filter((r) => r.meta.started_at >= continuityResetIso);
+
+    const isSameSlotKey = (meta: RunMeta): boolean => {
+      if (isPlanAdviseSlot) {
+        return meta.stage === "plan" || meta.stage === "advise";
+      }
+      return meta.stage === stage && (meta.step_index ?? null) === (stepIndex ?? null);
+    };
+
+    // Inspect ONLY the single latest preceding run for this stageSlot so newer blocking runs
+    // (forced cold, >=60% context watermark, stalled/incomplete exit, mutation) cannot be bypassed.
+    let latestSlotRun: (ScannedRunDir & { meta: RunMeta }) | null = null;
+    for (let i = continuityRuns.length - 1; i >= 0; i--) {
+      const candidate = continuityRuns[i]!;
+      if (isSameSlotKey(candidate.meta)) {
+        latestSlotRun = candidate;
+        break;
+      }
+    }
+    if (!latestSlotRun) {
+      return null;
+    }
+
+    const r = latestSlotRun;
+    if (r.meta.session_continuity === "cold") {
+      return null;
+    }
+    if (!isPlanAdviseSlot) {
+      const runStepLabel = r.meta.step_label?.trim() || undefined;
+      const runCustomInstructions = r.meta.custom_instructions?.trim() || undefined;
+      if (
+        r.meta.roster_role !== rosterRoleId ||
+        runStepLabel !== expectedStepLabel ||
+        runCustomInstructions !== expectedCustomInstructions
+      ) {
+        return null;
+      }
+    }
+    if (
+      r.meta.backend_id !== backendId ||
+      r.meta.agent !== agent ||
+      r.meta.model !== model ||
+      r.meta.contract_version !== card.contract_version
+    ) {
+      return null;
+    }
+
+    const rawMeta = r.meta.session_ref.meta;
+    const priorSessionKey =
+      typeof rawMeta?.kilnSessionKey === "string" && rawMeta.kilnSessionKey.trim().length > 0
+        ? rawMeta.kilnSessionKey.trim()
+        : undefined;
+    // Runs without kilnSessionKey were cold-only (e.g. forced cold advise/review) and must never be L2-resumed.
+    if (!priorSessionKey) {
+      return null;
+    }
+
+    const providerSessionId =
+      typeof rawMeta?.providerSessionId === "string" && rawMeta.providerSessionId.trim().length > 0
+        ? rawMeta.providerSessionId.trim()
+        : undefined;
+    const providerSessionPath =
+      typeof rawMeta?.providerSessionPath === "string" &&
+      rawMeta.providerSessionPath.trim().length > 0
+        ? rawMeta.providerSessionPath.trim()
+        : undefined;
+    if (!providerSessionId && !providerSessionPath) {
+      return null;
+    }
+
+    // Verify clean exit and safe context-window watermark in events.ndjson.
+    const eventsPath = this.store.paths.runEventsNdjson(taskId, r.dirName);
+    if (!fs.existsSync(eventsPath)) {
+      return null;
+    }
+    const events = readNdjsonValidated(eventsPath, RunEventSchema);
+    let lastExitReason: string | null = null;
+    let lastCtxPct: number | null = null;
+    for (const ev of events) {
+      if (ev.kind === "exit") {
+        lastExitReason = ev.reason;
+      } else if (ev.kind === "context_window") {
+        lastCtxPct =
+          ev.percent ??
+          (ev.contextWindowTokens > 0
+            ? Math.min(100, Math.max(0, (ev.usedTokens / ev.contextWindowTokens) * 100))
+            : 0);
+      }
+    }
+    if (lastExitReason !== "completed") {
+      return null;
+    }
+    if (lastCtxPct !== null && lastCtxPct >= WARM_CONTEXT_PERCENT_LIMIT) {
+      return null;
+    }
+
+    // Verify valid prior receipt for this stage slot.
+    if (!r.hasReceipt) {
+      return null;
+    }
+    const rawReceipt = readOptionalText(this.store.paths.receiptMd(taskId, r.dirName));
+    if (!rawReceipt) {
+      return null;
+    }
+    if (r.meta.stage === "implement" || r.meta.stage === "verify") {
+      const parsed = parseAndValidateReceipt("worker", rawReceipt);
+      if (!parsed.ok) return null;
+    } else if (r.meta.stage === "review") {
+      const parsed = parseAndValidateReceipt("reviewer", rawReceipt);
+      if (
+        !parsed.ok ||
+        (parsed.frontmatter.verdict !== "changes_requested" &&
+          parsed.frontmatter.verdict !== "pass")
+      ) {
+        return null;
+      }
+    } else if (r.meta.stage === "plan" || r.meta.stage === "advise") {
+      const parsed = parseAndValidateReceipt("advisor", rawReceipt);
+      if (!parsed.ok) return null;
+    }
+
+    const allSameSessionRuns = allContractRuns.filter((prevRun) => {
+      const prevMetaKey = prevRun.meta.session_ref.meta?.kilnSessionKey;
+      return typeof prevMetaKey === "string" && prevMetaKey.trim() === priorSessionKey;
+    });
+    const priorReuseCount = allSameSessionRuns.filter(
+      (prevRun) => prevRun.meta.session_reused === true,
+    ).length;
+    if (priorReuseCount >= WARM_MAX_CONSECUTIVE_REUSES) {
+      return null;
+    }
+
+    const usageTotals = {
+      inputTokens: 0,
+      cachedReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+    };
+    for (const prevRun of allSameSessionRuns) {
+      const prevEvPath = this.store.paths.runEventsNdjson(taskId, prevRun.dirName);
+      if (!fs.existsSync(prevEvPath)) continue;
+      for (const ev of readNdjsonValidated(prevEvPath, RunEventSchema)) {
+        if (ev.kind === "usage") {
+          usageTotals.inputTokens += ev.inputTokens;
+          usageTotals.cachedReadTokens += ev.cacheReadTokens ?? ev.cachedInputTokens;
+          usageTotals.cacheWriteTokens += ev.cacheWriteTokens ?? 0;
+          usageTotals.outputTokens += ev.outputTokens;
+          usageTotals.reasoningTokens += ev.reasoningTokens ?? 0;
+        }
+      }
+    }
+
+    return {
+      lastRunId: r.meta.run_id,
+      ...(providerSessionId !== undefined ? { providerSessionId } : {}),
+      ...(providerSessionPath !== undefined ? { providerSessionPath } : {}),
+      priorSessionKey,
+      priorReuseCount,
+      ...(usageTotals.inputTokens > 0 || usageTotals.outputTokens > 0
+        ? { priorCumulativeUsage: usageTotals }
+        : {}),
+    };
   }
 
   private isConfigurationDispatchError(error: unknown): boolean {
@@ -3022,6 +3397,7 @@ export class KilnOrchestrator {
       this.listCurrentWindowRuns(plan.taskId, plan.card).filter((r) => r.meta.stage === "advise")
         .length >= 1;
     if ((isDualPlanNode || isEscalatedDualAdvise) && plan.role === "advisor") {
+      this.warmPool.evictStageSlot(plan.taskId, "plan_advise");
       const handled = await this.dispatchDualSynthesisStageRun(plan, assignment);
       if (handled) {
         return;
@@ -3247,6 +3623,43 @@ export class KilnOrchestrator {
         ? this.getActiveContractTestsLock(plan.taskId, plan.contractVersion)
         : null;
 
+    const advisorReqForContinuity =
+      plan.stage === "advise" ? this.readAdvisorRequest(plan.taskId, plan.contractVersion) : null;
+    const staticContinuity = resolveStageSessionContinuity({
+      stage: plan.stage,
+      node: resolvedStepNode ?? null,
+      ...(assignment.escalatedFrom !== undefined
+        ? { escalatedFrom: assignment.escalatedFrom }
+        : {}),
+      ...(advisorReqForContinuity?.trigger !== undefined
+        ? { advisorTrigger: advisorReqForContinuity.trigger }
+        : {}),
+    });
+    const stageSlot = buildStageSessionSlotKey(
+      plan.stage,
+      plan.stage === "plan" || plan.stage === "advise" ? null : plan.stepIndex,
+    );
+
+    const cumulativeChanges =
+      plan.stage === "review"
+        ? await this.collectCumulativeChangeInfo({
+            taskId: plan.taskId,
+            card: plan.card,
+            cwd: workspace.cwd,
+            inputRef: workspace.inputRef,
+          })
+        : null;
+    const hasPriorContractReview =
+      plan.stage === "review" &&
+      this.listTaskRunDirs(plan.taskId).some(
+        (r) =>
+          r.meta !== null &&
+          !r.rateLimited &&
+          r.meta.contract_version === plan.contractVersion &&
+          r.meta.stage === "review" &&
+          r.meta.run_id !== runId,
+      );
+
     const handoff = this.buildHandoffPayload({
       card: plan.card,
       runId,
@@ -3268,6 +3681,9 @@ export class KilnOrchestrator {
       ...(escalatedDiffStat !== undefined ? { escalatedDiffStat } : {}),
       ...(opts?.deliverConflictNote !== undefined
         ? { deliverConflictNote: opts.deliverConflictNote }
+        : {}),
+      ...((plan.round >= 2 || hasPriorContractReview) && cumulativeChanges?.diffStat
+        ? { cumulativeDiffStat: cumulativeChanges.diffStat }
         : {}),
       ...(acceptEnvContext !== null ? { acceptEnvContext } : {}),
       ...(dispatchImplementMode !== undefined ? { implementMode: dispatchImplementMode } : {}),
@@ -3297,17 +3713,44 @@ export class KilnOrchestrator {
       }
     }
 
-    const canTryWarm =
-      plan.stage === "implement" &&
-      plan.role === "worker" &&
-      !assignment.freshContext &&
-      caps.warmSessionReuse === true &&
-      !this.hasConsecutiveSameGateFailure(plan.taskId, plan.card, 2);
+    // Snapshot worktree dirtiness before both L1 warm reuse and L2/L3 cold start for read-only roles.
+    // Production kilnd always leaves approvalHandler undefined (guarding every backend including Paseo);
+    // test harnesses using approvalHandler opt in explicitly via caps.readOnlySandbox === false.
+    if (
+      (plan.stage === "plan" ||
+        plan.stage === "advise" ||
+        plan.stage === "research" ||
+        plan.stage === "accept" ||
+        ((plan.stage === "review" || plan.stage === "triage") &&
+          (!this.approvalHandler || caps.readOnlySandbox === false))) &&
+      plan.card.workspace_mode === "git_worktree"
+    ) {
+      const preDirtySig = await this.computeWorktreeDirtySignature(workspace.cwd);
+      this.advisorPreRunDirtySignatures.set(runId, preDirtySig);
+    }
+
+    let pathologicallyBlocked = false;
+    if (plan.stage === "implement" || plan.stage === "verify") {
+      pathologicallyBlocked = this.hasConsecutiveSameGateFailure(plan.taskId, plan.card, 2);
+    } else if (plan.stage === "review") {
+      pathologicallyBlocked = this.isReviewStagePathologicallyBlocked(
+        plan.taskId,
+        plan.card,
+        plan.round,
+        cumulativeChanges?.changedPaths ?? [],
+      );
+    } else if (plan.stage === "advise") {
+      pathologicallyBlocked = isEscalatedDualAdvise;
+    }
+
+    const canReuseStageSession = staticContinuity === "persistent" && !pathologicallyBlocked;
+    const canTryWarm = canReuseStageSession && caps.warmSessionReuse === true;
 
     let warmEntry = canTryWarm
       ? this.warmPool.takeMatching(
           {
             taskId: plan.taskId,
+            stageSlot,
             backendId: backend.backendId,
             agent: assignment.agent,
             model: assignment.model,
@@ -3356,6 +3799,12 @@ export class KilnOrchestrator {
         model: assignment.model,
         session_ref: warmSessionRef,
         session_reused: true,
+        session_resume_mode: "warm_memory",
+        session_continuity: "persistent",
+        ...(assignment.stepLabel?.trim() ? { step_label: assignment.stepLabel.trim() } : {}),
+        ...(assignment.customInstructions?.trim()
+          ? { custom_instructions: assignment.customInstructions.trim() }
+          : {}),
         parent_run_id: warmEntry.lastRunId,
         ...(assignment.escalatedFrom !== undefined
           ? { escalated_from: assignment.escalatedFrom }
@@ -3370,6 +3819,7 @@ export class KilnOrchestrator {
       };
       const leaseResult = this.store.persistRunBeforeDispatch(warmRunMeta, runDirName, warmMessage);
       if (!leaseResult.acquired) {
+        this.advisorPreRunDirtySignatures.delete(runId);
         void backend.cancel(warmEntry.sessionRef).catch(() => {});
         return;
       }
@@ -3412,14 +3862,36 @@ export class KilnOrchestrator {
       }
     }
 
-    if (plan.stage === "implement" && !canTryWarm) {
-      this.warmPool.evictTask(plan.taskId);
+    if (!canReuseStageSession) {
+      this.warmPool.evictStageSlot(plan.taskId, stageSlot);
     }
 
+    const diskResumeTarget = canReuseStageSession
+      ? this.findResumableStageSessionFromDisk({
+          taskId: plan.taskId,
+          currentRunId: runId,
+          card: plan.card,
+          stage: plan.stage,
+          stepIndex: plan.stepIndex,
+          backendId: backend.backendId,
+          agent: assignment.agent,
+          model: assignment.model,
+          rosterRoleId: assignment.rosterRoleId,
+          ...(assignment.stepLabel !== undefined ? { stepLabel: assignment.stepLabel } : {}),
+          ...(assignment.customInstructions !== undefined
+            ? { customInstructions: assignment.customInstructions }
+            : {}),
+        })
+      : null;
+
     const handoffMarkdown = handoff.fullMarkdown;
+    const diskResumePrompt = diskResumeTarget
+      ? `# HANDOFF (阶段会话磁盘续接 · 继承自 ${diskResumeTarget.lastRunId})\n\n${handoff.dynamicTail}`
+      : handoffMarkdown;
+
     const coldSessionKey =
-      plan.stage === "implement" && plan.role === "worker" && caps.warmSessionReuse === true
-        ? `sk-${randomUUID().slice(0, 12)}`
+      canReuseStageSession && caps.warmSessionReuse === true
+        ? (diskResumeTarget?.priorSessionKey ?? `sk-${randomUUID().slice(0, 12)}`)
         : undefined;
 
     const placeholderSessionRef: SessionRef = {
@@ -3442,6 +3914,18 @@ export class KilnOrchestrator {
       agent: assignment.agent,
       model: assignment.model,
       session_ref: placeholderSessionRef,
+      session_continuity: canReuseStageSession ? "persistent" : "cold",
+      ...(assignment.stepLabel?.trim() ? { step_label: assignment.stepLabel.trim() } : {}),
+      ...(assignment.customInstructions?.trim()
+        ? { custom_instructions: assignment.customInstructions.trim() }
+        : {}),
+      ...(diskResumeTarget
+        ? {
+            session_reused: true,
+            session_resume_mode: "disk_resume" as const,
+            parent_run_id: diskResumeTarget.lastRunId,
+          }
+        : {}),
       ...(assignment.escalatedFrom !== undefined
         ? { escalated_from: assignment.escalatedFrom }
         : {}),
@@ -3454,12 +3938,18 @@ export class KilnOrchestrator {
       started_at: now,
     };
 
+    const initialPromptForPersist = diskResumeTarget ? diskResumePrompt : handoffMarkdown;
     if (alreadyPersistedLease) {
       writeYamlAtomic(this.store.paths.runYaml(plan.taskId, runDirName), runMeta, RunMetaSchema);
-      writeFileAtomic(this.store.paths.handoffMd(plan.taskId, runDirName), handoffMarkdown);
+      writeFileAtomic(this.store.paths.handoffMd(plan.taskId, runDirName), initialPromptForPersist);
     } else {
-      const leaseResult = this.store.persistRunBeforeDispatch(runMeta, runDirName, handoffMarkdown);
+      const leaseResult = this.store.persistRunBeforeDispatch(
+        runMeta,
+        runDirName,
+        initialPromptForPersist,
+      );
       if (!leaseResult.acquired) {
+        this.advisorPreRunDirtySignatures.delete(runId);
         return;
       }
       this.syncCaffeinate();
@@ -3473,7 +3963,10 @@ export class KilnOrchestrator {
 
     if (coldSessionKey !== undefined) {
       this.sessionKeyByRunId.set(runId, coldSessionKey);
-      this.reuseCountByRunId.set(runId, 0);
+      this.reuseCountByRunId.set(
+        runId,
+        diskResumeTarget ? diskResumeTarget.priorReuseCount + 1 : 0,
+      );
       this.warmStepMetaByRunId.set(runId, {
         stepIndex: plan.stepIndex,
         ...(assignment.stepLabel !== undefined ? { stepLabel: assignment.stepLabel } : {}),
@@ -3531,7 +4024,7 @@ export class KilnOrchestrator {
         ? [this.canonicalizeWorkspacePath(this.store.paths.stagedDir(plan.taskId))]
         : undefined;
 
-    const runSpec: BackendRunSpec = {
+    const baseColdRunSpec: BackendRunSpec = {
       runId,
       taskId: plan.taskId,
       role: plan.role,
@@ -3543,12 +4036,32 @@ export class KilnOrchestrator {
       cwd: workspace.cwd,
       prompt: handoffMarkdown,
       freshContext: assignment.freshContext,
+      ...(canReuseStageSession ? { persistSession: true } : {}),
       allowFullAccessFallback: assignment.allowFullAccessFallback,
       readOnly: isReadOnly,
       ...(allowedWriteRoots !== undefined ? { allowedWriteRoots } : {}),
       ...(mcpServers !== undefined ? { mcpServers } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     };
+
+    const runSpec: BackendRunSpec = diskResumeTarget
+      ? {
+          ...baseColdRunSpec,
+          prompt: diskResumePrompt,
+          persistSession: true,
+          resumeSession: {
+            ...(diskResumeTarget.providerSessionId !== undefined
+              ? { providerSessionId: diskResumeTarget.providerSessionId }
+              : {}),
+            ...(diskResumeTarget.providerSessionPath !== undefined
+              ? { providerSessionPath: diskResumeTarget.providerSessionPath }
+              : {}),
+            ...(diskResumeTarget.priorCumulativeUsage !== undefined
+              ? { priorCumulativeUsage: diskResumeTarget.priorCumulativeUsage }
+              : {}),
+          },
+        }
+      : baseColdRunSpec;
 
     if (
       dispatchImplementMode === "test_first_lock" &&
@@ -3562,46 +4075,96 @@ export class KilnOrchestrator {
       }
     }
 
-    if (
-      (plan.stage === "plan" ||
-        plan.stage === "advise" ||
-        plan.stage === "research" ||
-        plan.stage === "accept" ||
-        ((plan.stage === "review" || plan.stage === "triage") &&
-          (!this.approvalHandler || caps.readOnlySandbox === false))) &&
-      plan.card.workspace_mode === "git_worktree"
-    ) {
-      const preDirtySig = await this.computeWorktreeDirtySignature(workspace.cwd);
-      this.advisorPreRunDirtySignatures.set(runId, preDirtySig);
-    }
-
+    let activeSessionKey = coldSessionKey;
+    let effectiveRunMeta = runMeta;
     let sessionRef: SessionRef;
     this.startingBackendCount += 1;
     try {
-      sessionRef = await backend.start(runSpec);
+      try {
+        sessionRef = await backend.start(runSpec);
+      } catch (startErr) {
+        if (!diskResumeTarget) {
+          throw startErr;
+        }
+        // Fallback seamlessly from L2 disk resume to L3 cold start and rotate kilnSessionKey
+        // so prior dead-thread usage is never merged into the brand-new session chain.
+        const {
+          session_reused: _dropReused,
+          session_resume_mode: _dropMode,
+          parent_run_id: _dropParent,
+          ...coldMetaBase
+        } = runMeta;
+        if (activeSessionKey !== undefined) {
+          activeSessionKey = `sk-${randomUUID().slice(0, 12)}`;
+          this.sessionKeyByRunId.set(runId, activeSessionKey);
+          this.reuseCountByRunId.set(runId, 0);
+        }
+        const rotatedPlaceholderRef: SessionRef = {
+          backendId: backend.backendId,
+          sessionId: `pending-${runId}`,
+          ...(activeSessionKey !== undefined ? { meta: { kilnSessionKey: activeSessionKey } } : {}),
+        };
+        effectiveRunMeta = {
+          ...coldMetaBase,
+          session_ref: rotatedPlaceholderRef,
+        };
+        const effectiveColdMcpServers: McpStdioMountSpec[] | undefined =
+          activeSessionKey !== undefined && caps.mcpInjection && baseColdRunSpec.mcpServers
+            ? baseColdRunSpec.mcpServers.map((srv) => ({
+                ...srv,
+                ...(srv.args ? { args: [...srv.args] } : {}),
+                env: {
+                  ...(srv.env ?? {}),
+                  KILN_RUN_TOKEN: this.issueRunToken({
+                    taskId: plan.taskId,
+                    runId,
+                    role: baseColdRunSpec.role,
+                    contractVersion: plan.contractVersion,
+                    sessionKey: activeSessionKey,
+                    ttlSeconds: 7_200,
+                  }),
+                },
+              }))
+            : baseColdRunSpec.mcpServers;
+        const effectiveColdRunSpec: BackendRunSpec = {
+          ...baseColdRunSpec,
+          ...(effectiveColdMcpServers !== undefined ? { mcpServers: effectiveColdMcpServers } : {}),
+        };
+        writeYamlAtomic(
+          this.store.paths.runYaml(plan.taskId, runDirName),
+          effectiveRunMeta,
+          RunMetaSchema,
+        );
+        writeFileAtomic(this.store.paths.handoffMd(plan.taskId, runDirName), handoffMarkdown);
+        sessionRef = await backend.start(effectiveColdRunSpec);
+      }
     } catch (err) {
+      this.advisorPreRunDirtySignatures.delete(runId);
+      this.sessionKeyByRunId.delete(runId);
+      this.reuseCountByRunId.delete(runId);
+      this.warmStepMetaByRunId.delete(runId);
       if (plan.stage === "accept") {
         await this.stopAcceptEnv(plan.taskId);
         this.activeAcceptEnvConfigs.delete(plan.taskId);
       }
-      await this.handleBackendStartError(plan, runDirName, runMeta, err);
+      await this.handleBackendStartError(plan, runDirName, effectiveRunMeta, err);
       return;
     } finally {
       this.startingBackendCount = Math.max(0, this.startingBackendCount - 1);
     }
 
-    if (coldSessionKey !== undefined) {
+    if (activeSessionKey !== undefined) {
       sessionRef = {
         ...sessionRef,
         meta: {
           ...(sessionRef.meta ?? {}),
-          kilnSessionKey: coldSessionKey,
+          kilnSessionKey: activeSessionKey,
         },
       };
     }
 
     const updatedRunMeta: RunMeta = {
-      ...runMeta,
+      ...effectiveRunMeta,
       session_ref: sessionRef,
     };
     writeYamlAtomic(
@@ -5367,12 +5930,33 @@ export class KilnOrchestrator {
         : undefined);
     let parkedInWarmPool = false;
 
+    const runStepNode = resolveWorkflowStepAt(
+      card,
+      warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null,
+      runMeta.stage,
+      card.track,
+    )?.node;
+    const runStaticContinuity =
+      latestRunMeta.session_continuity ??
+      resolveStageSessionContinuity({
+        stage: runMeta.stage,
+        node: runStepNode ?? null,
+        ...(latestRunMeta.escalated_from !== undefined
+          ? { escalatedFrom: latestRunMeta.escalated_from }
+          : {}),
+      });
+
     if (
-      runMeta.stage === "implement" &&
-      runMeta.role === "worker" &&
+      runStaticContinuity === "persistent" &&
       exitEvent?.reason === "completed" &&
       sessionKey !== undefined
     ) {
+      const stageSlot = buildStageSessionSlotKey(
+        runMeta.stage,
+        runMeta.stage === "plan" || runMeta.stage === "advise"
+          ? null
+          : (warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null),
+      );
       const cwd =
         latestRunMeta.cwd ??
         (card.workspace_mode === "git_worktree"
@@ -5387,6 +5971,7 @@ export class KilnOrchestrator {
         this.warmPool.park(
           {
             taskId,
+            stageSlot,
             sessionRef: latestRunMeta.session_ref,
             sessionKey,
             backend: backendForRun,
@@ -5610,6 +6195,23 @@ export class KilnOrchestrator {
     }
     const postSig = await this.computeWorktreeDirtySignature(this.getGitWorktreeDir(card.id));
     return postSig !== preSig;
+  }
+
+  private markRunSessionColdOnDisk(
+    taskId: string,
+    runDirName: string,
+    fallbackMeta: RunMeta,
+  ): void {
+    const runYamlPath = this.store.paths.runYaml(taskId, runDirName);
+    const current = readYamlOptional(runYamlPath, RunMetaSchema) ?? fallbackMeta;
+    writeYamlAtomic(
+      runYamlPath,
+      {
+        ...current,
+        session_continuity: "cold",
+      },
+      RunMetaSchema,
+    );
   }
 
   private clearAcceptBaseline(taskId: string): void {
@@ -7652,6 +8254,11 @@ export class KilnOrchestrator {
     const card = this.store.readTaskCard(taskId);
     const workspaceMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
     if (workspaceMutated) {
+      this.warmPool.evictStageSlot(
+        taskId,
+        buildStageSessionSlotKey(runMeta.stage, runMeta.step_index ?? null),
+      );
+      this.markRunSessionColdOnDisk(taskId, runDirName, runMeta);
       await this.applyStageFailure(
         taskId,
         "review",
@@ -8425,6 +9032,11 @@ export class KilnOrchestrator {
       : null;
 
     if (workspaceMutated) {
+      this.warmPool.evictStageSlot(
+        taskId,
+        buildStageSessionSlotKey(runMeta.stage, runMeta.step_index ?? null),
+      );
+      this.markRunSessionColdOnDisk(taskId, runDirName, runMeta);
       this.escalateAdvisorWorkspaceMutation({
         taskId,
         stage,
@@ -8716,6 +9328,11 @@ export class KilnOrchestrator {
     );
 
     if (workspaceMutated) {
+      this.warmPool.evictStageSlot(
+        taskId,
+        buildStageSessionSlotKey(runMeta.stage, runMeta.step_index ?? null),
+      );
+      this.markRunSessionColdOnDisk(taskId, runDirName, runMeta);
       this.clearAdvisorRequest(taskId);
       const safeMutationTarget: "implement" | "review" = pipelineStages.includes("implement")
         ? "implement"
