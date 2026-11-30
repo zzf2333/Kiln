@@ -25,6 +25,9 @@ const CATEGORY_LABEL: Record<string, string> = {
   upstream_cancelled: "前置任务已取消",
   budget_exceeded: "预算超限拦截",
   advisor_guardrail_escalation: "顾问护栏升级",
+  read_only_guardrail_escalation: "只读护栏拦截",
+  accept_command_error: "验收命令异常",
+  accept_env_startup_failed: "验收环境启动失败",
 };
 
 function translateReasonSummary(reason: string): string {
@@ -38,6 +41,11 @@ function translateReasonSummary(reason: string): string {
   if (/gate_schema_failed/i.test(reason)) return "阶段回执格式校验未通过";
   if (/gate_artifacts_failed/i.test(reason)) return "预期交付产物缺失或为空";
   if (/stuck_same_failure/i.test(reason)) return "连续多轮命中同一门禁阻塞";
+  if (/read_only_workspace_mutation|verifier_workspace_mutation/i.test(reason)) {
+    return "只读阶段检测到工作区文件改动";
+  }
+  if (/accept_command_execution_error/i.test(reason)) return "真实验收命令无法启动或语法异常";
+  if (/accept_env_startup_failed/i.test(reason)) return "真实验收环境启动失败";
   if (
     /Model\s+["']?[^"'\r\n]+["']?\s+(?:not found|does not exist|is not available|is invalid)|model_not_found|Use --list-models/i.test(
       reason,
@@ -70,6 +78,13 @@ function formatDecisionQuestionForDisplay(decision: PendingDecision): string {
       const badModel = modelMatch?.[1] ?? "default";
       return `当前阶段绑定的模型 \`${badModel}\` 不存在或底座尚未配置可用模型，导致任务无法启动。请前往「工作流」切换为已就绪的真实模型（或在「设置 → Providers 订阅底座」接入模型后一键初始化），然后再恢复原卡。`;
     }
+  }
+  if (/read_only_workspace_mutation|verifier_workspace_mutation/i.test(decision.question)) {
+    const detailMatch = /[：:]\s*([^）\r\n]+)[）]/.exec(decision.question);
+    const affectedFiles = detailMatch?.[1]?.trim();
+    return affectedFiles
+      ? `真实验收在只读检查期间改写了已审查的工作区文件（${affectedFiles}），系统已自动备份留证并暂停流转。建议先恢复已审查工作区后再重新验收，或保留改动退回实施修改。`
+      : "真实验收在只读检查期间改写了已审查的工作区文件，系统已自动备份留证并暂停流转。建议先恢复已审查工作区后再重新验收，或保留改动退回实施修改。";
   }
   return decision.question;
 }
@@ -148,7 +163,7 @@ export function DecisionBox({
   const hasRawTechTokens =
     isDispatchError ||
     displayQuestion !== decision.question ||
-    /roles\.yaml|dispatch_error|stage_failure_escalation|gate_failure_escalation|frozen_test_escalation|gate_scope_violation|stuck_same_failure|Missing .*RECEIPT\.md|StdioRpcProcess exited|Model\s+["']?[^"'\r\n]+["']?\s+not found|Use --list-models/i.test(
+    /roles\.yaml|dispatch_error|stage_failure_escalation|gate_failure_escalation|frozen_test_escalation|gate_scope_violation|stuck_same_failure|read_only_guardrail_escalation|read_only_workspace_mutation|verifier_workspace_mutation|accept_command_execution_error|accept_env_startup_failed|Missing .*RECEIPT\.md|StdioRpcProcess exited|Model\s+["']?[^"'\r\n]+["']?\s+not found|Use --list-models/i.test(
       `${decision.question} ${decision.reason} ${decision.category}`,
     );
 

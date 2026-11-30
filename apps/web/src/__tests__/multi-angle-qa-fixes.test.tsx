@@ -1948,4 +1948,105 @@ describe("MULTI-ANGLE QA UI fixes", () => {
       action: "resume",
     });
   });
+
+  it("renders Chinese guardrail summary, pre-selects opt-restore-reviewed-and-accept, and folds raw tokens for read_only_guardrail_escalation", async () => {
+    const boot = makeBootstrap();
+    const submitted: Array<Record<string, unknown>> = [];
+    boot.tasks = [
+      {
+        id: "t-ro-mut",
+        space: "demo",
+        parent_id: null,
+        title: "只读阶段防篡改",
+        priority: "P1",
+        effective_priority: "P1",
+        track: "L2",
+        workspace_mode: "git_worktree",
+        workflow: buildWorkflowPreset("standard_dev"),
+        status: "waiting",
+        stage: "accept",
+        round: null,
+        active_run_id: null,
+        contract_version: 1,
+        depends_on: [],
+        created_at: "2026-11-29T08:00:00Z",
+        updated_at: "2026-11-29T08:00:00Z",
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0,
+        summary: "验收阶段修改了 app.sh",
+        waiting_reason: "read_only_workspace_mutation",
+      },
+    ];
+    boot.pendingDecisions = [
+      {
+        id: "dec-ro-1",
+        task_id: "t-ro-mut",
+        contract_version: 1,
+        category: "read_only_guardrail_escalation",
+        reason: "read_only_workspace_mutation",
+        question:
+          "真实验收在只读阶段修改了任务工作区文件（已拦截 read_only_workspace_mutation / verifier_workspace_mutation：app.sh），已自动留证至隔离目录。请选择恢复已审查基线并重跑验收，或退回实施处理：",
+        options: [
+          {
+            id: "opt-restore-reviewed-and-accept",
+            label: "恢复已审查工作区并重新验收",
+            action: "resume",
+            target_stage: "accept",
+            recommended: true,
+          },
+          {
+            id: "opt-rework",
+            label: "保留改动并退回实施重新修复与验证",
+            action: "resume",
+            target_stage: "implement",
+            recommended: false,
+          },
+          {
+            id: "opt-cancel",
+            label: "取消任务",
+            action: "cancel",
+            recommended: false,
+          },
+        ],
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    installMockFetch(async (url, init) => {
+      if (url === "/api/bootstrap") return jsonResponse(boot);
+      if (url === "/api/providers") return jsonResponse({ ok: true, providers: boot.providers });
+      if (url.startsWith("/api/agents")) return jsonResponse({ ok: true, agents: boot.agents });
+      if (url === "/api/tasks/t-ro-mut/decide" && init?.method === "POST") {
+        submitted.push(JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    window.location.hash = "#view=inbox";
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/只读护栏拦截/)).toBeTruthy();
+    });
+    expect(screen.getByText(/只读阶段检测到工作区文件改动/)).toBeTruthy();
+    expect(screen.getByText(/已审查的工作区文件（app.sh）/)).toBeTruthy();
+    expect(screen.getByText("展开技术详情")).toBeTruthy();
+
+    const radio = screen.getByRole("radio", {
+      name: /恢复已审查工作区并重新验收/,
+    }) as HTMLInputElement;
+    expect(radio.checked).toBe(true);
+
+    const confirmBtn = screen.getByRole("button", { name: "确认执行" }) as HTMLButtonElement;
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(submitted).toHaveLength(1);
+    });
+    expect(submitted[0]).toMatchObject({
+      decision_id: "dec-ro-1",
+      option_id: "opt-restore-reviewed-and-accept",
+      action: "resume",
+    });
+  });
 });

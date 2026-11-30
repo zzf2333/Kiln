@@ -61,6 +61,11 @@ function waitingCategoryLabel(categoryOrReason: string | undefined): string {
     case "stage_failure_escalation":
     case "frozen_test_escalation":
       return "异常升级";
+    case "read_only_guardrail_escalation":
+      return "只读拦截";
+    case "accept_command_error":
+    case "accept_env_startup_failed":
+      return "验收异常";
     default:
       return "等待决定";
   }
