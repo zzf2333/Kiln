@@ -3,6 +3,7 @@ productName: Kiln
 copyright: Copyright © Kiln Contributors
 asar: true
 npmRebuild: false
+afterPack: ./scripts/after-pack.mjs
 directories:
   output: release
 files:
