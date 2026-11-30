@@ -2123,4 +2123,34 @@ describe("@kiln/cli", () => {
     });
     expect(fs.existsSync(path.join(h.kilnHome, "tasks", tDepChild.id))).toBe(false);
   });
+
+  it("supports `kiln down --kiln-home <dir>` pointing at an isolated KILN_HOME", async () => {
+    const tmpRoot = makeTempDir("kiln-cli-down-home-");
+    tempDirs.push(tmpRoot);
+    const isolatedHome = path.join(tmpRoot, "custom-kiln");
+    fs.mkdirSync(path.join(isolatedHome, "run"), { recursive: true });
+    fs.writeFileSync(path.join(isolatedHome, "run", "kilnd.pid"), "424242\n", "utf8");
+
+    const helpRes = await runCli(["down", "--help"]);
+    expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout).toContain("--kiln-home <dir>");
+
+    const probedPids: number[] = [];
+    const res = await runCli(["down", "--kiln-home", isolatedHome], {
+      signalProcess: (pid, signal) => {
+        probedPids.push(pid);
+        if (signal === 0) {
+          const err = new Error("ESRCH") as NodeJS.ErrnoException;
+          err.code = "ESRCH";
+          throw err;
+        }
+        return true;
+      },
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(probedPids).toEqual([424242]);
+    expect(res.stdout).toContain("Removed stale kilnd.pid (PID 424242 not running).");
+    expect(fs.existsSync(path.join(isolatedHome, "run", "kilnd.pid"))).toBe(false);
+  });
 });

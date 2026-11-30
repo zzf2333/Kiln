@@ -217,7 +217,7 @@ const GLOBAL_HELP = [
   "Commands:",
   "  up [--port <port>] [--host <host>] [--foreground]  Start kilnd (idempotent)",
   "        [--kiln-home <dir>] [--paseo-url <url>] [--no-paseo]",
-  "  down                                               Stop managed kilnd",
+  "  down [--kiln-home <dir>]                           Stop managed kilnd",
   "  open [--port <port>] [--host <host>]               Open Kiln web UI",
   "  status [--port <port>] [--host <host>] [--json]    Show tasks, pending decisions, usage",
   '  draft "<idea>" [--space <id>] [--priority <P0-P3>] Create a draft card',
@@ -239,7 +239,7 @@ const GLOBAL_HELP = [
 
 const COMMAND_HELP: Record<string, string> = {
   up: "Usage: kiln up [--port <port>] [--host <host>] [--kiln-home <dir>] [--foreground] [--paseo-url <url>] [--no-paseo]",
-  down: "Usage: kiln down",
+  down: "Usage: kiln down [--kiln-home <dir>]",
   open: "Usage: kiln open [--port <port>] [--host <host>]",
   status: "Usage: kiln status [--port <port>] [--host <host>] [--json]",
   draft:
@@ -1099,6 +1099,7 @@ async function handleDown(
   const parsed = parseArgs({
     args: [...args],
     options: {
+      "kiln-home": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -1110,7 +1111,10 @@ async function handleDown(
     return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
-  const kilnHome = resolveCliKilnHome(options);
+  const kilnHome = resolveCliKilnHome({
+    ...options,
+    ...(parsed.values["kiln-home"] !== undefined ? { kilnHome: parsed.values["kiln-home"] } : {}),
+  });
   const res = await stopManagedDaemon({
     kilnHome,
     platform: options.platform,

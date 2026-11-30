@@ -177,8 +177,10 @@ function sha256File(filePath) {
 }
 
 function main() {
+  const rawArgs = process.argv.slice(2);
+  const cliArgs = rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;
   const parsed = parseArgs({
-    args: process.argv.slice(2),
+    args: cliArgs,
     options: {
       target: { type: "string", default: "host" },
       "out-dir": { type: "string", default: path.join("release-artifacts", "bin") },
