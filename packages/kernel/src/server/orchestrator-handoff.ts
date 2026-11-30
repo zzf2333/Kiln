@@ -418,7 +418,12 @@ function buildStageCognitiveDirective(params: {
     return lines.join("\n");
   }
   if (stage === "accept") {
-    return `### 阶段认知与自由度模式：真实用户黑盒验收（accept · 只读黑盒）\n- 请从真实用户入口严格按 BRIEF 场景与边界逐项验证交付产物与体验，严禁修改源码，提交 verifier 角色回执。`;
+    return [
+      `### 阶段认知与自由度模式：真实用户黑盒验收（accept · 只读黑盒）`,
+      `- 请从真实用户入口严格按 BRIEF 场景与边界逐项验证交付产物与体验，严禁修改任何工作区/源码文件，仅可写验收回执或 evidence 证据文件。`,
+      `- 同一条验证命令或检查通过一次即可记录结果并进入下一步，严禁反复重跑同一个已通过的命令。`,
+      `- 全部场景验证完成后立即退出工具调用并按要求提交 \`verifier\` 角色回执；若收到内核收尾提示，请立即停止工具调用并输出完整回执。`,
+    ].join("\n");
   }
   if (stage === "triage") {
     return `### 阶段认知与自由度模式：异常研判（triage · 只读）\n- 请基于失败事实与磁盘日志判定根因并给出 retry / escalate_advisor / ask_human 建议，严禁修改工作区文件，提交 triage 角色回执。`;

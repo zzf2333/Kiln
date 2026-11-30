@@ -579,6 +579,8 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
 
     if (isReadOnly) {
       args.push("--tools", "read,grep,find,ls", "--no-mcp");
+    } else if (runSpec.role === "verifier") {
+      args.push("--exclude-tools", "edit");
     }
 
     const hasExplicitSessionFlag =

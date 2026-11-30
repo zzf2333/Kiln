@@ -11,14 +11,6 @@ import { checkScope, normalizeRepoRelativePath } from "./scope.js";
 const execFileAsync = promisify(execFile);
 const GIT_MAX_BUFFER = 10 * 1024 * 1024;
 
-export const STRAY_KILN_PROTOCOL_FILENAMES = new Set<string>([
-  "RECEIPT.md",
-  "HANDOFF.md",
-  "RUN.yaml",
-  "GATE.yaml",
-  "ACCEPT_REPORT.yaml",
-]);
-
 export type QuarantinedFileKind =
   | "untracked"
   | "tracked_modified"
@@ -42,7 +34,6 @@ export interface QuarantineOutOfScopeInput {
   contractScope: readonly string[];
   quarantineBatchDir: string;
   inputRef?: string;
-  onlyStrayProtocolFiles?: boolean;
   reason?: string;
   sourceRunId?: string;
   decisionId?: string;
@@ -226,7 +217,6 @@ export async function quarantineOutOfScopeWorkspaceFiles(
 
   const safeRef =
     input.workspaceMode === "git_worktree" ? assertSafeGitRef(input.inputRef || "HEAD") : "HEAD";
-  const onlyStray = input.onlyStrayProtocolFiles === true;
 
   const uniqueRelPaths: string[] = [];
   const seenRel = new Set<string>();
@@ -255,19 +245,10 @@ export async function quarantineOutOfScopeWorkspaceFiles(
   const filesBackupRoot = path.join(input.quarantineBatchDir, "files");
 
   for (const relPath of uniqueRelPaths) {
-    if (onlyStray && !STRAY_KILN_PROTOCOL_FILENAMES.has(path.posix.basename(relPath))) {
-      skipped.push(relPath);
-      continue;
-    }
-
     const trackedInBase =
       input.workspaceMode === "git_worktree"
         ? await isTrackedInRef(canonicalRoot, safeRef, relPath)
         : false;
-    if (onlyStray && trackedInBase) {
-      skipped.push(relPath);
-      continue;
-    }
 
     if (!areExistingParentsInsideRoot(canonicalRoot, relPath)) {
       skipped.push(relPath);
@@ -309,10 +290,6 @@ export async function quarantineOutOfScopeWorkspaceFiles(
     }
 
     if (lstat.isSymbolicLink()) {
-      if (onlyStray) {
-        skipped.push(relPath);
-        continue;
-      }
       const symlinkTarget = fs.readlinkSync(fullPath);
       if (input.workspaceMode === "git_worktree") {
         await runGit(
@@ -405,5 +382,117 @@ export async function quarantineOutOfScopeWorkspaceFiles(
     skipped,
     quarantineBatchDir: input.quarantineBatchDir,
     manifestPath,
+  };
+}
+
+export interface AcceptBaselineRecord {
+  schema_version: 1;
+  contract_version: number;
+  head_sha: string;
+  dirty_signature: string;
+  baseline_dirty_paths: string[];
+  recorded_at: string;
+}
+
+/**
+ * Captures a lightweight status + git diff snapshot of worktree mutations during `accept`.
+ */
+export async function captureVerifierWorkspaceDiff(
+  workspaceRoot: string,
+  baselineHeadSha?: string,
+): Promise<string> {
+  if (!fs.existsSync(workspaceRoot)) {
+    return "";
+  }
+  const canonicalRoot = realpathCanonical(workspaceRoot);
+  if (!fs.statSync(canonicalRoot).isDirectory()) {
+    return "";
+  }
+  const safeRef = assertSafeGitRef(baselineHeadSha || "HEAD");
+  const statusText = await runGit(["-C", canonicalRoot, "status", "--short"], canonicalRoot).catch(
+    () => "",
+  );
+  const diffText = await runGit(
+    ["-c", "core.autocrlf=false", "-C", canonicalRoot, "diff", safeRef],
+    canonicalRoot,
+  ).catch(() => "");
+  const parts: string[] = [];
+  if (statusText.trim().length > 0) {
+    parts.push(`# git status --short (baseline ${safeRef})\n${statusText.trimEnd()}`);
+  }
+  if (diffText.trim().length > 0) {
+    parts.push(diffText.trimEnd());
+  }
+  return parts.length > 0 ? `${parts.join("\n\n")}\n` : "";
+}
+
+/**
+ * Restores a `git_worktree` back to the pre-accept reviewed baseline (`accept-baseline.json`).
+ */
+export async function restoreWorktreeToAcceptBaseline(input: {
+  workspaceRoot: string;
+  baseline: AcceptBaselineRecord;
+}): Promise<{ restored: boolean; headSha: string; restoredPathsCount: number }> {
+  if (!fs.existsSync(input.workspaceRoot)) {
+    return { restored: false, headSha: input.baseline.head_sha, restoredPathsCount: 0 };
+  }
+  const canonicalRoot = realpathCanonical(input.workspaceRoot);
+  if (!fs.statSync(canonicalRoot).isDirectory()) {
+    return { restored: false, headSha: input.baseline.head_sha, restoredPathsCount: 0 };
+  }
+
+  const safeHead = assertSafeGitRef(input.baseline.head_sha || "HEAD");
+  const currentChanges = await inspectGitWorktreeChanges(canonicalRoot, safeHead);
+  const baselineDirtySet = new Set(input.baseline.baseline_dirty_paths);
+
+  if (baselineDirtySet.size === 0) {
+    await runGit(["-C", canonicalRoot, "reset", "--hard", safeHead], canonicalRoot);
+    await runGit(["-C", canonicalRoot, "clean", "-fd", "-e", ".kiln"], canonicalRoot);
+    return {
+      restored: true,
+      headSha: safeHead,
+      restoredPathsCount: currentChanges.changedPaths.length,
+    };
+  }
+
+  let restoredPathsCount = 0;
+  for (const rawPath of currentChanges.changedPaths) {
+    let relPath: string;
+    try {
+      relPath = normalizeRepoRelativePath(rawPath);
+    } catch {
+      continue;
+    }
+    if (baselineDirtySet.has(relPath)) {
+      continue;
+    }
+    if (!areExistingParentsInsideRoot(canonicalRoot, relPath)) {
+      continue;
+    }
+    const trackedInBase = await isTrackedInRef(canonicalRoot, safeHead, relPath);
+    if (trackedInBase) {
+      await runGit(["-C", canonicalRoot, "reset", safeHead, "--", relPath], canonicalRoot).catch(
+        () => {},
+      );
+      await runGit(
+        ["-c", "core.autocrlf=false", "-C", canonicalRoot, "checkout", safeHead, "--", relPath],
+        canonicalRoot,
+      );
+    } else {
+      await runGit(
+        ["-C", canonicalRoot, "rm", "-f", "--ignore-unmatch", "--cached", "--", relPath],
+        canonicalRoot,
+      ).catch(() => {});
+      const fullPath = path.join(canonicalRoot, ...relPath.split("/"));
+      fs.rmSync(fullPath, { force: true, recursive: true });
+      pruneEmptyParentDirs(canonicalRoot, path.dirname(fullPath));
+    }
+    restoredPathsCount += 1;
+  }
+
+  return {
+    restored: true,
+    headSha: safeHead,
+    restoredPathsCount,
   };
 }

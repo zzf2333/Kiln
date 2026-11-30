@@ -3050,177 +3050,6 @@ process.stdin.on("data", (chunk) => {
     };
   };
 
-  it("6dcd6e3 regression: auto-quarantines stray worktree RECEIPT.md while preserving failed GATE.yaml and recovers unassisted to done", async () => {
-    const root = makeTempDir("kiln-6dcd6e3-stray-");
-    tempDirs.push(root);
-    const kilnHome = path.join(root, "kiln-home");
-    const repoPath = path.join(root, "repo");
-    createFakeGitRepo(repoPath);
-    fs.writeFileSync(path.join(repoPath, "app.sh"), '#!/bin/sh\necho "old"\n', "utf8");
-    execFileSync("git", ["-C", repoPath, "add", "app.sh"], { stdio: "pipe" });
-    execFileSync("git", ["-C", repoPath, "commit", "-m", "add app.sh"], { stdio: "pipe" });
-    const baseSha = execFileSync("git", ["-C", repoPath, "rev-parse", "HEAD"], {
-      encoding: "utf8",
-    }).trim();
-
-    let implementAttempt = 0;
-    const seenWorktreeHasReceiptBeforeRound: boolean[] = [];
-    let server!: KilndServer;
-    const mockBackend = createQuarantineTestBackend({
-      backendId: "mock-6dcd6e3-a",
-      baseSha,
-      getServer: () => server,
-      onImplementStart: ({ attempt, spec, handoffText }) => {
-        implementAttempt = attempt;
-        expect(handoffText).toContain("工作区外回执绝对路径");
-        expect(handoffText).toContain("⚠️ 回执路径红线");
-        seenWorktreeHasReceiptBeforeRound.push(fs.existsSync(path.join(spec.cwd, "RECEIPT.md")));
-        fs.writeFileSync(path.join(spec.cwd, "app.sh"), '#!/bin/sh\necho "hello kiln"\n', "utf8");
-        if (attempt === 1) {
-          fs.writeFileSync(path.join(spec.cwd, "RECEIPT.md"), "# stray receipt content\n", "utf8");
-        }
-      },
-    });
-
-    server = new KilndServer({
-      kilnHome,
-      port: 0,
-      publicDir: null,
-      enableOrchestrator: true,
-      tokenSecret: "6dcd6e3-stray-secret-0123456789abc",
-    });
-    servers.push(server);
-    server.backendRegistry.register(mockBackend);
-    server.store.writeSpace({
-      schema_version: 1,
-      id: "first",
-      name: "First Space",
-      repo_path: repoPath,
-      default_branch: "main",
-      copy_untracked: [],
-      clone_deps: [],
-      freeze_patterns: [],
-    });
-    await server.start();
-
-    const rosterSeed = createDefaultBuiltinRosterMetadata();
-    await server.app.request(
-      new Request("http://127.0.0.1/api/settings/roster", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          RosterConfigSchema.parse({
-            schema_version: 2,
-            heterogeneous_review: false,
-            roster: {
-              ...rosterSeed,
-              main_dev: {
-                ...rosterSeed.main_dev,
-                enabled: true,
-                primary: { provider: "pi", model: "m1", backend_id: "mock-6dcd6e3-a" },
-              },
-              reviewer: {
-                ...rosterSeed.reviewer,
-                enabled: true,
-                primary: { provider: "pi", model: "m1", backend_id: "mock-6dcd6e3-a" },
-              },
-              verifier: {
-                ...rosterSeed.verifier,
-                enabled: true,
-                primary: { provider: "pi", model: "m1", backend_id: "mock-6dcd6e3-a" },
-                verifier_capabilities: ["cli"],
-              },
-              deliverer: { ...rosterSeed.deliverer, enabled: true, mode: "kernel" },
-            },
-          }),
-        ),
-      }),
-    );
-
-    await server.app.request(
-      new Request("http://127.0.0.1/api/drafts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: "d-stray", title: "Stray RECEIPT recovery", space: "first" }),
-      }),
-    );
-    const commitRes = await server.app.request(
-      new Request("http://127.0.0.1/api/drafts/d-stray/commit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "t-stray-101",
-          title: "Stray RECEIPT recovery",
-          space: "first",
-          priority: "P2",
-          track: "L2",
-          workspace_mode: "git_worktree",
-          workflow: buildWorkflowPreset("standard_dev"),
-          contract: {
-            goal: "Update app.sh to print hello kiln",
-            end: "Only modify app.sh",
-            accept_cmd: "sh app.sh | grep -Fx 'hello kiln'",
-            scope: ["app.sh"],
-            require_review: true,
-            deliver: { mode: "merge_main", cmd: null },
-          },
-          brief_markdown: "# Brief",
-        }),
-      }),
-    );
-    expect(commitRes.status).toBe(201);
-
-    await waitUntil(() => {
-      const idx = server.store.getTaskIndex("t-stray-101");
-      if (idx?.status === "waiting") {
-        throw new Error(
-          `Expected unassisted recovery without waiting, got: ${JSON.stringify(server.pendingDecisions.get("t-stray-101"))}`,
-        );
-      }
-      return idx?.status === "done";
-    }, 10_000);
-
-    expect(implementAttempt).toBe(2);
-    expect(seenWorktreeHasReceiptBeforeRound).toEqual([false, false]);
-
-    const runDirs = fs.readdirSync(server.store.paths.runsDir("t-stray-101")).sort();
-    const r1Dir = runDirs.find((d) => d.startsWith("001-implement"))!;
-    const r2Dir = runDirs.find((d) => d.startsWith("002-implement"))!;
-    const r1Gate = GateReportSchema.parse(
-      parseYaml(fs.readFileSync(server.store.paths.gateYaml("t-stray-101", r1Dir), "utf8")),
-    );
-    expect(r1Gate.scope_ok).toBe(false);
-    expect(r1Gate.out_of_scope_paths).toEqual(["RECEIPT.md"]);
-
-    const autoBatchId = `auto-${r1Gate.run_id}`;
-    const quarantineDir = server.store.paths.taskQuarantineBatchDir("t-stray-101", autoBatchId);
-    expect(fs.readFileSync(path.join(quarantineDir, "files", "RECEIPT.md"), "utf8")).toBe(
-      "# stray receipt content\n",
-    );
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(quarantineDir, "manifest.json"), "utf8"),
-    ) as { files: Array<{ rel_path: string }> };
-    expect(manifest.files.map((f) => f.rel_path)).toEqual(["RECEIPT.md"]);
-
-    const r2Handoff = fs.readFileSync(server.store.paths.handoffMd("t-stray-101", r2Dir), "utf8");
-    expect(r2Handoff).toContain("已自动备份并移出误写入工作区的协议文件: RECEIPT.md");
-
-    const diffFiles = execFileSync(
-      "git",
-      ["-C", repoPath, "diff", "--name-only", `${baseSha}..HEAD`],
-      {
-        encoding: "utf8",
-      },
-    )
-      .trim()
-      .split(/\r?\n/)
-      .filter(Boolean);
-    expect(diffFiles).toEqual(["app.sh"]);
-    expect(execFileSync("sh", ["app.sh"], { cwd: repoPath, encoding: "utf8" })).toBe(
-      "hello kiln\n",
-    );
-  });
-
   it("6dcd6e3 regression: stops repeated non-protocol out-of-scope failures after Round 3 into waiting and cleans/resumes cleanly via opt-quarantine-oos-and-resume", async () => {
     const root = makeTempDir("kiln-6dcd6e3-oos-decide-");
     tempDirs.push(root);
@@ -3417,6 +3246,580 @@ process.stdin.on("data", (chunk) => {
     expect(diffFiles).toEqual(["app.sh"]);
     expect(fs.existsSync(path.join(repoPath, "notes.txt"))).toBe(false);
     expect(fs.readFileSync(path.join(repoPath, "README.md"), "utf8")).toBe("# Demo\n");
+    expect(execFileSync("sh", ["app.sh"], { cwd: repoPath, encoding: "utf8" })).toBe(
+      "hello kiln\n",
+    );
+  });
+
+  it("verifier repetitive bash spin is broken at 3 calls and single-session nudge materializes valid receipt to complete delivery", async () => {
+    const root = makeTempDir("kiln-vnt-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+    const cancelledSessions: string[] = [];
+    const verifierSpecs: BackendRunSpec[] = [];
+    const nudgeMessages: string[] = [];
+    const sessionPhase = new Map<string, "spin" | "nudge_reply">();
+    let verifierBashCallsInTurn0 = 0;
+
+    let server!: KilndServer;
+    const piBackend: ExecutionBackend = {
+      backendId: "mock-pi-verifier",
+      async listAgents() {
+        return [];
+      },
+      async listModels() {
+        return [{ id: "m1", label: "M1", thinkingOptions: [] }];
+      },
+      async capabilities(): Promise<BackendCapabilities> {
+        return {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: true,
+        };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        if (spec.role === "verifier") {
+          verifierSpecs.push(spec);
+          sessionPhase.set(spec.runId, "spin");
+        }
+        return {
+          backendId: "mock-pi-verifier",
+          sessionId: spec.runId,
+          meta: {
+            taskId: spec.taskId,
+            role: spec.role,
+            runId: spec.runId,
+            cwd: spec.cwd,
+          },
+        };
+      },
+      async send(sessionRef: SessionRef, message: string) {
+        nudgeMessages.push(message);
+        sessionPhase.set(sessionRef.sessionId, "nudge_reply");
+      },
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const meta = sessionRef.meta as Record<string, string>;
+        const taskId = meta.taskId!;
+        const role = meta.role!;
+        const runId = meta.runId!;
+        const cwd = meta.cwd!;
+        const now = new Date().toISOString();
+        const runDirs = fs.readdirSync(server.store.paths.runsDir(taskId));
+        const runDirName = [...runDirs]
+          .reverse()
+          .find((d) =>
+            d.includes(
+              role === "verifier" ? "accept" : role === "reviewer" ? "review" : "implement",
+            ),
+          )!;
+        const rPath = server.store.paths.receiptMd(taskId, runDirName);
+        if (role === "worker") {
+          fs.writeFileSync(path.join(cwd, "app.sh"), "printf 'hello kiln\\n'\n", {
+            mode: 0o755,
+          });
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${runId}"\ncontract_version: 1\noutcome: completed\ninput_ref: HEAD\noutput_ref: HEAD\nchanged_paths:\n  - app.sh\naccept_result: pass\nis_bugfix: false\ncomplexity_escalate: false\n---\n## 改动说明\nAdded app.sh\n## 验证命令与真实输出\nhello kiln\n## 未完成或待决问题\n无\n`,
+            "utf8",
+          );
+          yield { kind: "exit", at: now, reason: "completed" };
+          return;
+        }
+        if (role === "reviewer") {
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${runId}"\ncontract_version: 1\nreviewed_ref: HEAD\nverdict: pass\np0: 0\np1: 0\np2: 0\n---\n## 结论\n通过\n## 缺陷清单\n- 无\n## 测试真实性与复现核查\n- 已核对。\n`,
+            "utf8",
+          );
+          yield { kind: "exit", at: now, reason: "completed" };
+          return;
+        }
+
+        const phase = sessionPhase.get(sessionRef.sessionId) ?? "spin";
+        if (phase === "spin") {
+          for (let i = 1; i <= 10; i += 1) {
+            if (cancelledSessions.includes(sessionRef.sessionId)) {
+              yield { kind: "exit", at: new Date().toISOString(), reason: "cancelled" };
+              return;
+            }
+            verifierBashCallsInTurn0 = i;
+            yield {
+              kind: "tool",
+              at: new Date().toISOString(),
+              name: "bash",
+              target: "sh app.sh | grep -Fx 'hello kiln'",
+              phase: "end",
+              isError: false,
+            };
+            await new Promise((r) => setTimeout(r, 2));
+          }
+          yield { kind: "exit", at: new Date().toISOString(), reason: "completed" };
+          return;
+        }
+        // Turn 1 after single-session spin break + nudge emits YAML receipt directly in message
+        yield {
+          kind: "message",
+          at: new Date().toISOString(),
+          text: [
+            "---",
+            `run_id: "${runId}"`,
+            "contract_version: 1",
+            "verified_ref: HEAD",
+            "verdict: pass",
+            'entry_mode: "cli"',
+            "passed_scenarios: 1",
+            "failed_scenarios: 0",
+            "---",
+            "## 验收场景明细",
+            "- sh app.sh | grep -Fx 'hello kiln' 输出 hello kiln，退出码 0。",
+          ].join("\n"),
+          delta: false,
+        };
+        yield { kind: "exit", at: new Date().toISOString(), reason: "completed" };
+      },
+      async cancel(sessionRef: SessionRef) {
+        cancelledSessions.push(sessionRef.sessionId);
+      },
+      async probe() {
+        return { alive: true, status: "idle" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+
+    const registry = new BackendRegistry();
+    registry.register(piBackend);
+    server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "8d7b2f3-verifier-notools-secret-0123",
+    });
+    servers.push(server);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              main_dev: {
+                ...rosterSeed.main_dev,
+                enabled: true,
+                primary: { provider: "pi", model: "qwen3-4b", backend_id: "mock-pi-verifier" },
+              },
+              reviewer: {
+                ...rosterSeed.reviewer,
+                enabled: true,
+                primary: { provider: "pi", model: "qwen3-4b", backend_id: "mock-pi-verifier" },
+              },
+              verifier: {
+                ...rosterSeed.verifier,
+                enabled: true,
+                primary: { provider: "pi", model: "qwen3-4b", backend_id: "mock-pi-verifier" },
+                verifier_capabilities: ["cli"],
+              },
+              deliverer: { ...rosterSeed.deliverer, enabled: true, mode: "kernel" },
+            },
+          }),
+        ),
+      }),
+    );
+
+    const baseSha = execFileSync("git", ["-C", repoPath, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-v-notools", title: "Verifier spin wrap-up", space: "demo" }),
+      }),
+    );
+    const commitRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-v-notools/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-v-notools",
+          title: "Verifier spin wrap-up",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: true,
+            includeAccept: true,
+            acceptMode: "verifier",
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Create app.sh",
+            end: "app.sh prints hello kiln",
+            accept_cmd: "sh app.sh",
+            scope: ["app.sh"],
+            require_review: true,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+    expect(commitRes.status).toBe(201);
+
+    await waitUntil(() => {
+      const idx = server.store.getTaskIndex("t-v-notools");
+      if (idx?.status === "waiting") {
+        throw new Error(
+          `Expected done without human intervention, got waiting: ${JSON.stringify(server.pendingDecisions.get("t-v-notools"))}`,
+        );
+      }
+      return idx?.status === "done";
+    }, 10_000);
+
+    expect(verifierBashCallsInTurn0).toBe(MAX_READONLY_SAME_TOOL_TARGET_CALLS);
+    expect(nudgeMessages).toHaveLength(1);
+    expect(verifierSpecs).toHaveLength(1);
+    expect(verifierSpecs[0]!.prompt).toContain("严禁修改任何工作区/源码文件");
+
+    const diffFiles = execFileSync(
+      "git",
+      ["-C", repoPath, "diff", "--name-only", `${baseSha}..HEAD`],
+      { encoding: "utf8" },
+    )
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    expect(diffFiles).toEqual(["app.sh"]);
+    expect(execFileSync("sh", ["app.sh"], { cwd: repoPath, encoding: "utf8" })).toBe(
+      "hello kiln\n",
+    );
+  });
+
+  it("verifier worktree mutation is blocked even after steer(interrupt: true) and recovers cleanly via opt-restore-reviewed-and-accept", async () => {
+    const root = makeTempDir("kiln-vm-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const repoPath = path.join(root, "repo");
+    createFakeGitRepo(repoPath);
+    let verifierStartCount = 0;
+    let seenRestoredAppContent = "";
+
+    let server!: KilndServer;
+    const backend: ExecutionBackend = {
+      backendId: "mock-mut-interrupt",
+      async listAgents() {
+        return [];
+      },
+      async listModels() {
+        return [{ id: "qwen3-4b", label: "Qwen3 4B", thinkingOptions: [] }];
+      },
+      async capabilities(): Promise<BackendCapabilities> {
+        return {
+          interactiveChat: true,
+          approvals: false,
+          mcpInjection: false,
+          usageCacheBreakdown: true,
+          interrupt: true,
+          readOnlySandbox: true,
+          warmSessionReuse: true,
+        };
+      },
+      async start(spec: BackendRunSpec): Promise<SessionRef> {
+        if (spec.role === "verifier") {
+          verifierStartCount += 1;
+        }
+        return {
+          backendId: "mock-mut-interrupt",
+          sessionId: spec.runId,
+          meta: {
+            taskId: spec.taskId,
+            role: spec.role,
+            runId: spec.runId,
+            cwd: spec.cwd,
+            verifierAttempt: String(verifierStartCount),
+          },
+        };
+      },
+      async send() {},
+      async *events(sessionRef: SessionRef): AsyncIterable<RunEvent> {
+        const meta = sessionRef.meta as Record<string, string>;
+        const taskId = meta.taskId!;
+        const role = meta.role!;
+        const runId = meta.runId!;
+        const cwd = meta.cwd!;
+        const verifierAttempt = Number(meta.verifierAttempt ?? "0");
+        const now = new Date().toISOString();
+        const runDirs = fs.readdirSync(server.store.paths.runsDir(taskId));
+        const runDirName = [...runDirs]
+          .reverse()
+          .find((d) =>
+            d.includes(
+              role === "verifier" ? "accept" : role === "reviewer" ? "review" : "implement",
+            ),
+          )!;
+        const rPath = server.store.paths.receiptMd(taskId, runDirName);
+        if (role === "worker") {
+          fs.writeFileSync(path.join(cwd, "app.sh"), "printf 'hello kiln\\n'\n", {
+            mode: 0o755,
+          });
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${runId}"\ncontract_version: 1\noutcome: completed\ninput_ref: HEAD\noutput_ref: HEAD\nchanged_paths:\n  - app.sh\naccept_result: pass\nis_bugfix: false\ncomplexity_escalate: false\n---\n## 改动说明\nAdded app.sh\n## 验证命令与真实输出\nhello kiln\n## 未完成或待决问题\n无\n`,
+            "utf8",
+          );
+          yield { kind: "exit", at: now, reason: "completed" };
+          return;
+        }
+        if (role === "reviewer") {
+          fs.writeFileSync(
+            rPath,
+            `---\nrun_id: "${runId}"\ncontract_version: 1\nreviewed_ref: HEAD\nverdict: pass\np0: 0\np1: 0\np2: 0\n---\n## 结论\n通过\n## 缺陷清单\n- 无\n## 测试真实性与复现核查\n- 已核对。\n`,
+            "utf8",
+          );
+          yield { kind: "exit", at: now, reason: "completed" };
+          return;
+        }
+
+        if (verifierAttempt === 1) {
+          // Verifier #1 mutates already-reviewed app.sh before user interrupts it
+          fs.writeFileSync(path.join(cwd, "app.sh"), "echo hello kiln\n", { mode: 0o755 });
+          await new Promise((r) => setTimeout(r, 400));
+          yield { kind: "exit", at: new Date().toISOString(), reason: "cancelled" };
+          return;
+        }
+
+        // Verifier #2 after opt-restore-reviewed-and-accept must see original reviewed app.sh
+        seenRestoredAppContent = fs.readFileSync(path.join(cwd, "app.sh"), "utf8");
+        fs.writeFileSync(
+          rPath,
+          `---\nrun_id: "${runId}"\ncontract_version: 1\nverified_ref: HEAD\nverdict: pass\nentry_mode: cli\npassed_scenarios: 1\nfailed_scenarios: 0\n---\n## 验收场景明细\n- 验证通过。\n## 失败或阻塞项（如无写“无”）\n- 无\n`,
+          "utf8",
+        );
+        yield { kind: "exit", at: new Date().toISOString(), reason: "completed" };
+      },
+      async cancel() {},
+      async probe() {
+        return { alive: true, status: "idle" as const };
+      },
+      async liveViewUrl() {
+        return null;
+      },
+      onApproval() {
+        return () => {};
+      },
+      async answer() {},
+      async dispose() {},
+    };
+
+    const registry = new BackendRegistry();
+    registry.register(backend);
+    server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      enableOrchestrator: true,
+      tokenSecret: "8d7b2f3-verifier-mut-interrupt-0123",
+    });
+    servers.push(server);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoPath,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    await server.start();
+
+    const rosterSeed = createDefaultBuiltinRosterMetadata();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          RosterConfigSchema.parse({
+            schema_version: 2,
+            heterogeneous_review: false,
+            roster: {
+              ...rosterSeed,
+              main_dev: {
+                ...rosterSeed.main_dev,
+                enabled: true,
+                primary: { provider: "pi", model: "qwen3-4b", backend_id: "mock-mut-interrupt" },
+              },
+              reviewer: {
+                ...rosterSeed.reviewer,
+                enabled: true,
+                primary: { provider: "pi", model: "qwen3-4b", backend_id: "mock-mut-interrupt" },
+              },
+              verifier: {
+                ...rosterSeed.verifier,
+                enabled: true,
+                primary: { provider: "pi", model: "qwen3-4b", backend_id: "mock-mut-interrupt" },
+                verifier_capabilities: ["cli"],
+              },
+              deliverer: { ...rosterSeed.deliverer, enabled: true, mode: "kernel" },
+            },
+          }),
+        ),
+      }),
+    );
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "d-mut-int", title: "Mutate & interrupt", space: "demo" }),
+      }),
+    );
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-mut-int/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "t-mut-int",
+          title: "Mutate & interrupt",
+          space: "demo",
+          priority: "P2",
+          track: "L2",
+          workspace_mode: "git_worktree",
+          workflow: buildCustomWorkflow({
+            includePlan: false,
+            includeReview: true,
+            includeAccept: true,
+            acceptMode: "verifier",
+            deliverApproval: false,
+            hostTwoPhase: false,
+            hasDeliverCmd: false,
+          }),
+          contract: {
+            goal: "Create app.sh",
+            end: "app.sh prints hello kiln",
+            accept_cmd: "sh app.sh",
+            scope: ["app.sh"],
+            require_review: true,
+            deliver: { mode: "merge_main", cmd: null },
+          },
+          brief_markdown: "# Brief",
+        }),
+      }),
+    );
+
+    const worktreeAppPath = path.join(
+      server.store.paths.workspaceDir("t-mut-int"),
+      "worktree",
+      "app.sh",
+    );
+    await waitUntil(
+      () =>
+        verifierStartCount === 1 &&
+        fs.existsSync(worktreeAppPath) &&
+        fs.readFileSync(worktreeAppPath, "utf8").includes("echo hello kiln"),
+      10_000,
+    );
+
+    const steerRes = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-mut-int/steer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "停止重跑", interrupt: true }),
+      }),
+    );
+    expect(steerRes.status).toBe(200);
+    const steerBody = (await steerRes.json()) as { interrupted: boolean };
+    expect(steerBody.interrupted).toBe(true);
+
+    await waitUntil(() => server.store.getTaskIndex("t-mut-int")?.status === "waiting", 10_000);
+    // Must intercept BEFORE launching a second verifier session or creating 002-accept!
+    expect(verifierStartCount).toBe(1);
+    const runDirsBeforeDecide = fs.readdirSync(server.store.paths.runsDir("t-mut-int"));
+    expect(runDirsBeforeDecide.filter((d) => d.includes("accept"))).toHaveLength(1);
+
+    const pending = server.pendingDecisions.get("t-mut-int")!;
+    expect(pending.reason).toBe("read_only_workspace_mutation");
+    expect(pending.category).toBe("read_only_guardrail_escalation");
+    expect(pending.options[0]).toMatchObject({
+      id: "opt-restore-reviewed-and-accept",
+      action: "resume",
+      target_stage: "accept",
+      recommended: true,
+    });
+
+    const acceptRunDir = runDirsBeforeDecide.find((d) => d.includes("accept"))!;
+    const backfilledReport = AcceptVerificationReportSchema.parse(
+      parseYaml(
+        fs.readFileSync(server.store.paths.runAcceptReportYaml("t-mut-int", acceptRunDir), "utf8"),
+      ),
+    );
+    expect(backfilledReport.verdict).toBe("blocked");
+    expect(backfilledReport.gate_ok).toBe(false);
+    expect(backfilledReport.rejection_reasons).toContain("verifier_workspace_mutation");
+
+    const qFiles = fs.readdirSync(server.store.paths.taskQuarantineDir("t-mut-int"));
+    const mutDiffFile = qFiles.find(
+      (f) => f.startsWith("verifier-mutation-") && f.endsWith(".diff"),
+    );
+    expect(mutDiffFile).toBeDefined();
+    expect(
+      fs.readFileSync(
+        path.join(server.store.paths.taskQuarantineDir("t-mut-int"), mutDiffFile!),
+        "utf8",
+      ),
+    ).toContain("-printf 'hello kiln\\n'");
+
+    const decideRes = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-mut-int/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision_id: pending.id,
+          option_id: "opt-restore-reviewed-and-accept",
+          action: "resume",
+          rationale: "恢复已审查版本并重跑验收",
+        }),
+      }),
+    );
+    expect(decideRes.status).toBe(200);
+
+    await waitUntil(() => server.store.getTaskIndex("t-mut-int")?.status === "done", 10_000);
+    expect(verifierStartCount).toBe(2);
+    expect(seenRestoredAppContent).toBe("printf 'hello kiln\\n'\n");
     expect(execFileSync("sh", ["app.sh"], { cwd: repoPath, encoding: "utf8" })).toBe(
       "hello kiln\n",
     );

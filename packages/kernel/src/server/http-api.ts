@@ -85,6 +85,8 @@ import {
   computeFrozenSnapshot,
   quarantineOutOfScopeWorkspaceFiles,
   restoreHostScopedBackup,
+  restoreWorktreeToAcceptBaseline,
+  type AcceptBaselineRecord,
   type FrozenSnapshot,
   type HostBackupManifest,
 } from "../gate/index.js";
@@ -102,6 +104,7 @@ import {
   persistChecklistDispositions,
 } from "./review-checklist.js";
 import type { AutoSeedWorkflowResult } from "./workflow-autoseed.js";
+import { computeWorktreeDirtySignature } from "./orchestrator-git.js";
 import {
   KilnStore,
   assertSafeSegment,
@@ -3437,7 +3440,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
             contractScope: effectiveScope,
             quarantineBatchDir: store.paths.taskQuarantineBatchDir(taskId, `decide-${pending.id}`),
             ...(curCard.workspace_mode === "git_worktree" ? { inputRef } : {}),
-            onlyStrayProtocolFiles: false,
             reason: "human_decision_quarantine_out_of_scope",
             sourceRunId: pending.run_id,
             decisionId: pending.id,
@@ -3450,6 +3452,77 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         effectiveRationale = decideReq.rationale?.trim()
           ? `${decideReq.rationale.trim()}\n\n${quarantineSummary}`
           : quarantineSummary;
+      }
+    }
+
+    if (
+      pending.category === "read_only_guardrail_escalation" &&
+      selectedOption.id === "opt-restore-reviewed-and-accept" &&
+      selectedOption.action === "resume"
+    ) {
+      const curCard = store.readTaskCard(taskId);
+      if (curCard.workspace_mode === "git_worktree") {
+        const worktreeRoot = path.join(store.paths.workspaceDir(taskId), "worktree");
+        let baseline: AcceptBaselineRecord = {
+          schema_version: 1,
+          contract_version: curCard.contract_version,
+          head_sha: "HEAD",
+          dirty_signature: "",
+          baseline_dirty_paths: [],
+          recorded_at: new Date().toISOString(),
+        };
+        const baselinePath = store.paths.acceptBaselineJson(taskId);
+        if (fs.existsSync(baselinePath)) {
+          try {
+            const parsed = JSON.parse(
+              fs.readFileSync(baselinePath, "utf8"),
+            ) as Partial<AcceptBaselineRecord>;
+            if (
+              parsed.schema_version === 1 &&
+              typeof parsed.head_sha === "string" &&
+              Array.isArray(parsed.baseline_dirty_paths)
+            ) {
+              baseline = {
+                schema_version: 1,
+                contract_version:
+                  typeof parsed.contract_version === "number"
+                    ? parsed.contract_version
+                    : curCard.contract_version,
+                head_sha: parsed.head_sha,
+                dirty_signature:
+                  typeof parsed.dirty_signature === "string" ? parsed.dirty_signature : "",
+                baseline_dirty_paths: parsed.baseline_dirty_paths.filter(
+                  (p): p is string => typeof p === "string",
+                ),
+                recorded_at:
+                  typeof parsed.recorded_at === "string"
+                    ? parsed.recorded_at
+                    : new Date().toISOString(),
+              };
+            }
+          } catch {
+            // Fall back to HEAD reset
+          }
+        }
+        const restoreRes = await restoreWorktreeToAcceptBaseline({
+          workspaceRoot: worktreeRoot,
+          baseline,
+        });
+        if (restoreRes.restored && baseline.dirty_signature) {
+          const afterSig = await computeWorktreeDirtySignature(worktreeRoot);
+          if (afterSig !== baseline.dirty_signature) {
+            throw new ServerHttpError(409, {
+              error: "baseline_restore_incomplete",
+              message: "无法完整恢复工作区至已审查基线，请检查工作区权限或选择退回实施阶段。",
+            });
+          }
+        }
+        const restoreSummary = restoreRes.restored
+          ? `已恢复工作区至已审查基线 (${restoreRes.headSha.slice(0, 7)}，清理 ${restoreRes.restoredPathsCount} 处变更) 并重新验收。`
+          : `工作区恢复跳过，请核查工作区状态后重新验收。`;
+        effectiveRationale = decideReq.rationale?.trim()
+          ? `${decideReq.rationale.trim()}\n\n${restoreSummary}`
+          : restoreSummary;
       }
     }
 
@@ -3496,6 +3569,14 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         recursive: true,
         force: true,
       });
+    }
+
+    if (
+      contractUpdate !== undefined ||
+      (selectedOption.action === "resume" &&
+        (selectedOption.target_stage === "implement" || selectedOption.target_stage === "verify"))
+    ) {
+      fs.rmSync(store.paths.acceptBaselineJson(taskId), { force: true });
     }
 
     let nextWaitingDecision: PendingDecision | null = null;
@@ -3854,6 +3935,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       taskId,
       checkpointRef: body.checkpoint_ref,
     });
+    fs.rmSync(store.paths.acceptBaselineJson(taskId), { force: true });
 
     const nextState = store.appendStateEvent(taskId, {
       type: "checkpoint_rolled_back",

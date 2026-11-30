@@ -284,6 +284,10 @@ export class KilnPaths {
     return path.join(this.taskDir(taskId), "advisor-request.yaml");
   }
 
+  acceptBaselineJson(taskId: string): string {
+    return path.join(this.taskDir(taskId), "accept-baseline.json");
+  }
+
   pendingSubtaskSplitYaml(taskId: string): string {
     return path.join(this.taskDir(taskId), "pending-subtask-split.yaml");
   }

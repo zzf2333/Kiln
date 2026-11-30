@@ -85,7 +85,8 @@ import {
   normalizeRepoRelativePath,
   prepareGitWorktree,
   prepareScratchWorkspace,
-  quarantineOutOfScopeWorkspaceFiles,
+  captureVerifierWorkspaceDiff,
+  type AcceptBaselineRecord,
   readHostBackupManifest,
   resolveCanonicalHostTarget,
   runIsolatedCommand,
@@ -2016,39 +2017,10 @@ export class KilnOrchestrator {
             `- schema_ok=${gate.schema_ok}, scope_ok=${gate.scope_ok}, artifacts_ok=${gate.artifacts_ok !== false}, accept_exit_code=${gate.accept_exit_code}`,
           ];
           if (gate.out_of_scope_paths.length > 0) {
-            const autoBatchDir = this.store.paths.taskQuarantineBatchDir(
-              taskId,
-              `auto-${r.meta.run_id}`,
-            );
-            const autoManifestPath = path.join(autoBatchDir, "manifest.json");
-            let autoQuarantinedPaths: string[] = [];
-            try {
-              if (fs.existsSync(autoManifestPath)) {
-                const parsedManifest = JSON.parse(fs.readFileSync(autoManifestPath, "utf8")) as {
-                  files?: Array<{ rel_path?: unknown }>;
-                };
-                if (Array.isArray(parsedManifest.files)) {
-                  autoQuarantinedPaths = parsedManifest.files
-                    .map((entry) => (typeof entry?.rel_path === "string" ? entry.rel_path : ""))
-                    .filter((rel) => rel.length > 0);
-                }
-              }
-            } catch {
-              autoQuarantinedPaths = [];
-            }
-            const autoQuarantinedSet = new Set(autoQuarantinedPaths);
-            const residualPaths = gate.out_of_scope_paths.filter((p) => !autoQuarantinedSet.has(p));
             lines.push(`- 越界文件: ${gate.out_of_scope_paths.join(", ")}`);
-            if (autoQuarantinedPaths.length > 0) {
-              lines.push(
-                `- 已自动备份并移出误写入工作区的协议文件: ${autoQuarantinedPaths.join(", ")}（证据备份: ${autoManifestPath}）`,
-              );
-            }
-            if (residualPaths.length > 0) {
-              lines.push(
-                `- ⚠️ 工作区复用于续跑：上述越界文件（${residualPaths.join(", ")}）仍残留在工作区中，本轮提交回执前必须先删除未跟踪残留或用 \`git checkout HEAD -- <path>\` 恢复被修改的越界文件，否则范围门禁将继续拦截！`,
-              );
-            }
+            lines.push(
+              `- ⚠️ 工作区复用于续跑：上述越界文件（${gate.out_of_scope_paths.join(", ")}）仍残留在工作区中，本轮提交回执前必须先删除未跟踪残留或用 \`git checkout HEAD -- <path>\` 恢复被修改的越界文件，否则范围门禁将继续拦截！`,
+            );
             if (gate.accept_exit_code === 0) {
               lines.push(
                 `- 注意：上一轮确定性验收命令本身已通过 (accept_exit_code=0)，请勿重复折腾已通过的契约内文件；清理越界问题后，严格把新回执写入工作区外指定绝对路径即可。`,
@@ -2785,6 +2757,10 @@ export class KilnOrchestrator {
       return;
     }
 
+    if (plan.stage === "implement" || plan.stage === "verify") {
+      this.clearAcceptBaseline(plan.taskId);
+    }
+
     if (plan.stage === "verify") {
       await this.dispatchVerifyStage(plan);
       return;
@@ -3058,9 +3034,32 @@ export class KilnOrchestrator {
 
     let acceptEnvContext: AcceptEnvHandoffContext | null = null;
     if (plan.stage === "accept") {
+      const entry = effectiveAcceptEntry ?? { kind: "none" as const };
+      const baselineCheck = await this.ensureAndCheckAcceptBaseline(plan.card);
+      if (baselineCheck.mutated) {
+        const priorAcceptRuns = this.listTaskRunDirs(plan.taskId).filter(
+          (r) =>
+            r.meta !== null &&
+            r.meta.stage === "accept" &&
+            r.meta.contract_version === plan.contractVersion,
+        );
+        const latestPriorAccept = priorAcceptRuns[priorAcceptRuns.length - 1] ?? null;
+        const attrRunId =
+          latestPriorAccept?.meta?.run_id ??
+          `precheck-${plan.taskId}-accept-r${plan.round}-v${plan.contractVersion}`;
+        await this.blockVerifierWorkspaceMutation({
+          taskId: plan.taskId,
+          card: plan.card,
+          runId: attrRunId,
+          runDirName: latestPriorAccept?.dirName ?? null,
+          acceptEntry: entry,
+          baseline: baselineCheck.baseline,
+        });
+        this.syncCaffeinate();
+        return;
+      }
       const evidenceDir = this.store.paths.runEvidenceDir(plan.taskId, runDirName);
       ensureDir(evidenceDir);
-      const entry = effectiveAcceptEntry ?? { kind: "none" as const };
       if (entry.kind !== "none") {
         await this.stopAcceptEnv(plan.taskId);
         const startRes = await this.acceptEnvStarter({
@@ -4787,7 +4786,9 @@ export class KilnOrchestrator {
       ? `调用 \`wb_submit_receipt\` 提交合法回执（如确有阻塞请调用 \`wb_ask_decision\`）`
       : isReadOnlyRole(runMeta.role)
         ? `严禁再调用任何工具或尝试写文件！请立即在本次回复正文中直接原样输出完整合法回执（第一行必须是 \`---\`，不要包裹代码围栏）`
-        : `将合法回执写入工作区外指定绝对路径 \`${receiptPath}\`（严禁在当前项目工作区内创建相对路径 \`RECEIPT.md\` 等越界文件）`;
+        : runMeta.role === "verifier"
+          ? `严禁再重复执行检查命令或修改工作区文件！请立即将合法回执写入 \`${receiptPath}\`，或直接在本次回复正文中输出完整合法回执（第一行必须是 \`---\`，不要包裹代码围栏）`
+          : `将合法回执写入工作区外指定绝对路径 \`${receiptPath}\`（严禁在当前项目工作区内创建相对路径 \`RECEIPT.md\` 等越界文件）`;
     return [
       `### 单步单会话闭环提醒（第 ${attempt}/${maxAttempts} 次）`,
       `你本轮虽然结束了输出，但当前阶段 \`${runMeta.stage}\` 尚未收到可结案的回执：${reason}`,
@@ -4832,6 +4833,7 @@ export class KilnOrchestrator {
       let failedWriteStreak = 0;
       let readOnlySpinReason: string | null = null;
       const isReadOnlyTurn = isReadOnlyRole(runMeta.role);
+      const isSpinGuardedTurn = isReadOnlyTurn || runMeta.role === "verifier";
 
       try {
         try {
@@ -4984,10 +4986,15 @@ export class KilnOrchestrator {
               if (ev.kind === "exit") {
                 exitEvent = ev;
               } else if (
-                isReadOnlyTurn &&
+                isSpinGuardedTurn &&
                 ev.kind === "tool" &&
                 ev.phase === "end" &&
-                !/(?:^|\.|__)(?:wb_|mcp)/i.test(ev.name)
+                !/(?:^|\.|__)(?:wb_|mcp)/i.test(ev.name) &&
+                !(
+                  runMeta.role === "verifier" &&
+                  /write/i.test(ev.name) &&
+                  /(?:^|[\\/])(?:RECEIPT\.md|evidence(?:[\\/]|$))/.test((ev.target ?? "").trim())
+                )
               ) {
                 readOnlyTurnTools += 1;
                 const callKey = `${ev.name}::${(ev.target ?? "").trim()}`;
@@ -5051,7 +5058,7 @@ export class KilnOrchestrator {
               );
             }
             let nudgeReason: string | null = null;
-            if (readOnlySpinReason !== null) {
+            if (rawReceipt === null && readOnlySpinReason !== null) {
               nudgeReason = `${readOnlySpinReason}，已获取足够上下文，本回合严禁再发起任何工具调用，请立即输出完整回执`;
             } else if (rawReceipt === null) {
               nudgeReason = "尚未收到当前阶段的有效回执（RECEIPT.md 缺失）。";
@@ -5481,7 +5488,7 @@ export class KilnOrchestrator {
     runMeta: RunMeta,
     mcpEnabled: boolean,
   ): string | null {
-    if (mcpEnabled || !isReadOnlyRole(runMeta.role)) {
+    if (mcpEnabled || (!isReadOnlyRole(runMeta.role) && runMeta.role !== "verifier")) {
       return null;
     }
     const receiptKind = resolveReceiptKindForRole(runMeta.role);
@@ -5602,6 +5609,204 @@ export class KilnOrchestrator {
     }
     const postSig = await this.computeWorktreeDirtySignature(this.getGitWorktreeDir(card.id));
     return postSig !== preSig;
+  }
+
+  private clearAcceptBaseline(taskId: string): void {
+    fs.rmSync(this.store.paths.acceptBaselineJson(taskId), { force: true });
+  }
+
+  private readAcceptBaseline(taskId: string): AcceptBaselineRecord | null {
+    const filePath = this.store.paths.acceptBaselineJson(taskId);
+    if (!fs.existsSync(filePath)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<AcceptBaselineRecord>;
+      if (
+        parsed.schema_version === 1 &&
+        typeof parsed.contract_version === "number" &&
+        typeof parsed.head_sha === "string" &&
+        typeof parsed.dirty_signature === "string" &&
+        Array.isArray(parsed.baseline_dirty_paths)
+      ) {
+        return parsed as AcceptBaselineRecord;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async ensureAndCheckAcceptBaseline(card: TaskCard): Promise<{
+    mutated: boolean;
+    baseline: AcceptBaselineRecord | null;
+    currentSignature: string | null;
+  }> {
+    if (card.workspace_mode !== "git_worktree") {
+      return { mutated: false, baseline: null, currentSignature: null };
+    }
+    const worktreePath = this.getGitWorktreeDir(card.id);
+    const existing = this.readAcceptBaseline(card.id);
+    const currentSignature = await this.computeWorktreeDirtySignature(worktreePath);
+    if (existing !== null && existing.contract_version === card.contract_version) {
+      return {
+        mutated: currentSignature !== existing.dirty_signature,
+        baseline: existing,
+        currentSignature,
+      };
+    }
+    if (currentSignature === "missing" || currentSignature === "git_error") {
+      return { mutated: false, baseline: null, currentSignature };
+    }
+    const headSha = (
+      await runGitCommand(["-C", worktreePath, "rev-parse", "HEAD"], worktreePath)
+    ).trim();
+    const changes = await inspectGitWorktreeChanges(worktreePath, headSha);
+    const record: AcceptBaselineRecord = {
+      schema_version: 1,
+      contract_version: card.contract_version,
+      head_sha: headSha,
+      dirty_signature: currentSignature,
+      baseline_dirty_paths: changes.changedPaths,
+      recorded_at: new Date().toISOString(),
+    };
+    writeFileAtomic(
+      this.store.paths.acceptBaselineJson(card.id),
+      `${JSON.stringify(record, null, 2)}\n`,
+    );
+    return { mutated: false, baseline: record, currentSignature };
+  }
+
+  private async blockVerifierWorkspaceMutation(params: {
+    taskId: string;
+    card: TaskCard;
+    runId: string;
+    runDirName: string | null;
+    acceptEntry: AcceptEntryConfig;
+    baseline: AcceptBaselineRecord | null;
+    envSnapshot?: AcceptEnvLiveSnapshot | null;
+    guard?: ExpectedRunGuard;
+  }): Promise<boolean> {
+    if (
+      this.stopped ||
+      (params.guard !== undefined &&
+        !this.isRunStillCurrent(params.taskId, params.guard.runId, params.guard.contractVersion))
+    ) {
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    const worktreePath = this.getGitWorktreeDir(params.taskId);
+    const diffSnapshot = await captureVerifierWorkspaceDiff(
+      worktreePath,
+      params.baseline?.head_sha,
+    );
+    if (diffSnapshot.length > 0) {
+      const diffPath = path.join(
+        this.store.paths.taskQuarantineDir(params.taskId),
+        `verifier-mutation-${params.runId}.diff`,
+      );
+      writeFileAtomic(diffPath, diffSnapshot);
+    }
+    const changes = fs.existsSync(worktreePath)
+      ? await inspectGitWorktreeChanges(worktreePath, params.baseline?.head_sha || "HEAD").catch(
+          () => ({ changedPaths: [], dirtyPaths: [], untrackedPaths: [], isDirty: false }),
+        )
+      : { changedPaths: [], dirtyPaths: [], untrackedPaths: [], isDirty: false };
+    const baselineSet = new Set(params.baseline?.baseline_dirty_paths ?? []);
+    const deltaPaths = changes.changedPaths.filter((p) => !baselineSet.has(p));
+    const mutatedPaths = deltaPaths.length > 0 ? deltaPaths : changes.changedPaths;
+
+    const writeBlockedReport = (
+      runId: string,
+      runDirName: string,
+      useLiveSnapshot: boolean,
+    ): void => {
+      const report = AcceptVerificationReportSchema.parse({
+        schema_version: 1,
+        run_id: runId,
+        contract_version: params.card.contract_version,
+        checked_at: now,
+        entry_kind: params.acceptEntry.kind,
+        verdict: "blocked",
+        gate_ok: false,
+        rejection_reasons: ["verifier_workspace_mutation"],
+        services: useLiveSnapshot ? (params.envSnapshot?.services ?? []) : [],
+        traffic: useLiveSnapshot
+          ? (params.envSnapshot?.traffic ?? {
+              observed: false,
+              total_requests: 0,
+              unique_paths: [],
+              error_responses: [],
+            })
+          : {
+              observed: false,
+              total_requests: 0,
+              unique_paths: [],
+              error_responses: [],
+            },
+        evidence_files: [],
+        scenarios: [],
+      });
+      writeYamlAtomic(
+        this.store.paths.runAcceptReportYaml(params.taskId, runDirName),
+        report,
+        AcceptVerificationReportSchema,
+      );
+    };
+
+    if (params.runDirName !== null) {
+      writeBlockedReport(params.runId, params.runDirName, true);
+    }
+
+    for (const r of this.listTaskRunDirs(params.taskId)) {
+      if (
+        r.meta !== null &&
+        r.meta.stage === "accept" &&
+        r.meta.contract_version === params.card.contract_version &&
+        r.dirName !== params.runDirName
+      ) {
+        const rReportPath = this.store.paths.runAcceptReportYaml(params.taskId, r.dirName);
+        if (!fs.existsSync(rReportPath)) {
+          writeBlockedReport(r.meta.run_id, r.dirName, false);
+        }
+      }
+    }
+
+    const mutatedPathsText = mutatedPaths.slice(0, 5).join(", ");
+    const pending = PendingDecisionSchema.parse({
+      id: `dec-${randomUUID().slice(0, 8)}`,
+      task_id: params.taskId,
+      run_id: params.runId,
+      contract_version: params.card.contract_version,
+      reason: "read_only_workspace_mutation",
+      category: "read_only_guardrail_escalation",
+      question: `真实验收在只读阶段修改了任务工作区文件（已拦截 read_only_workspace_mutation / verifier_workspace_mutation${mutatedPathsText ? `：${mutatedPathsText}` : ""}），已保存差异快照。请选择恢复已审查基线并重跑验收，或退回实施处理：`,
+      options: [
+        {
+          id: "opt-restore-reviewed-and-accept",
+          label: "恢复已审查工作区并重新验收",
+          action: "resume",
+          target_stage: "accept",
+          recommended: true,
+        },
+        {
+          id: "opt-rework",
+          label: "保留改动并退回实施重新修复与验证",
+          action: "resume",
+          target_stage: "implement",
+          recommended: false,
+        },
+        {
+          id: "opt-cancel",
+          label: "取消任务",
+          action: "cancel",
+          recommended: false,
+        },
+      ],
+      created_at: now,
+    });
+    return this.transitionTaskToWaiting(params.taskId, pending, params.guard);
   }
 
   private listCurrentWindowRuns(
@@ -6736,39 +6941,6 @@ export class KilnOrchestrator {
       }
     }
 
-    const canAutoQuarantineWorkspace =
-      !gateResult.report.scope_ok &&
-      gateResult.report.out_of_scope_paths.length > 0 &&
-      !gateResult.report.escalated_to_l2 &&
-      (latestCard.workspace_mode === "git_worktree" || latestCard.workspace_mode === "scratch_dir");
-
-    if (
-      (stageDecision.action === "invoke_advisor" || stageDecision.action === "retry_stage") &&
-      canAutoQuarantineWorkspace
-    ) {
-      const workspaceRoot =
-        latestCard.workspace_mode === "git_worktree"
-          ? worktreePath
-          : this.store.paths.workspaceDir(taskId);
-      if (workspaceRoot && fs.existsSync(workspaceRoot)) {
-        await quarantineOutOfScopeWorkspaceFiles({
-          workspaceRoot,
-          workspaceMode:
-            latestCard.workspace_mode === "git_worktree" ? "git_worktree" : "scratch_dir",
-          outOfScopePaths: gateResult.report.out_of_scope_paths,
-          contractScope: latestCard.contract.scope,
-          quarantineBatchDir: this.store.paths.taskQuarantineBatchDir(
-            taskId,
-            `auto-${runMeta.run_id}`,
-          ),
-          ...(effectiveGateInputRef !== undefined ? { inputRef: effectiveGateInputRef } : {}),
-          onlyStrayProtocolFiles: true,
-          reason: "auto_quarantine_stray_protocol_files",
-          sourceRunId: runMeta.run_id,
-        }).catch(() => {});
-      }
-    }
-
     if (stageDecision.action === "invoke_advisor") {
       assertCanInvokeAdvisor("kernel");
       const failureFp = computeGateFailureFingerprint(gateResult.report) ?? stageDecision.reason;
@@ -7805,60 +7977,25 @@ export class KilnOrchestrator {
     const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     const card = this.store.readTaskCard(taskId);
     const acceptEntry = capturedAcceptEntry ?? this.resolveEffectiveAcceptEntry(card);
-    const workspaceMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
+    const inRunMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
+    const baselineCheck =
+      card.workspace_mode === "git_worktree"
+        ? await this.ensureAndCheckAcceptBaseline(card)
+        : { mutated: false, baseline: null, currentSignature: null };
+    const workspaceMutated = inRunMutated || baselineCheck.mutated;
     const leaseExpired = !receiptLoad.ok && receiptLoad.reason === "lease_expired";
 
     if (workspaceMutated && !leaseExpired) {
-      const mutatedReport = AcceptVerificationReportSchema.parse({
-        schema_version: 1,
-        run_id: runMeta.run_id,
-        contract_version: card.contract_version,
-        checked_at: new Date().toISOString(),
-        entry_kind: acceptEntry.kind,
-        verdict: "blocked",
-        gate_ok: false,
-        rejection_reasons: ["verifier_workspace_mutation"],
-        services: envSnapshot?.services ?? [],
-        traffic: envSnapshot?.traffic ?? {
-          observed: false,
-          total_requests: 0,
-          unique_paths: [],
-          error_responses: [],
-        },
-        evidence_files: [],
-        scenarios: [],
+      await this.blockVerifierWorkspaceMutation({
+        taskId,
+        card,
+        runId: runMeta.run_id,
+        runDirName,
+        acceptEntry,
+        baseline: baselineCheck.baseline,
+        envSnapshot,
+        guard,
       });
-      writeYamlAtomic(
-        this.store.paths.runAcceptReportYaml(taskId, runDirName),
-        mutatedReport,
-        AcceptVerificationReportSchema,
-      );
-      const pending = PendingDecisionSchema.parse({
-        id: `dec-${randomUUID().slice(0, 8)}`,
-        task_id: taskId,
-        run_id: runMeta.run_id,
-        contract_version: card.contract_version,
-        reason: "read_only_workspace_mutation",
-        category: "read_only_guardrail_escalation",
-        question: `真实验收在只读阶段修改了任务工作区文件（已拦截 verifier_workspace_mutation），请核查工作区改动后决定退回实施或取消任务。`,
-        options: [
-          {
-            id: "opt-rework",
-            label: "退回实施重新修复与验证",
-            action: "resume",
-            target_stage: "implement",
-            recommended: true,
-          },
-          {
-            id: "opt-cancel",
-            label: "取消任务",
-            action: "cancel",
-            recommended: false,
-          },
-        ],
-        created_at: new Date().toISOString(),
-      });
-      this.transitionTaskToWaiting(taskId, pending, guard);
       return;
     }
 

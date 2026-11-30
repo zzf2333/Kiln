@@ -2245,6 +2245,77 @@ describe("v0.0.5 Multi-CLI & ACP Backends + CompositeBackend", () => {
     }
   });
 
+  it("PiRpcBackend excludes edit for verifier while preserving read-only --tools allowlist for reviewer", async () => {
+    const cwd = makeTempWs("kiln-pi-verifier-");
+    const kilnHome = makeTempWs("kiln-pi-verifier-home-");
+    const logFile = path.join(cwd, "pi-verifier.log");
+    const backend = new PiRpcBackend({
+      kilnHome,
+      provider: {
+        id: "pi",
+        label: "Pi",
+        adapter: "pi_rpc",
+        enabled: true,
+        command: process.execPath,
+        args: [piScript, "--mode", "rpc"],
+        env: { TEST_PI_LOG: logFile },
+        custom_models: [],
+      },
+      cancelTimeoutMs: 1_500,
+    });
+
+    try {
+      const verifierRef = await backend.start({
+        runId: "r-pi-verifier",
+        taskId: "t-pi-verifier",
+        role: "verifier",
+        agent: "pi",
+        model: "magpie/group/fast",
+        cwd,
+        prompt: "verify app.sh",
+        freshContext: true,
+      });
+      await collectAllEvents(backend, verifierRef);
+
+      const readOnlyRef = await backend.start({
+        runId: "r-pi-ro",
+        taskId: "t-pi-verifier",
+        role: "reviewer",
+        agent: "pi",
+        model: "magpie/group/fast",
+        cwd,
+        prompt: "read-only review",
+        freshContext: true,
+        readOnly: true,
+      });
+      await collectAllEvents(backend, readOnlyRef);
+
+      const argvLogs = fs
+        .readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { argv: string[] });
+      expect(argvLogs).toHaveLength(2);
+
+      const verifierArgv = argvLogs[0]!.argv;
+      const excludeIdx = verifierArgv.indexOf("--exclude-tools");
+      expect(excludeIdx).toBeGreaterThan(-1);
+      expect(verifierArgv[excludeIdx + 1]).toBe("edit");
+      expect(verifierArgv).not.toContain("--no-tools");
+
+      const readOnlyArgv = argvLogs[1]!.argv;
+      const toolsIdx = readOnlyArgv.indexOf("--tools");
+      expect(toolsIdx).toBeGreaterThan(-1);
+      expect(readOnlyArgv[toolsIdx + 1]).toBe("read,grep,find,ls");
+      expect(readOnlyArgv).toContain("--no-mcp");
+      expect(readOnlyArgv).not.toContain("--exclude-tools");
+    } finally {
+      await backend.dispose();
+      rmDirSafe(cwd);
+      rmDirSafe(kilnHome);
+    }
+  });
+
   it("AcpBackend caches probeProvider results under kilnHome and bypasses session/new until forceRefresh", async () => {
     const tmpRoot = makeTempWs("kiln-acp-probe-cache-");
     const kilnHome = path.join(tmpRoot, "kiln-home");
