@@ -16,6 +16,7 @@ import {
   createDefaultBuiltinRosterMetadata,
   createDefaultProvidersConfig,
   createDefaultWorkflowsConfig,
+  projectWorkflowsConfigToRoster,
   type BackendCapabilities,
   type ProviderEntry,
   type RunEvent,
@@ -30,6 +31,7 @@ import {
   ProviderHealthTracker,
   type BackendRunSpec,
   type ExecutionBackend,
+  type ProviderTelemetryBackend,
 } from "../../backend/index.js";
 import { mapDomainError } from "../errors.js";
 import {
@@ -42,6 +44,7 @@ import {
   importGithubIssueToDraft,
   inspectGitSpacePath,
   inspectTailscaleStatus,
+  normalizeResearchMarkdown,
 } from "../index.js";
 import { buildHandoffMarkdown } from "../orchestrator-handoff.js";
 
@@ -4135,5 +4138,331 @@ process.stdin.on("data", (chunk) => {
     const bundledCss = fs.readFileSync(path.join(assetsDir, cssFiles[0]!), "utf8");
     expect(bundledCss).toMatch(/\.chip-tab\{[^}]*appearance:none/s);
     expect(bundledCss).toMatch(/\.chip-tab\.on\{[^}]*background-color:var\(--t1\)/s);
+  });
+
+  it("GA-003/004/005/006: auto-seeds advisor fallbacks, enables researcher on research templates, separates streamed delta headings, and exposes local-only instance_id & scratchWorkspace", async () => {
+    // 1. projectWorkflowsConfigToRoster automatically enables researcher when any template has stage: "research"
+    const wfWithResearch = createDefaultWorkflowsConfig(null);
+    wfWithResearch.stage_bindings.advisor = { provider: "codex", model: "gpt-5.4" };
+    wfWithResearch.templates = wfWithResearch.templates.map((tpl) =>
+      tpl.id === "standard_dev"
+        ? {
+            ...tpl,
+            blueprint: {
+              ...tpl.blueprint,
+              steps: [
+                { kind: "agent", stage: "research", role: "advisor", fresh_context: true },
+                ...tpl.blueprint.steps,
+              ],
+            },
+          }
+        : tpl,
+    );
+    const projected = projectWorkflowsConfigToRoster(wfWithResearch, null);
+    expect(projected.roster.researcher?.enabled).toBe(true);
+    expect(projected.roster.researcher?.primary).toEqual({
+      provider: "codex",
+      model: "gpt-5.4",
+    });
+
+    // 2. normalizeResearchMarkdown splits glued sentence+heading while preserving fenced code blocks
+    const glued = [
+      "已核对测试脚本及其运行条件。## 项目环境与运行基线",
+      "正文。",
+      "```md",
+      "示例结束。## 代码块内不拆",
+      "```",
+      "继续说明。",
+      "## 现有调用链与约束",
+    ].join("\n");
+    const normalizedMd = normalizeResearchMarkdown(glued);
+    expect(normalizedMd).toContain("已核对测试脚本及其运行条件。\n\n## 项目环境与运行基线");
+    expect(normalizedMd).toContain("示例结束。## 代码块内不拆");
+    expect(normalizedMd).toContain("继续说明。\n\n## 现有调用链与约束");
+
+    // 3. Multi-provider cold-start auto-seed populates heterogeneous advisor.fallbacks (GA-003)
+    const root = makeTempDir("kiln-ga-kernel-");
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const baseProviders = createDefaultProvidersConfig();
+    const providersCfg = ProvidersConfigSchema.parse({
+      schema_version: 1,
+      providers: baseProviders.providers.map((p) =>
+        p.id === "codex" || p.id === "pi" || p.id === "claude"
+          ? { ...p, enabled: true }
+          : { ...p, enabled: false },
+      ),
+    });
+
+    const health = new ProviderHealthTracker();
+    const makeMockTelemetryAdapter = (
+      entry: ProviderEntry,
+      tracker: ProviderHealthTracker,
+      modelId: string,
+      customEvents?: () => AsyncIterable<RunEvent>,
+    ): ProviderTelemetryBackend => {
+      const caps: BackendCapabilities = {
+        interactiveChat: true,
+        approvals: false,
+        mcpInjection: entry.id === "codex",
+        usageCacheBreakdown: false,
+        interrupt: false,
+        readOnlySandbox: true,
+      };
+      const modes = [
+        { id: "read_only", label: "Read Only" },
+        { id: "workspace_write", label: "Workspace Write" },
+      ];
+      const syncHealth = () => {
+        tracker.setAvailability(entry.id, { available: true, authRequired: false });
+      };
+      return {
+        backendId: entry.id,
+        async probeProvider() {
+          syncHealth();
+          return { available: true, authRequired: false, modelsCount: 1, capabilities: caps };
+        },
+        async refreshProviders() {
+          syncHealth();
+        },
+        async listAgents() {
+          syncHealth();
+          return [
+            {
+              id: entry.id,
+              label: entry.label,
+              capabilities: caps,
+              modes,
+              defaultModeId: "workspace_write",
+            },
+          ];
+        },
+        async listModels() {
+          return [{ id: modelId, label: modelId, thinkingOptions: [] }];
+        },
+        async capabilities() {
+          return caps;
+        },
+        async start(spec: BackendRunSpec): Promise<SessionRef> {
+          return { backendId: entry.id, sessionId: `sess-${spec.runId}` };
+        },
+        async send() {},
+        async *events(): AsyncIterable<RunEvent> {
+          if (customEvents) {
+            yield* customEvents();
+            return;
+          }
+          yield { kind: "exit", reason: "completed", at: new Date().toISOString() };
+        },
+        onApproval() {
+          return () => {};
+        },
+        async answer() {},
+        async cancel() {},
+        async probe() {
+          return { alive: false, status: "closed" };
+        },
+        async liveViewUrl() {
+          return null;
+        },
+        async dispose() {},
+      };
+    };
+
+    const composite = new CompositeBackend({
+      backendId: "composite",
+      kilnHome,
+      initialConfig: providersCfg,
+      healthTracker: health,
+      adapterFactories: {
+        codex_app_server: (entry, tracker) => makeMockTelemetryAdapter(entry, tracker, "gpt-5.4"),
+        pi_rpc: (entry, tracker) =>
+          makeMockTelemetryAdapter(entry, tracker, "sonnet-4-6", async function* () {
+            const now = new Date().toISOString();
+            yield { kind: "message", text: "已检查 package.json。", delta: true, at: now };
+            yield { kind: "tool", name: "read", target: "package.json", at: now };
+            yield {
+              kind: "message",
+              text: "## 项目环境与运行基线\n- Node 24",
+              delta: true,
+              at: now,
+            };
+            yield { kind: "exit", reason: "completed", at: now };
+          }),
+        claude_direct: (entry, tracker) =>
+          makeMockTelemetryAdapter(entry, tracker, "claude-opus-4-6"),
+      },
+    });
+
+    const registry = new BackendRegistry();
+    registry.register(composite);
+    const server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+      providerHealth: health,
+      enableOrchestrator: false,
+      tokenSecret: "ga-kernel-secret-0123456789abc",
+    });
+    servers.push(server);
+    server.store.writeConfig("providers", providersCfg);
+    await server.start();
+
+    const seedRes = await server.ensureDefaultWorkflowSeeded();
+    expect(seedRes.seeded).toBe(true);
+    const advisorPrimary = seedRes.workflows?.stage_bindings.advisor;
+    const advisorFallbacks = seedRes.workflows?.stage_fallbacks.advisor ?? [];
+    expect(advisorPrimary).toBeTruthy();
+    expect(advisorFallbacks.length).toBeGreaterThanOrEqual(1);
+    expect(advisorFallbacks.some((fb) => fb.provider !== advisorPrimary!.provider)).toBe(true);
+    expect((seedRes.roster?.roster.advisor?.fallbacks ?? []).length).toBeGreaterThanOrEqual(1);
+
+    // 4. Draft recon separates delta text across tool events & writes clean Markdown heading separation
+    const repoDir = path.join(root, "repo");
+    createFakeGitRepo(repoDir);
+    server.store.writeSpace({
+      schema_version: 1,
+      id: "demo",
+      name: "Demo",
+      repo_path: repoDir,
+      default_branch: "main",
+      copy_untracked: [],
+      clone_deps: [],
+      freeze_patterns: [],
+    });
+    const curRoster = server.store.readEffectiveRosterConfig();
+    server.store.writeConfig(
+      "roster",
+      RosterConfigSchema.parse({
+        ...curRoster,
+        roster: {
+          ...curRoster.roster,
+          researcher: {
+            ...curRoster.roster.researcher!,
+            enabled: true,
+            mode: "agent",
+            primary: { provider: "pi", model: "sonnet-4-6" },
+          },
+        },
+      }),
+    );
+    server.store.writeDraft({
+      schema_version: 1,
+      id: "d-recon-nl",
+      title: "Recon Newline Test",
+      space: "demo",
+      priority: "P2",
+      track: "L2",
+      workspace_mode: "git_worktree",
+      depends_on: [],
+      contract: {},
+      session_ref: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    const reconHttpRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-recon-nl/recon", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hint: "检查脚本" }),
+      }),
+    );
+    expect(reconHttpRes.status).toBe(200);
+    const reconRes = (await reconHttpRes.json()) as {
+      ran: boolean;
+      research_markdown?: string;
+    };
+    expect(reconRes.ran).toBe(true);
+    expect(reconRes.research_markdown).toBe(
+      "已检查 package.json。\n\n## 项目环境与运行基线\n- Node 24",
+    );
+
+    // 5. /api/health returns instance_id on local listener and omits on remote; GET /api/tasks/:id returns scratchWorkspace only locally
+    const healthLocalRes = await server.app.request(new Request("http://127.0.0.1/api/health"));
+    const healthLocalJson = (await healthLocalRes.json()) as {
+      ok: boolean;
+      instance_id?: string;
+    };
+    const bootRes = await server.app.request(new Request("http://127.0.0.1/api/bootstrap"));
+    const bootJson = (await bootRes.json()) as { instanceId: string };
+    expect(healthLocalJson.instance_id).toBe(bootJson.instanceId);
+
+    server.store.createTask(
+      TaskCardSchema.parse({
+        schema_version: 1,
+        id: "t-scratch-ws",
+        title: "Scratch WS Info",
+        space: "local",
+        priority: "P2",
+        effective_priority: "P2",
+        track: "L2",
+        workspace_mode: "scratch_dir",
+        depends_on: [],
+        contract_version: 1,
+        limits: {
+          retries_per_stage: 2,
+          review_rounds: 3,
+          advisor_calls: 1,
+          max_tokens: 5_000_000,
+        },
+        contract: {
+          goal: "Produce csv2json",
+          end: "csv2json.mjs exists",
+          accept_cmd: "node csv2json.mjs --self-test",
+          accept_files_hash: "pending",
+          scope: ["csv2json.mjs"],
+          non_goals: [],
+          deliver: { mode: "manual" },
+          human_accept: false,
+          external_actions: "ask",
+        },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }),
+      "# Brief",
+    );
+    const scratchDir = server.store.paths.workspaceDir("t-scratch-ws");
+    fs.mkdirSync(path.join(scratchDir, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(scratchDir, "csv2json.mjs"), "console.log('ok');\n", "utf8");
+    fs.writeFileSync(path.join(scratchDir, "sub", "out.json"), "[]\n", "utf8");
+
+    const localDetailRes = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-scratch-ws"),
+    );
+    const localDetail = (await localDetailRes.json()) as {
+      scratchWorkspace?: { dir: string; files: string[] } | null;
+    };
+    expect(localDetail.scratchWorkspace).toEqual({
+      dir: scratchDir,
+      files: ["csv2json.mjs", "sub/out.json"],
+    });
+
+    // Verify neither remote /api/health nor remote /api/tasks/:id exposes local host paths/instance_id
+    const remoteHealthRes = await server.remoteApp.request(
+      new Request("http://127.0.0.1/api/health"),
+    );
+    const remoteHealthJson = (await remoteHealthRes.json()) as Record<string, unknown>;
+    expect(remoteHealthJson).toEqual({ ok: true, mode: "remote" });
+
+    const challenge = server.remoteAuth.createPairingChallenge();
+    const exchangeRes = await server.remoteApp.request(
+      new Request("http://127.0.0.1/api/auth/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: challenge.code, label: "Test Phone" }),
+      }),
+    );
+    expect(exchangeRes.status).toBe(200);
+    const cookieHeader = exchangeRes.headers.get("set-cookie")!.split(";")[0]!;
+    const remoteDetailRes = await server.remoteApp.request(
+      new Request("http://127.0.0.1/api/tasks/t-scratch-ws", {
+        headers: { Cookie: cookieHeader },
+      }),
+    );
+    expect(remoteDetailRes.status).toBe(200);
+    const remoteDetail = (await remoteDetailRes.json()) as {
+      scratchWorkspace?: unknown;
+    };
+    expect(remoteDetail.scratchWorkspace).toBeNull();
   });
 });

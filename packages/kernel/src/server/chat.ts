@@ -314,6 +314,40 @@ function normalizeStructuredChatQuestions(parsed: unknown): ChatOptionQuestion[]
   return validated.success ? validated.data : null;
 }
 
+export function normalizeResearchMarkdown(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  const out: string[] = [];
+  let inFence = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      out.push(rawLine);
+      continue;
+    }
+    if (inFence) {
+      out.push(rawLine);
+      continue;
+    }
+    const expanded = rawLine.replace(/([。！？.!?:：；;）)])[ \t]*(#{1,6}\s+)/g, "$1\n\n$2");
+    for (const part of expanded.split("\n")) {
+      if (
+        /^\s{0,3}#{1,6}\s+\S/.test(part) &&
+        out.length > 0 &&
+        out[out.length - 1]!.trim().length > 0 &&
+        !/^\s{0,3}#{1,6}\s+/.test(out[out.length - 1]!)
+      ) {
+        out.push("");
+      }
+      out.push(part);
+    }
+  }
+
+  return out.join("\n").trim();
+}
+
 export function extractChatOptionsFromReply(rawText: string): {
   displayText: string;
   questions?: ChatOptionQuestion[];
@@ -1498,6 +1532,7 @@ export class KilnChatEngine {
     const deltaChunks: string[] = [];
     const toolMessages: ChatMessageRecord[] = [];
     let exitEvent: Extract<RunEvent, { kind: "exit" }> | null = null;
+    let sawToolSinceLastDelta = false;
 
     try {
       for await (const ev of backend.events(sessionRef)) {
@@ -1508,6 +1543,13 @@ export class KilnChatEngine {
           }
         } else if (ev.kind === "message") {
           if (ev.delta) {
+            if (ev.text.length > 0 && sawToolSinceLastDelta) {
+              const prev = deltaChunks.join("");
+              if (prev.trim().length > 0 && !prev.endsWith("\n\n") && !ev.text.startsWith("\n\n")) {
+                deltaChunks.push(prev.endsWith("\n") || ev.text.startsWith("\n") ? "\n" : "\n\n");
+              }
+              sawToolSinceLastDelta = false;
+            }
             deltaChunks.push(ev.text);
             if (tracking) {
               this.rateTracker?.recordDelta({ taskId: tracking.rateKey, text: ev.text });
@@ -1516,6 +1558,9 @@ export class KilnChatEngine {
             fullMessages.push(ev.text);
           }
         } else if (ev.kind === "tool") {
+          if (deltaChunks.length > 0) {
+            sawToolSinceLastDelta = true;
+          }
           onProgress?.(ev);
           toolMessages.push({
             id: `msg-${randomUUID().slice(0, 8)}`,
@@ -2273,7 +2318,7 @@ export class KilnChatEngine {
       `当前目标工作区: ${workspace.cwd}（空间 ${draft.space}）`,
       `用户需求线索: ${hint.trim() || "(请扫描项目核心目录结构、技术栈与可用测试脚本)"}`,
       ``,
-      `请快速只读检索该工作区，严禁修改任何文件，也不要直接拍板产品或架构设计；只汇报客观事实，严格输出以下 4 个 Markdown 二级标题章节（精炼高密度，给下游 PM 与架构师直接建立项目地图）：`,
+      `请快速只读检索该工作区，严禁修改任何文件，也不要直接拍板产品或架构设计；只汇报客观事实，直接以 \`## 项目环境与运行基线\` 开头输出以下 4 个 Markdown 二级标题章节（精炼高密度，给下游 PM 与架构师直接建立项目地图）：`,
       `## 项目环境与运行基线`,
       `## 相关文件与精确符号`,
       `## 现有调用链与约束`,
@@ -2321,7 +2366,7 @@ export class KilnChatEngine {
         }
       });
 
-      const researchText = result.replyText.trim();
+      const researchText = normalizeResearchMarkdown(result.replyText);
       if (researchText.length === 0) {
         return { ran: false, researchMarkdown: null, skippedReason: "empty_output" };
       }

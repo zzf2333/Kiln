@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   WORKFLOW_BINDING_KEYS,
   createDefaultWorkflowTemplates,
+  flattenWorkflowSteps,
   type WorkflowBindingKey,
   type WorkflowNodeBinding,
   type WorkflowsConfig,
@@ -1083,10 +1084,20 @@ export function projectWorkflowsConfigToRoster(
     }
   }
 
+  const hasResearchStageInTemplates = workflows.templates.some((tpl) =>
+    flattenWorkflowSteps(tpl.blueprint).some((n) => n.kind === "agent" && n.stage === "research"),
+  );
+
   for (const key of WORKFLOW_BINDING_KEYS) {
     const rosterId = WORKFLOW_BINDING_KEY_TO_ROSTER_ID[key];
     const base = nextRoster[rosterId] ?? defaults[rosterId];
-    const binding = workflows.stage_bindings[key];
+    const binding =
+      key === "research" && !workflows.stage_bindings.research && hasResearchStageInTemplates
+        ? (workflows.stage_bindings.advisor ??
+          workflows.stage_bindings.intake ??
+          workflows.stage_bindings.review ??
+          workflows.stage_bindings.implement)
+        : workflows.stage_bindings[key];
     const fallbacks = (workflows.stage_fallbacks[key] ?? []).map(cloneNodeBinding);
     const allowFullAccess = workflows.allow_full_access_fallback[key] ?? false;
 

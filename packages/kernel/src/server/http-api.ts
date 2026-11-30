@@ -629,6 +629,44 @@ function parseLastEventIdParam(rawValue: string | undefined): number | null {
   return parsed;
 }
 
+function collectScratchWorkspaceInfo(
+  wsDir: string,
+  maxFiles = 20,
+): { dir: string; files: string[] } | null {
+  try {
+    if (!fs.existsSync(wsDir) || !fs.statSync(wsDir).isDirectory()) {
+      return null;
+    }
+    const files: string[] = [];
+    const stack: Array<{ absDir: string; relPrefix: string }> = [{ absDir: wsDir, relPrefix: "" }];
+    while (stack.length > 0 && files.length < maxFiles) {
+      const current = stack.pop()!;
+      const entries = fs
+        .readdirSync(current.absDir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.name === ".git" || entry.name === ".DS_Store" || entry.isSymbolicLink()) {
+          continue;
+        }
+        const rel = current.relPrefix ? `${current.relPrefix}/${entry.name}` : entry.name;
+        const abs = path.join(current.absDir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push({ absDir: abs, relPrefix: rel });
+        } else if (entry.isFile()) {
+          files.push(rel);
+          if (files.length >= maxFiles) {
+            break;
+          }
+        }
+      }
+    }
+    files.sort((a, b) => a.localeCompare(b));
+    return { dir: wsDir, files };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Creates the Hono REST + SSE application serving Web/menubar clients on `127.0.0.1`.
  */
@@ -664,6 +702,10 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   const remoteNotifier = deps.remoteNotifier ?? new RemoteNotifier({ store });
   const scriptRunner = deps.scriptRunner ?? new KilnScriptRunner({ store, sseHub });
   const version = deps.version ?? "0.0.8";
+  const instanceId = createHash("sha256")
+    .update(path.resolve(store.paths.home))
+    .digest("hex")
+    .slice(0, 12);
   const uiBuildId = (() => {
     try {
       const hasEmbedded =
@@ -926,6 +968,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       ok: true,
       pid: process.pid,
       version,
+      instance_id: instanceId,
       api_revision: 3,
       ...(uiBuildId ? { ui_build_id: uiBuildId } : {}),
       mode: "local",
@@ -1727,11 +1770,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     const todayUsage = computeUsageSnapshot(todayTurns, pricing);
     const liveSnap = rateTracker ? rateTracker.snapshot() : { tokPerSec: 0, rates: {} };
 
-    const instanceId = createHash("sha256")
-      .update(path.resolve(store.paths.home))
-      .digest("hex")
-      .slice(0, 12);
-
     return c.json({
       version,
       instanceId,
@@ -1922,6 +1960,10 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       usage,
       budget: computeTaskBudgetStatus(store, card),
       liveViewUrl,
+      scratchWorkspace:
+        listenerMode === "local" && card.workspace_mode === "scratch_dir"
+          ? collectScratchWorkspaceInfo(store.paths.workspaceDir(taskId))
+          : null,
       activeAcceptEnv: getActiveAcceptEnv ? getActiveAcceptEnv(taskId) : null,
       hostBackup,
       hostStagedDiffs,

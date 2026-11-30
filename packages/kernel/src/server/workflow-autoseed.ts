@@ -204,6 +204,10 @@ export async function maybeSeedDefaultWorkflowBindings(params: {
   const secondCandidate = candidates.find((c) => c.agent.id !== implCandidate.agent.id) ?? null;
   const reviewCandidate = secondCandidate ?? implCandidate;
   const advisorCandidate = intakeCandidate ?? implCandidate;
+  const advisorFallbacks = candidates
+    .filter((c) => c.agent.id !== advisorCandidate.agent.id)
+    .slice(0, 2)
+    .map(toNodeBinding);
 
   // Re-verify right before synchronous writes so concurrent settings saves during async probes are never overwritten.
   if (!isWorkflowStoreUnconfigured(store)) {
@@ -222,6 +226,14 @@ export async function maybeSeedDefaultWorkflowBindings(params: {
       accept: toNodeBinding(implCandidate),
       advisor: toNodeBinding(advisorCandidate),
     },
+    ...(advisorFallbacks.length > 0
+      ? {
+          stage_fallbacks: {
+            ...baseWorkflows.stage_fallbacks,
+            advisor: advisorFallbacks,
+          },
+        }
+      : {}),
   };
 
   store.writeConfig("workflows", seededWorkflows);

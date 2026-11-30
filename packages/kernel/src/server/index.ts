@@ -58,6 +58,7 @@ export {
   KilnChatEngine,
   extractChatOptionsFromReply,
   isCompiledKilnBinary,
+  normalizeResearchMarkdown,
   resolveMcpServerCommand,
   snapshotBackends,
   type AgentSnapshotEntry,
