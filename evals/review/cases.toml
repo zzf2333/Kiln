@@ -298,3 +298,14 @@ fix = ["3ae6fff9020736d5531f0fc00948eecd6a44a22f"]
 risk = "high"
 files = ["packages/kernel/src/backend/pi-rpc.ts", "packages/kernel/src/server/orchestrator.ts"]
 defect = "PiRpcBackend 未对 verifier 屏蔽 edit 工具，且 orchestrator 的只读重复工具空转熔断与消息回执物化仅判断 isReadOnlyRole 而漏掉了 accept 阶段的 verifier 角色，导致非 MCP 验收会话可调用 edit 改写已审查源码并陷入上百次重复 bash 命令空转。"
+
+[[cases]]
+id = "R37"
+intro = "842b261cbed3ccb24bc1eb1c215a4c063dd11799"
+fix = ["6754b20c42716c1eabf44bd41dc4de93c0e96584"]
+risk = "high"
+files = [
+  "packages/kernel/src/server/orchestrator-handoff.ts",
+  "packages/kernel/src/server/orchestrator.ts",
+]
+defect = "steerTask(interrupt: false) 在运行中的 implement 阶段向 state.ndjson 追加 steered 事件后，finalizeWorkerRun 在本轮运行结束并准备推进至 review/accept 等后续阶段时未检查派发后到达且未消费的非中断 steered 指令，导致纠偏要求跳过 implement 直接流入只读下游阶段而未被执行者消费。"
