@@ -309,3 +309,19 @@ files = [
   "packages/kernel/src/server/orchestrator.ts",
 ]
 defect = "steerTask(interrupt: false) 在运行中的 implement 阶段向 state.ndjson 追加 steered 事件后，finalizeWorkerRun 在本轮运行结束并准备推进至 review/accept 等后续阶段时未检查派发后到达且未消费的非中断 steered 指令，导致纠偏要求跳过 implement 直接流入只读下游阶段而未被执行者消费。"
+
+[[cases]]
+id = "R38"
+intro = "d483afc93d626a094a5bb73cb766c1500ee41ce3"
+fix = ["34e0af795f6eee8cd30ee992cf0fdef3e5606597"]
+risk = "high"
+files = ["apps/desktop/electron-builder.yml"]
+defect = "apps/desktop/electron-builder.yml 在未配置开发者证书（CSC_IDENTITY_AUTO_DISCOVERY=false / 无 CSC_LINK）时直接打包修改过 Contents/Resources（写入 app.asar 与 kiln-runtime）的预编译 Electron.app 而未配置 afterPack ad-hoc 重签钩子，导致产出的 Kiln.app 原有 ad-hoc 代码封条破损（codesign --verify 报 code has no resources），macOS Gatekeeper 判定应用已损坏拒绝启动。"
+
+[[cases]]
+id = "R39"
+intro = "5580275e8fb3611a144b0e2c55dd496d3cbe294d"
+fix = ["b28e81afb6d544dffda03b7a4b2392866632cdff"]
+risk = "high"
+files = ["packages/kernel/src/server/workflow-autoseed.ts"]
+defect = "maybeSeedDefaultWorkflowBindings 在多可用底座冷启动自动播种 workflows.yaml 时只为 stage_bindings.advisor 填充单个只读主绑定而将 stage_fallbacks.advisor 留空，导致 E2 双脑方案博弈（dualSynthesis）在首日默认配置下因找不到健康异构 Brain B 备选而静默退化为单脑。"
