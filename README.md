@@ -3,7 +3,23 @@
   <h1>Kiln</h1>
   <p><strong>Agents are fuel; the workflow is the engine.</strong></p>
   <p>Local-first, multi-agent, multi-subscription workflow orchestration and autonomous Kanban workbench</p>
-  <p><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></p>
+  <p>
+    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.8-C86D3B?style=flat-square" alt="Latest Release v0.0.8" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2E7D6B?style=flat-square" alt="Apache-2.0 License" /></a>
+    <a href="#installation"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-2F353D?style=flat-square" alt="Platforms" /></a>
+    <a href="#1-open-multi-cli-adapters--17-role-roster-lineup"><img src="https://img.shields.io/badge/protocols-ACP%20%2B%20MCP-2F353D?style=flat-square" alt="ACP + MCP" /></a>
+    <a href="#4-build-from-source"><img src="https://img.shields.io/badge/node-%3E%3D22-2F353D?style=flat-square" alt="Node >= 22" /></a>
+  </p>
+  <p>
+    <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> ·
+    <a href="#why-kiln">Why Kiln</a> ·
+    <a href="#interface-showcase">Showcase</a> ·
+    <a href="#installation">Installation</a> ·
+    <a href="#quick-start--daily-workflow">Quick Start</a> ·
+    <a href="#repository-structure--local-safety">Architecture</a> ·
+    <a href="CHANGELOG.md">Changelog</a> ·
+    <a href="CONTRIBUTING.md">Contributing</a>
+  </p>
 </div>
 
 ---
@@ -16,13 +32,13 @@
 
 Most AI coding tools trap you inside a "one conversation window, one manually picked agent + model" loop. If you hold subscriptions across Codex, Claude, Gemini, Pi, OpenCode, or Antigravity (`agy`), each tool shines at a different step—Kiln orchestrates them together:
 
-| Dimension                        | Single-Session AI Terminals                                                       | **Kiln**                                                                                                                                                                                          |
-| :------------------------------- | :-------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Core Metaphor**                | **Multi-tab chat console**: you babysit one thread and repeat rules on every task | **Multi-agent, multi-subscription delivery workbench**: confirm the goal once and let the Kanban kernel drive stages to delivery                                                                  |
-| **Subscription Utilization**     | Subscriptions sit in separate windows; hitting a rate limit stalls your flow      | **17-role Roster Lineup + PM assignment**: match specialists to stages (recon, architecture, main dev, fast fix, heterogeneous review, acceptance, retro) with automatic fallback chains on `429` |
-| **Workflow Rigor**               | Relies on prompts and manual vigilance                                            | **Deterministic kernel + hard gates**: single-transaction stage leases, scope checks, frozen-test tampering escalation, `accept_cmd` re-runs, and advisor authority guardrails                    |
-| **Anti-Drift & Cost Efficiency** | Long threads re-ingest full context and burn tokens on repeated rework            | **4-layer prefix-stable caching + cognitive tiering**: warm `implement` session reuse, cheap recon + `fast_fix` before `main_dev` escalation, and independent cold review                         |
-| **Runtime Coupling**             | Locked to one vendor wrapper or external daemon                                   | **Open `CompositeBackend`**: built-in standard ACP core + direct adapters for `codex app-server`, `pi --mode rpc`, and `claude stream-json`                                                       |
+| Dimension                        | Single-Session AI Terminals                                                       | **Kiln**                                                                                                                                                                                                                                                                                                                              |
+| :------------------------------- | :-------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Core Metaphor**                | **Multi-tab chat console**: you babysit one thread and repeat rules on every task | **Multi-agent, multi-subscription delivery workbench**: confirm the goal once and let the Kanban kernel drive stages to delivery                                                                                                                                                                                                      |
+| **Subscription Utilization**     | Subscriptions sit in separate windows; hitting a rate limit stalls your flow      | **17-role Roster Lineup + PM assignment**: match specialists to stages (recon, architecture, main dev, fast fix, heterogeneous review, acceptance, retro) with automatic fallback chains on `429`                                                                                                                                     |
+| **Workflow Rigor**               | Relies on prompts and manual vigilance                                            | **Deterministic kernel + hard gates**: single-transaction stage leases, scope checks, frozen-test tampering escalation, `accept_cmd` re-runs, and advisor authority guardrails                                                                                                                                                        |
+| **Anti-Drift & Cost Efficiency** | Long threads re-ingest full context and burn tokens on repeated rework            | **4-layer prefix-stable caching + two-tier stage continuity**: per-stage warm pool + native disk resume (`implement`, `verify`, `plan↔advise`, Round 2 `review` with full diff checklist), cheap recon + `fast_fix` escalation, and strict cold isolation on `accept`, `research`, `test_first_lock`, and high-risk/Round 3+ `review` |
+| **Runtime Coupling**             | Locked to one vendor wrapper or external daemon                                   | **Open `CompositeBackend`**: built-in standard ACP core + direct adapters for `codex app-server`, `pi --mode rpc`, and `claude stream-json`                                                                                                                                                                                           |
 
 ---
 
@@ -80,7 +96,7 @@ Most AI coding tools trap you inside a "one conversation window, one manually pi
 
 ## Installation
 
-> **Pre-release Notice**: Current manifests target pre-release **`0.0.8`** (including full V3 multi-CLI orchestration, `Vite+` / `TypeScript 7` / Electron E1 runtime migration, Track 6 `B16–B18`, Track 7 `E1–E3`, plus live-verified fixes for cross-platform `kiln-runtime/bin` CLI launching, isolated ACP/Pi session caching, project-space intake locking, board waiting-card layout, and idempotent `host_scoped` `+x` staging; **`0.1.0`** is reserved for the first signed & notarized public release). Release binaries and installers activate when a corresponding GitHub Release tag is published; until then, you can build or package locally from source.
+> **Release Status**: **`v0.0.8`** is **live on [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest)** with prebuilt 4-target standalone CLI binaries (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe` + `SHA256SUMS`) and macOS `.dmg` desktop bundles (`arm64` / `x64`, ad-hoc sealed pre-notarization), so `install.sh`, `install.ps1`, and macOS `.dmg` installers work out of the box today. Main also includes Two-Tier Stage Session Continuity (`WarmSessionPool` + native disk resume) staged for the next release, while the Windows NSIS `.exe` desktop installer (built via `.github/workflows/release.yml` Windows runner) and Apple/Windows code-signed **`0.1.0`** GA follow once signing credentials are configured.
 
 ### 1. Electron Desktop App (macOS `.dmg` / Windows NSIS `.exe`, Zero Prerequisites)
 
@@ -200,6 +216,16 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 | [`.github/workflows/`](.github/workflows/ci.yml)      | **3-OS Automation**: Linux / macOS / Windows CI (including `pnpm lint` & `pnpm fmt:check`) and Release workflows                                                                                                                                   |
 
 **Local Safety Guarantees**: `~/.kiln/` files are the single source of truth (`index.sqlite` can be rebuilt cleanly from disk); installers never silently alter shell profiles or register startup items; `host_scoped` changes use two-phase staging with SHA-256 rollback protection; `:4311` remote access never exempts loopback connections from session auth.
+
+---
+
+## Community, Security & Contributing
+
+- **Changelog**: See [CHANGELOG.md](CHANGELOG.md) for versioned highlights from `v0.0.1` through `v0.0.8` and `Unreleased` `main` work.
+- **Contributing**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for workspace dependency boundaries, dev setup, and verification commands before opening a PR.
+- **Discussions & Support**: Share workflows, feature ideas, or questions in [GitHub Discussions](https://github.com/zzf2333/Kiln/discussions).
+- **Security**: Please report suspected vulnerabilities privately via [SECURITY.md](SECURITY.md) rather than opening a public issue.
+- **Code of Conduct**: Participation is governed by [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ---
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, Ideas & Workflows (GitHub Discussions)
+    url: https://github.com/zzf2333/Kiln/discussions
+    about: Ask usage questions, share multi-subscription lineups, or discuss architecture ideas.
+  - name: Report a Security Vulnerability Privately
+    url: https://github.com/zzf2333/Kiln/security/advisories/new
+    about: Please report security issues privately here instead of opening a public issue.

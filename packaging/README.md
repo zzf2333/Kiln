@@ -2,7 +2,7 @@
 
 This directory holds Homebrew distribution templates ([`Formula/kiln.rb`](homebrew/Formula/kiln.rb) and [`Casks/kiln-app.rb`](homebrew/Casks/kiln-app.rb)) that complement the standalone installers ([`scripts/install.sh`](../scripts/install.sh), [`scripts/install.ps1`](../scripts/install.ps1)), standalone binary compiler ([`scripts/build-binary.mjs`](../scripts/build-binary.mjs)), and 3-OS release workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml)).
 
-> **Current repository state (`0.0.8`)**: Current development and pre-release artifacts target **`0.0.8`** (`v0.0.8`), reserving **`0.1.0`** for the first formal external release. Kiln compiles to a zero-dependency standalone CLI binary (`bun build --compile` with embedded Web UI assets and internal `kiln __mcp` stdio bridge) for macOS (`darwin-arm64`, `darwin-x64`), Windows (`windows-x64.exe`), and Linux (`linux-x64`), and ships an Electron desktop workbench (`Kiln.app` `.dmg` / Windows NSIS `.exe`) reusing Electron's built-in Node runtime (`ELECTRON_RUN_AS_NODE=1`) over bundled `kiln-runtime/{kiln-cli.mjs,kiln-mcp.mjs,public/}`.
+> **Current repository state (`0.0.8`)**: Pre-release **`v0.0.8`** is **published on GitHub Releases** with 4-target standalone single-binary CLIs (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe` + `SHA256SUMS`) and macOS `.dmg` bundles (`arm64` / `x64`, ad-hoc sealed), while **`0.1.0`** is reserved for the first signed & notarized public GA release. Kiln compiles standalone binaries via `bun build --compile` (with embedded Web UI assets and internal `kiln __mcp` stdio bridge) and ships an Electron desktop workbench (`Kiln.app` `.dmg` / Windows NSIS `.exe`) reusing Electron's built-in Node runtime (`ELECTRON_RUN_AS_NODE=1`) over bundled `kiln-runtime/{kiln-cli.mjs,kiln-mcp.mjs,bin/,public/}`.
 
 ## 1. Pre-Release Package Readiness
 
@@ -18,7 +18,7 @@ This directory holds Homebrew distribution templates ([`Formula/kiln.rb`](homebr
      node scripts/build-binary.mjs --target windows-x64
      ```
 2. **Electron Desktop Workbench (`apps/desktop/`)**:
-   - `pnpm build` builds `apps/desktop/dist/main.js` and stages `apps/desktop/runtime/{kiln-cli.mjs,kiln-mcp.mjs,public/}` via `apps/desktop/scripts/stage-runtime.mjs`.
+   - `pnpm build` builds `apps/desktop/dist/main.js` and stages `apps/desktop/runtime/{kiln-cli.mjs,kiln-mcp.mjs,bin/,public/}` via `apps/desktop/scripts/stage-runtime.mjs`.
    - `electron-builder` packages `apps/desktop/runtime/` as `Contents/Resources/kiln-runtime` (macOS `.dmg`) or `resources/kiln-runtime` (Windows user-level NSIS `.exe` with `perMachine: false`).
    - `apps/desktop/runtime/`, `apps/desktop/release/`, and `release-artifacts/` are `.gitignore`d and must never be committed to Git.
 3. **Version alignment**:

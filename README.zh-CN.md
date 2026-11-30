@@ -3,7 +3,23 @@
   <h1>Kiln</h1>
   <p><strong>Agents are fuel; the workflow is the engine.</strong></p>
   <p>面向多 Agent · 多订阅开发者的本地优先（Local-First）流程编排与看板自动推进工作台</p>
-  <p><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></p>
+  <p>
+    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.8-C86D3B?style=flat-square" alt="Latest Release v0.0.8" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2E7D6B?style=flat-square" alt="Apache-2.0 License" /></a>
+    <a href="#安装方式"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-2F353D?style=flat-square" alt="Platforms" /></a>
+    <a href="#1-多-cli-开放接入与-17-角色常备阵容池"><img src="https://img.shields.io/badge/protocols-ACP%20%2B%20MCP-2F353D?style=flat-square" alt="ACP + MCP" /></a>
+    <a href="#方式-4源码构建与本地开发"><img src="https://img.shields.io/badge/node-%3E%3D22-2F353D?style=flat-square" alt="Node >= 22" /></a>
+  </p>
+  <p>
+    <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> ·
+    <a href="#为什么选择-kiln">为什么选 Kiln</a> ·
+    <a href="#界面一览">界面一览</a> ·
+    <a href="#安装方式">安装方式</a> ·
+    <a href="#快速上手与日常使用">快速上手</a> ·
+    <a href="#仓库结构与安全边界">架构边界</a> ·
+    <a href="CHANGELOG.md">更新日志</a> ·
+    <a href="CONTRIBUTING.md">参与贡献</a>
+  </p>
 </div>
 
 ---
@@ -16,13 +32,13 @@
 
 大多数 AI 编码工具把工作模式框在「人开一个对话窗口、手选一个 Agent + 一个模型从头聊到尾」。当你同时拥有 Codex、Claude、Gemini、Pi、OpenCode 或 Antigravity（`agy`）等多份订阅时，不同订阅在不同阶段各有所长——Kiln 把它们整合成一条协同流水线：
 
-| 维度             | 传统单会话 AI 终端                                         | **Kiln**                                                                                                                   |
-| :--------------- | :--------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| **工作隐喻**     | **多窗口会话控制台**：每个任务都要人盯着过程并反复提醒规矩 | **多 Agent · 多订阅自动化交付工作台**：立项确认后，看板后台按蓝图全自动推进到交付                                          |
-| **订阅利用**     | 多个订阅互相孤立，额度分布不均、限流时只能人工切窗口       | **17 角色常备阵容池 + PM 点将**：按擅长分工（研究/架构/主力开发/快修/异构审查/真实验收/复盘），遇 `429` 自动切备选订阅接棒 |
-| **流程纪律**     | 靠提示词祈祷模型自觉，换个任务重来一遍                     | **确定性内核 + 硬门禁**：单事务租约、可改范围校验、冻结测试防篡改升轨、`accept_cmd` 重跑与顾问防越权护栏                   |
-| **防跑偏与省钱** | 动辄长会话反复重吃上下文、反复返工烧额度                   | **4 层前缀稳定缓存 + 认知分级**：`implement` 热会话续跑、低成本侦察 + `fast_fix` 试跑遇阻再升档、异构高智商审查            |
-| **底层接入**     | 强绑定单一闭源客户端或第三方守护进程                       | **开放 `CompositeBackend`**：自建标准 ACP 核心 + `codex app-server` / `pi --mode rpc` / `claude stream-json` 直连          |
+| 维度             | 传统单会话 AI 终端                                         | **Kiln**                                                                                                                                                                                                                                                                         |
+| :--------------- | :--------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **工作隐喻**     | **多窗口会话控制台**：每个任务都要人盯着过程并反复提醒规矩 | **多 Agent · 多订阅自动化交付工作台**：立项确认后，看板后台按蓝图全自动推进到交付                                                                                                                                                                                                |
+| **订阅利用**     | 多个订阅互相孤立，额度分布不均、限流时只能人工切窗口       | **17 角色常备阵容池 + PM 点将**：按擅长分工（研究/架构/主力开发/快修/异构审查/真实验收/复盘），遇 `429` 自动切备选订阅接棒                                                                                                                                                       |
+| **流程纪律**     | 靠提示词祈祷模型自觉，换个任务重来一遍                     | **确定性内核 + 硬门禁**：单事务租约、可改范围校验、冻结测试防篡改升轨、`accept_cmd` 重跑与顾问防越权护栏                                                                                                                                                                         |
+| **防跑偏与省钱** | 动辄长会话反复重吃上下文、反复返工烧额度                   | **4 层前缀稳定缓存 + 双层阶段持久会话**：按 `(taskId, stageSlot)` 隔离热池与原生磁盘续接（覆盖 `implement`、`verify`、`plan↔advise` 与带全量清单的第 2 轮 `review`），低成本侦察 + `fast_fix` 试跑遇阻再升档，`accept`/`research`/`test_first_lock`/高风险及第 3+ 轮审查严格冷启 |
+| **底层接入**     | 强绑定单一闭源客户端或第三方守护进程                       | **开放 `CompositeBackend`**：自建标准 ACP 核心 + `codex app-server` / `pi --mode rpc` / `claude stream-json` 直连                                                                                                                                                                |
 
 ---
 
@@ -56,7 +72,7 @@
 ### 2. 缓存最大化与认知分级省钱引擎
 
 - **4 层前缀稳定 `HANDOFF.md`**：按变更频率由低到高分层（静态规则/模板 → 空间账本 → 冻结契约与定稿 `BRIEF`/`PLAN` → 本轮动态尾巴），配合按阶段渐进投影减少上下文腐烂。
-- **`implement` 热会话复用（`WarmSessionPool`）**：同任务门禁/审查返工优先经 `backend.send()` 续用原会话仅喂增量，命中高上下文水位（`>= 60%`）、连续复用上限（`>= 3`）或同错指纹时自动冷重启清脑；审查/验收/顾问保持强制全新冷启动。
+- **双层阶段级持久会话（`WarmSessionPool` + 跨重启原生磁盘恢复）**：按 `(taskId, stageSlot)` 隔离并保活（覆盖 `implement`、`verify`、`plan↔advise` 及自动注入「全量变更面核查清单」的第 2 轮 `review`，跨 `/pause` 与 `/decide(resume)` 保活，`300s` TTL、空闲上限 `6`、连续复用 `< 10`、上下文 `< 60%` 水位）；守护进程重启或热池淘汰后优先基于原生会话恢复（`Codex thread/resume` 累计差值校准防双计、`Pi --session`、`Claude --resume`、`ACP session/resume|load`），失败或不支持时无损轮转回退冷启动。`accept`（`verifier`）、`research`、`triage`、`implement(test_first_lock)`、高风险或第 3+ 轮 `review` 及死锁 `advise` 强制每次全新冷启。
 - **认知分级与异构防撞**：先用低成本侦察补齐代码地图，有定稿 `PLAN.md` 时首选 `fast_fix` 试跑、受阻自动升档 `main_dev`；启用异构审查时优先同时避开实施与方案模型家族。
 
 ### 3. 确定性内核、真实验收与无人值守闭环
@@ -80,7 +96,7 @@
 
 ## 安装方式
 
-> **版本状态说明**：当前源码与本地构建指向预发布版本 **`0.0.8`**（包含完整 V3 多订阅编排、Vite+ / TypeScript 7 / Electron E1 架构迁移、Track 6 `B16–B18`、Track 7 `E1–E3`，以及实机闭环修复：`kiln-runtime/bin` 跨平台终端启动器、ACP 探针缓存与 Pi 会话隔离、项目空间立项锁定、看板待决卡片排版与 `host_scoped` 延迟审批/`+x` 权限保持；**`0.1.0`** 预留给完成代码签名与公证后的首个正式对外版本）。各通道安装包会在发布对应 Release Tag 后激活，当前也可随时通过「源码构建」在本地打包或运行。
+> **版本状态说明**：**`v0.0.8`** 已在 [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest) **正式上线预发布安装包**，内含四端独立单文件 CLI（`darwin-arm64`、`darwin-x64`、`linux-x64`、`windows-x64.exe` + `SHA256SUMS`）与 macOS `arm64`/`x64` `.dmg` 桌面包（ad-hoc 封条、未公证），因此 `install.sh`、`install.ps1` 与 macOS `.dmg` 现已可直接安装使用。当前 `main` 分支亦已合入双层阶段级持久会话（`WarmSessionPool` + 原生磁盘恢复），Windows NSIS `.exe` 桌面安装器（由 `.github/workflows/release.yml` Windows 云端构建产出）及接通苹果/Windows 代码签名与公证的 **`0.1.0`** 正式版将在证书就绪后发布。
 
 ### 方式 1：Electron 桌面应用（macOS `.dmg` / Windows NSIS `.exe`，零前置依赖）
 
@@ -120,7 +136,7 @@ pnpm install       # 安装 Monorepo 全部工作区依赖（零 C++ 原生编�
 pnpm check         # Oxfmt 格式检查 + Oxlint (typeAware/typeCheck) + tsrs 类型校验
 pnpm build         # 构建全部分包、Web 工作台与 Electron runtime/
 pnpm typecheck     # 全仓 TypeScript 7 类型检查
-pnpm test          # 运行全部 63 组（591 条）非 Socket 单元与集成测试
+pnpm test          # 运行全部 64 组（599 条）非 Socket 单元与集成测试
 pnpm test:socket   # 运行 5 组（12 条）真实 Socket / 双端口 / accept_entry 冒烟测试
 ```
 
@@ -200,6 +216,16 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 | [`.github/workflows/`](.github/workflows/ci.yml)      | **3-OS 自动化**：`ubuntu` / `macos` / `windows` 三端 CI（含 `pnpm lint` / `pnpm fmt:check`）与 Release 打包流水线                                                                                   |
 
 **本地安全承诺**：`~/.kiln/` 为唯一数据目录，删除派生 SQLite 索引可从磁盘无损重建；首次安装绝不静默修改 shell profile 或注册开机自启；`host_scoped` 强制两阶段暂存与哈希防覆盖回滚；远程 `:4311` 对 `127.0.0.1` 同样不免登。
+
+---
+
+## 社区、安全与参与贡献
+
+- **版本更新日志**：查看 [CHANGELOG.md](CHANGELOG.md) 了解 `v0.0.1` 至 `v0.0.8` 及 `main` 分支最新能力演进。
+- **参与贡献**：提交 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解 Monorepo 单向依赖铁律、本地调试与验证清单。
+- **讨论与交流**：欢迎在 [GitHub Discussions](https://github.com/zzf2333/Kiln/discussions) 分享多订阅编排经验、工作流模板或提出建议。
+- **安全漏洞上报**：如发现疑似安全漏洞，请按 [SECURITY.md](SECURITY.md) 指引私密报告，切勿直接公开创建 Issue。
+- **行为准则**：社区协作遵循 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ---
 

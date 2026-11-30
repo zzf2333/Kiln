@@ -1,0 +1,47 @@
+name: Feature Request
+description: Propose a new workflow capability, provider adapter, gate check, or UX improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For open-ended design brainstorming or Q&A, feel free to start a thread in [GitHub Discussions](https://github.com/zzf2333/Kiln/discussions).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Workflow Orchestration / Blueprints
+        - Provider Adapters (ACP / Direct CLIs)
+        - Verification Gates & accept_entry
+        - Web UI / Kanban Board
+        - Electron Desktop App
+        - CLI (kiln / kl)
+        - Billing / Usage Telemetry
+        - Remote Access (:4311 PWA)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Friction
+      description: What workflow bottleneck or limitation are you running into today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working for the user (and any constraints or non-goals).
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context (Optional)
+      description: Screenshots, example `card.yaml` snippets, or comparisons with your current CLI setup.

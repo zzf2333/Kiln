@@ -1,0 +1,94 @@
+# Changelog
+
+All notable changes to Kiln are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to semantic versioning (`0.0.x` pre-releases reserve `0.1.0` for the first signed & notarized public GA release).
+
+---
+
+## [Unreleased]
+
+### Added
+
+- **Two-Tier Per-(Task, Stage) Persistent Session Continuity (`L1` + `L2`)**:
+  - Upgraded `WarmSessionPool` to isolate sessions per `(taskId, stageSlot)` across `implement`, `verify` (`tester`), shared `plan↔advise`, and Round 2 `review` (`300s` TTL, `6` idle slots max, `< 10` consecutive reuses, `< 60%` context watermark), preserving warm sessions across `/pause` and `/decide(resume)` while evicting immediately on `/decide(cancel|finish|contract_update)`, `/complete`, `wb_plan`, `steer(interrupt)`, `workflow_patched`, and `subtasks_spawned`.
+  - Added cross-restart **L2 native disk resume** (`session_resume_mode: "disk_resume"`) across `codex app-server` (`thread/resume` with `resumedBaselinePending` non-doubling delta calibration), `pi --mode rpc` (`--session-dir` + `--session`), `claude stream-json` (`--resume` handshake check), and `ACP` (`session/resume` / `session/load`), with fail-closed L3 cold rotation (`kilnSessionKey` rotation + `KILN_RUN_TOKEN` re-signing) on `SessionResumeUnavailableError`.
+  - Enforced strict cold isolation on `accept` (`verifier`), `research`, `triage`, `implement(mode="test_first_lock")`, deadlock `advise`, Round 3+ `review`, consecutive identical failure streaks, `track_escalated`, and cumulative high-risk path changes (`REVIEW.md §2`), plus read-only worktree tamper persistence (`session_continuity: "cold"`) and Round 2 `## 全量变更面核查清单` cumulative diff checklists.
+- **Regression & Quality Coverage**:
+  - Added `S1–S7` integration suites (`stage-session-continuity.test.ts`), bringing non-socket unit/integration tests to **64 files / 599 tests** alongside **5 socket suites / 12 tests**.
+  - Expanded `review-eval` regression dataset (`R26–R39`) and improved UI onboarding for dual-brain setup, recon linking, handoff bundle download, and `B18` fast-forward badges.
+
+---
+
+## [0.0.8] - 2026-11-29
+
+### Added
+
+- **Relocatable Desktop CLI & Terminal Launchers**: Bundled `kiln-runtime/bin/{kiln,kl,kiln.cmd,kl.cmd}` wrappers and desktop PATH setup so packaged `Kiln.app` works reliably after moving to `/Applications`.
+- **Track 6 Event-Driven Replanning (`B16–B18`) & Track 7 Engineering Guardrails (`E1–E3`)** (including `0.0.7` work):
+  - `B16` dynamic `advisor` `workflow_patch` replanning, `B17` bounded `spawn_subtasks` with parent-branch integration barriers, and `B18` zero-token deterministic `docs_only` / `tests_only` fast-forwarding.
+  - `E1` `test_first_lock` red-green test isolation, `E2` `dual_synthesis` multi-brain planning synthesis, and `E3` zero-token `<140ms` `CONTEXT_MAP.md` impact maps.
+- **Vite+ & Electron Scheme E1 Runtime** (including `0.0.6` migration): Unified monorepo tooling on `Vite+ 1.8.0` (`Oxfmt`, `Oxlint`, `Vitest 5`) + `TypeScript 7.0.2` and migrated desktop packaging from Tauri v2 to Electron (`ELECTRON_RUN_AS_NODE=1` over bundled `kiln-runtime/`).
+
+### Fixed
+
+- **Execution Engine & Project Isolation**: Added ACP probe cache, Pi per-task session isolation, single-session stage locking, direct waiting-card discussion resume on the original task, and strict `wb_plan` / `store` project workspace locking.
+- **UI & `host_op` Stability**: Added board optimistic-commit `mutationEpoch` guard against stale flash, compact waiting-card layout & alignment, `host_scoped` `staged_file_mode` (`+x` mode preservation), and gate error excerpt forwarding.
+- **Workflow Quota Control**: Switched `.github/workflows/ci.yml` and `.github/workflows/release.yml` to manual `workflow_dispatch` triggers.
+
+---
+
+## [0.0.5] - 2026-11-24
+
+### Added
+
+- **`CompositeBackend` & 17-Role Roster Lineup**: Added standard ACP core (`agy`, `gemini`, `opencode`, `claude-agent-acp`, `codex-acp`, custom `--acp`) and direct native adapters (`codex app-server`, `pi --mode rpc`, `claude stream-json`) alongside PM on-demand role assignment and fallback chains.
+- **Orchestration Tracks 1–5 (`B1–B15`)**:
+  - **Track 1**: 4-layer prefix-stable `HANDOFF.md`, `WarmSessionPool`, and cache-TTL affinity scheduling.
+  - **Track 2**: Economical recon (`researcher`), `fast_fix` → `main_dev` escalation, and heterogeneous dual review.
+  - **Track 3**: Managed multi-process `accept_entry` environments, observer proxy telemetry, and physical screenshot/magic-byte validation.
+  - **Track 4**: Post-task `RETRO` attribution engine and bounded experience ledger (`MAX_ACTIVE_LEDGER_INJECT = 20`) with rollback-safe proposals.
+  - **Track 5**: 5-field orthogonal `RunUsage` V2 & net cache savings, per-task and daily/monthly USD caps, GitHub Issue/PR bridge, **Witness** stall watchdog, **Refinery** serial merge queue, project script runner with port detection, and structured review checklists.
+
+---
+
+## [0.0.4] - 2026-11-22
+
+### Added
+
+- **Composable Workflow Blueprints**: Added `quick`, `host_op` (two-phase single-approval staging), `standard_dev`, `full_delivery`, and `custom` workflows with 7 protocol safety invariants.
+- **Advisor Authority Guardrails & Native TUI Handoff**: Added `plan` stage (`PLAN.md`), read-only `advisor` escalation with worktree tamper checks, and 1-click local `Open Native TUI` launchers (`codex resume`, `pi --session`, `claude --resume`, `opencode --session`).
+
+---
+
+## [0.0.3] - 2026-11-22
+
+### Added
+
+- **Fail-Closed Dual-Port Remote Access**: Separated local loopback `:4310` from optional `:4311` remote PWA (`HttpOnly` `kiln_session`, `#pair=` QR onboarding, instant SSE revocation, AC-only standby wake-lock, and Bark / ntfy / Webhook P0/P1 push).
+
+---
+
+## [0.0.2] - 2026-11-21
+
+### Added
+
+- **Windows Support & Cross-Platform Parity**: Added Windows Named Pipe IPC, `taskkill /PID <pid> /T /F` process-tree termination, `SetThreadExecutionState` power management, user-level `HKCU\...\Run` opt-in service support, and `scripts/install.ps1`.
+
+---
+
+## [0.0.1] - 2026-11-20
+
+### Added
+
+- **Initial Pre-Release**: Zero-native SQLite dual adapter (`bun:sqlite` / `node:sqlite`), `kiln __mcp` embedded stdio MCP server, 4-target standalone single-binary CLI (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe`), and desktop/mobile Kanban workbench.
+
+---
+
+[Unreleased]: https://github.com/zzf2333/Kiln/compare/v0.0.8...HEAD
+[0.0.8]: https://github.com/zzf2333/Kiln/compare/v0.0.5...v0.0.8
+[0.0.5]: https://github.com/zzf2333/Kiln/compare/v0.0.4...v0.0.5
+[0.0.4]: https://github.com/zzf2333/Kiln/compare/v0.0.3...v0.0.4
+[0.0.3]: https://github.com/zzf2333/Kiln/compare/v0.0.2...v0.0.3
+[0.0.2]: https://github.com/zzf2333/Kiln/compare/v0.0.1...v0.0.2
+[0.0.1]: https://github.com/zzf2333/Kiln/releases/tag/v0.0.1
