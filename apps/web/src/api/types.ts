@@ -269,6 +269,7 @@ export type DraftCardWithBrief = DraftCard & {
 
 export interface BootstrapResponse {
   version?: string;
+  instanceId?: string;
   tasks: BootstrapTask[];
   pendingDecisions: PendingDecision[];
   drafts: DraftCardWithBrief[];
@@ -767,6 +768,7 @@ export interface RemoteSettingsResponse {
   ok: true;
   remote: RemoteConfig;
   runtime: RemoteRuntimeStatus;
+  localPort?: number;
   activeDeviceCount: number;
 }
 
@@ -775,6 +777,7 @@ export interface UpdateRemoteSettingsResponse {
   section: "remote";
   data: RemoteConfig;
   runtime: RemoteRuntimeStatus;
+  localPort?: number;
 }
 
 export interface PairAuthResponse {

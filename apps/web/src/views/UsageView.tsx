@@ -2,7 +2,7 @@ import { Fragment, useState } from "react";
 import { RefreshIcon } from "../components/Icons";
 import { ProviderAvatar } from "../components/ProviderAvatar";
 import { ViewFrame } from "../components/ViewFrame";
-import { fmtTokens, fmtUsd } from "../state/format";
+import { fmtResetLocalExact, fmtTokens, fmtUsd } from "../state/format";
 import {
   computeAgentCostUsd,
   computeBucketCostUsd,
@@ -299,13 +299,17 @@ export function UsageView() {
                           {isCooldown ? (
                             <span className="chip chip-ask">
                               429 冷却中
-                              {provStatus?.cooldown_until ? ` · ${provStatus.cooldown_until}` : ""}
+                              {provStatus?.cooldown_until
+                                ? ` · ${fmtResetLocalExact(provStatus.cooldown_until)}`
+                                : ""}
                             </span>
                           ) : quota ? (
                             <div className="quota-cell">
                               <span className="muted" style={{ fontSize: "11.5px" }}>
                                 {quota.label}
-                                {quota.resetAt ? ` · ${quota.resetAt} 重置` : ""}
+                                {quota.resetAt
+                                  ? ` · ${fmtResetLocalExact(quota.resetAt)} 重置`
+                                  : ""}
                               </span>
                               <div className="quota">
                                 <i

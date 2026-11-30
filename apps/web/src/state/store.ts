@@ -729,6 +729,10 @@ function defaultWelcomeIntakeMessages(): ChatMessage[] {
 const ACTIVE_INTAKE_DRAFT_KEY = "kiln.activeIntakeDraftId";
 const ACTIVE_INTAKE_LOCAL_KEY = "kiln.activeIntakeLocalDraft";
 
+function scopedStorageKey(baseKey: string, instanceId: string | null): string {
+  return instanceId ? `${baseKey}:${instanceId}` : baseKey;
+}
+
 interface LocalIntakeSnapshot {
   form: IntakeFormState;
   messages: ChatMessage[];
@@ -805,8 +809,8 @@ function normalizeIntakeForm(form: IntakeFormState): IntakeFormState {
   };
 }
 
-function readLocalIntakeSnapshot(): LocalIntakeSnapshot | null {
-  const raw = readStorageItem(ACTIVE_INTAKE_LOCAL_KEY);
+function readLocalIntakeSnapshot(instanceId: string | null): LocalIntakeSnapshot | null {
+  const raw = readStorageItem(scopedStorageKey(ACTIVE_INTAKE_LOCAL_KEY, instanceId));
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<LocalIntakeSnapshot>;
@@ -825,12 +829,13 @@ function readLocalIntakeSnapshot(): LocalIntakeSnapshot | null {
 }
 
 function writeLocalIntakeSnapshot(
+  instanceId: string | null,
   form: IntakeFormState,
   messages: ChatMessage[],
   composerText?: string,
 ): void {
   writeStorageItem(
-    ACTIVE_INTAKE_LOCAL_KEY,
+    scopedStorageKey(ACTIVE_INTAKE_LOCAL_KEY, instanceId),
     JSON.stringify({
       form,
       messages,
@@ -840,9 +845,13 @@ function writeLocalIntakeSnapshot(
   );
 }
 
-function clearActiveIntakePersistence(): void {
-  removeStorageItem(ACTIVE_INTAKE_DRAFT_KEY);
-  removeStorageItem(ACTIVE_INTAKE_LOCAL_KEY);
+function clearActiveIntakePersistence(instanceId: string | null): void {
+  removeStorageItem(scopedStorageKey(ACTIVE_INTAKE_DRAFT_KEY, instanceId));
+  removeStorageItem(scopedStorageKey(ACTIVE_INTAKE_LOCAL_KEY, instanceId));
+  if (instanceId !== null) {
+    removeStorageItem(ACTIVE_INTAKE_DRAFT_KEY);
+    removeStorageItem(ACTIVE_INTAKE_LOCAL_KEY);
+  }
 }
 
 function draftToIntakeForm(draft: DraftCardWithBrief): IntakeFormState {
@@ -893,6 +902,10 @@ async function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function stripSplitCardsFence(text: string): string {
+  return text.replace(/```kiln-split-cards[ \t]*\r?\n[\s\S]*?\r?\n```/gi, "").trim();
+}
+
 function extractRawSplitCardsFromReply(text: string): Array<Record<string, unknown>> | null {
   const match = text.match(/```kiln-split-cards[ \t]*\r?\n([\s\S]*?)\r?\n```/i);
   if (!match?.[1]) return null;
@@ -921,6 +934,72 @@ function extractRawSplitCardsFromReply(text: string): Array<Record<string, unkno
   } catch {
     return null;
   }
+}
+
+function extractMarkdownSplitRows(text: string): Array<{
+  temp_id: string;
+  title: string;
+  scope: string[];
+  depText: string;
+  preset?: "quick" | "standard_dev" | "full_delivery";
+}> | null {
+  const rows: Array<{
+    temp_id: string;
+    title: string;
+    scope: string[];
+    depText: string;
+    preset?: "quick" | "standard_dev" | "full_delivery";
+  }> = [];
+  const seenIds = new Set<string>();
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("|") || !line.endsWith("|")) continue;
+    const cells = line
+      .slice(1, -1)
+      .split("|")
+      .map((c) => c.trim());
+    if (cells.length < 2) continue;
+    if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+
+    const firstCell = cells[0] ?? "";
+    const idMatch = /\b(slice-\d+|s\d+)\b/i.exec(firstCell) ?? /\bMVP\s*(\d+)\b/i.exec(firstCell);
+    if (!idMatch) continue;
+
+    const tempId = idMatch[0].toLowerCase().startsWith("mvp")
+      ? `slice-${idMatch[1]!}`
+      : idMatch[1]!.toLowerCase();
+    if (seenIds.has(tempId)) continue;
+    seenIds.add(tempId);
+
+    const deliverableCell = (cells[1] ?? "").replace(/`+/g, "").replace(/\s+/g, " ").trim();
+    const cleanedTitle = deliverableCell.slice(0, 64) || tempId;
+    const scopeMatches = Array.from(line.matchAll(/`([A-Za-z0-9_./*-]+)`/g))
+      .map((m) => m[1]!)
+      .filter((token) => (token.includes("/") || token.includes(".")) && !token.startsWith("http"));
+    const scope = Array.from(new Set(scopeMatches));
+    const depCell = cells[2] ?? "";
+    const lowerLine = line.toLowerCase();
+    const preset: "quick" | "standard_dev" | "full_delivery" | undefined = lowerLine.includes(
+      "full_delivery",
+    )
+      ? "full_delivery"
+      : lowerLine.includes("standard_dev")
+        ? "standard_dev"
+        : lowerLine.includes("`quick`") || /\bquick\b/.test(lowerLine)
+          ? "quick"
+          : undefined;
+
+    rows.push({
+      temp_id: tempId,
+      title: cleanedTitle,
+      scope,
+      depText: depCell,
+      ...(preset ? { preset } : {}),
+    });
+  }
+
+  return rows.length >= 2 && rows.length <= 12 ? rows : null;
 }
 
 function findSpaceByRepoPath(
@@ -1203,6 +1282,23 @@ export class KilnWebStore {
   private authProbeInFlight: Promise<void> | null = null;
   private systemThemeCleanup: (() => void) | null = null;
   private intakeRestoredOnce = false;
+  private instanceId: string | null = null;
+
+  private persistLocalIntakeSnapshot(
+    form: IntakeFormState,
+    messages: ChatMessage[],
+    composerText?: string,
+  ): void {
+    writeLocalIntakeSnapshot(this.instanceId, form, messages, composerText);
+  }
+
+  private persistActiveDraftId(draftId: string): void {
+    writeStorageItem(scopedStorageKey(ACTIVE_INTAKE_DRAFT_KEY, this.instanceId), draftId);
+  }
+
+  private clearIntakePersistence(): void {
+    clearActiveIntakePersistence(this.instanceId);
+  }
 
   constructor() {
     const parsed = parseLocationHash();
@@ -1415,7 +1511,8 @@ export class KilnWebStore {
           this.setState({
             sseStatus,
             lastConnectedAt: new Date().toISOString(),
-            ...(!wasOffline ? { networkOffline: false, lastReconnectError: null } : {}),
+            networkOffline: false,
+            lastReconnectError: null,
           });
           if (wasOffline && this.state.bootstrapLoaded) {
             void this.bootstrap();
@@ -1761,22 +1858,47 @@ export class KilnWebStore {
 
           const nextSpaces = data.spaces ?? {};
           const nextDrafts = data.drafts ?? [];
+          const incomingInstanceId =
+            typeof data.instanceId === "string" && data.instanceId.trim().length > 0
+              ? data.instanceId.trim()
+              : null;
+          const switchedInstance =
+            incomingInstanceId !== null &&
+            this.instanceId !== null &&
+            incomingInstanceId !== this.instanceId;
+          if (incomingInstanceId !== null) {
+            this.instanceId = incomingInstanceId;
+          }
+
           let nextIntakeForm = this.state.intakeForm;
           let nextIntakeDraftId = this.state.intakeDraftId;
           let nextIntakeMessages = this.state.intakeMessages;
           let nextIntakeActiveOpen = this.state.intakeActiveOpen;
           let nextIntakeHasUnread = this.state.intakeHasUnreadReply;
+          let nextComposerReset: string | undefined;
           let restoredDraftIdForChat: string | null = null;
 
-          if (!this.intakeRestoredOnce && !this.state.intakeActiveOpen) {
+          if (switchedInstance) {
+            this.intakeRestoredOnce = false;
+            const preferred = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
+            nextIntakeDraftId = null;
+            nextIntakeForm = createDefaultIntakeForm(nextSpaces, preferred);
+            nextIntakeMessages = defaultWelcomeIntakeMessages();
+            nextIntakeActiveOpen = false;
+            nextIntakeHasUnread = false;
+            nextComposerReset = "";
+          }
+
+          if (!this.intakeRestoredOnce && !nextIntakeActiveOpen) {
             this.intakeRestoredOnce = true;
-            const storedId = readStorageItem(ACTIVE_INTAKE_DRAFT_KEY);
+            const scopedDraftKey = scopedStorageKey(ACTIVE_INTAKE_DRAFT_KEY, this.instanceId);
+            const storedId = readStorageItem(scopedDraftKey);
             const matched =
               (storedId ? nextDrafts.find((d) => d.id === storedId) : undefined) ??
               nextDrafts.find((d) => d.intake_open === true) ??
               null;
             if (matched) {
-              writeStorageItem(ACTIVE_INTAKE_DRAFT_KEY, matched.id);
+              writeStorageItem(scopedDraftKey, matched.id);
               nextIntakeDraftId = matched.id;
               nextIntakeForm = draftToIntakeForm(matched);
               nextIntakeActiveOpen = true;
@@ -1784,9 +1906,9 @@ export class KilnWebStore {
               restoredDraftIdForChat = matched.id;
             } else {
               if (storedId) {
-                removeStorageItem(ACTIVE_INTAKE_DRAFT_KEY);
+                removeStorageItem(scopedDraftKey);
               }
-              const localSnap = readLocalIntakeSnapshot();
+              const localSnap = readLocalIntakeSnapshot(this.instanceId);
               if (
                 localSnap &&
                 (localSnap.messages.length > 1 || Boolean(localSnap.composerText?.trim()))
@@ -1797,10 +1919,13 @@ export class KilnWebStore {
                 nextIntakeActiveOpen = true;
                 nextIntakeHasUnread = false;
                 if (typeof localSnap.composerText === "string") {
-                  this.setState({ intakeComposerText: localSnap.composerText });
+                  nextComposerReset = localSnap.composerText;
                 }
               }
             }
+          }
+          if (nextComposerReset !== undefined) {
+            this.setState({ intakeComposerText: nextComposerReset });
           }
 
           if (
@@ -2845,7 +2970,7 @@ export class KilnWebStore {
       this.state.intakeMessages.length > 1 ||
       text.trim().length > 0
     ) {
-      writeLocalIntakeSnapshot(this.state.intakeForm, this.state.intakeMessages, text);
+      this.persistLocalIntakeSnapshot(this.state.intakeForm, this.state.intakeMessages, text);
     }
   }
 
@@ -2869,7 +2994,7 @@ export class KilnWebStore {
       ...(hasOngoing ? { intakeActiveOpen: true } : {}),
     });
     if (hasOngoing) {
-      writeLocalIntakeSnapshot(
+      this.persistLocalIntakeSnapshot(
         this.state.intakeForm,
         this.state.intakeMessages,
         this.state.intakeComposerText,
@@ -2933,7 +3058,11 @@ export class KilnWebStore {
     const nextForm = { ...this.state.intakeForm, ...patch };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages, this.state.intakeComposerText);
+      this.persistLocalIntakeSnapshot(
+        nextForm,
+        this.state.intakeMessages,
+        this.state.intakeComposerText,
+      );
     }
   }
 
@@ -2991,7 +3120,7 @@ export class KilnWebStore {
       };
       this.setState({ intakeForm: nextForm });
       if (this.state.intakeActiveOpen) {
-        writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+        this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
       }
       return;
     }
@@ -3024,7 +3153,7 @@ export class KilnWebStore {
     };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
     }
   }
 
@@ -3070,7 +3199,7 @@ export class KilnWebStore {
     };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
     }
   }
 
@@ -3110,14 +3239,35 @@ export class KilnWebStore {
     };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
     }
   }
 
   selectIntakeWorkflowPreset(preset: Exclude<WorkflowPreset, "custom">): void {
     const cur = this.state.intakeForm;
     const hasDeliverCmd = cur.deliver_cmd.trim().length > 0;
-    const rawPresetWorkflow = buildWorkflowPreset(preset, { hasDeliverCmd });
+    const rawPresetWorkflow = (() => {
+      if (preset === "standard_dev") {
+        const stdTpl = this.state.workflows.templates.find((t) => t.id === "standard_dev");
+        const toggles = stdTpl ? extractWorkflowToggles(stdTpl.blueprint) : null;
+        return buildCustomWorkflow({
+          preset: "standard_dev",
+          includeResearch: toggles?.includeResearch ?? false,
+          includePlan: toggles?.includePlan ?? false,
+          ...(toggles?.dualSynthesis ? { dualSynthesis: true } : {}),
+          ...(toggles?.testFirstLock ? { testFirstLock: true } : {}),
+          includeReview: toggles?.includeReview ?? true,
+          includeAccept: toggles?.includeAccept ?? true,
+          acceptMode: toggles?.acceptMode ?? "verifier",
+          deliverApproval: toggles?.deliverApproval ?? false,
+          hostTwoPhase: false,
+          hasDeliverCmd,
+          maxRounds: toggles?.maxRounds ?? 3,
+          stuckThreshold: toggles?.stuckThreshold ?? 2,
+        });
+      }
+      return buildWorkflowPreset(preset, { hasDeliverCmd });
+    })();
     const dropHostRoles = preset !== "host_op" ? this.getHostStagedRoleIds() : undefined;
     const nextWorkflow = preserveWorkflowAssignments(cur.workflow, rawPresetWorkflow, {
       preserveResearch: false,
@@ -3137,7 +3287,7 @@ export class KilnWebStore {
       };
       this.setState({ intakeForm: nextForm });
       if (this.state.intakeActiveOpen) {
-        writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+        this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
       }
       return;
     }
@@ -3152,7 +3302,7 @@ export class KilnWebStore {
     };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
     }
   }
 
@@ -3186,7 +3336,7 @@ export class KilnWebStore {
     };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
     }
   }
 
@@ -3224,7 +3374,7 @@ export class KilnWebStore {
     };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
     }
   }
 
@@ -3255,7 +3405,7 @@ export class KilnWebStore {
     };
     this.setState({ intakeForm: nextForm });
     if (this.state.intakeActiveOpen) {
-      writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+      this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
     }
   }
 
@@ -3344,7 +3494,7 @@ export class KilnWebStore {
       intake_open: true,
       ...(Object.keys(contractPatch).length > 0 ? { contract: contractPatch } : {}),
     });
-    writeStorageItem(ACTIVE_INTAKE_DRAFT_KEY, res.draft.id);
+    this.persistActiveDraftId(res.draft.id);
     this.setState({
       intakeDraftId: res.draft.id,
       intakeActiveOpen: true,
@@ -3421,7 +3571,7 @@ export class KilnWebStore {
           attachments: nextAttachments,
         };
         this.setState({ intakeForm: nextForm });
-        writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+        this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
         uploadedCount += 1;
       }
       if (uploadedCount > 0) {
@@ -3462,7 +3612,7 @@ export class KilnWebStore {
       };
       this.setState({ intakeForm: nextForm });
       if (this.state.intakeActiveOpen) {
-        writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+        this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
       }
       this.showToast("已移除附件");
       void this.bootstrap();
@@ -3635,9 +3785,71 @@ export class KilnWebStore {
     });
   }
 
+  private extractSplitCardsFromConversation(
+    messages: readonly ChatMessage[],
+    formOverride: IntakeFormState,
+  ): SplitCardPlanItem[] | null {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i]!;
+      if (msg.who === "me" || !msg.text) continue;
+      const structured = this.normalizeSplitCardsFromReply(msg.text, formOverride);
+      if (structured) return structured;
+      const mdRows = extractMarkdownSplitRows(msg.text);
+      if (mdRows) {
+        const validIds = new Set(mdRows.map((r) => r.temp_id));
+        const cards = mdRows.map((row) => {
+          const deps = Array.from(validIds).filter((candidate) => {
+            if (candidate === row.temp_id) return false;
+            return new RegExp(`\\b${candidate}\\b`, "i").test(row.depText);
+          });
+          const hasDeliverCmd = formOverride.deliver_cmd.trim().length > 0;
+          const rowTrack: Track =
+            row.preset === "quick" ? "L1" : row.preset ? "L2" : formOverride.track || "L2";
+          const rowWorkflow =
+            row.preset === "standard_dev"
+              ? buildCustomWorkflow({
+                  preset: "standard_dev",
+                  includeResearch: false,
+                  includePlan: false,
+                  includeReview: true,
+                  includeAccept: true,
+                  acceptMode: "verifier",
+                  deliverApproval: false,
+                  hostTwoPhase: false,
+                  hasDeliverCmd,
+                  maxRounds: 3,
+                  stuckThreshold: 2,
+                })
+              : row.preset !== undefined
+                ? buildWorkflowPreset(row.preset, { hasDeliverCmd })
+                : undefined;
+          const skeleton = this.buildSplitCardSkeleton(row.temp_id, row.title, deps, formOverride);
+          return {
+            ...skeleton,
+            track: rowTrack,
+            ...(rowWorkflow ? { workflow: rowWorkflow } : {}),
+            contract: {
+              ...skeleton.contract,
+              ...(row.scope.length > 0 ? { scope: row.scope } : {}),
+            },
+          };
+        });
+        if (validateSplitCardsDag(cards).ok) {
+          return cards;
+        }
+      }
+    }
+    return null;
+  }
+
   initSplitCardsFromDraft(): void {
     const f = this.state.intakeForm;
     if (f.split_cards.length >= 2) return;
+    const synced = this.extractSplitCardsFromConversation(this.state.intakeMessages, f);
+    if (synced) {
+      this.updateIntakeForm({ split_cards: synced });
+      return;
+    }
     const baseTitle = f.title.trim() || "核心模块";
     const cards: SplitCardPlanItem[] = [
       this.buildSplitCardSkeleton("s1", `${baseTitle} · 切片 1（基础契约）`, []),
@@ -3735,7 +3947,7 @@ export class KilnWebStore {
       );
       const nextTasks = mergeOptimisticTasks(this.state.tasks, optimisticCards);
       const nextDrafts = this.state.drafts.filter((d) => d.id !== draftId);
-      clearActiveIntakePersistence();
+      this.clearIntakePersistence();
       const preferred = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
       this.mutationEpoch += 1;
       this.setState({
@@ -3774,13 +3986,13 @@ export class KilnWebStore {
       this.state.intakeMessages.length <= 1
     ) {
       this.setState({ intakeMessages: msgs });
-      writeLocalIntakeSnapshot(this.state.intakeForm, msgs, this.state.intakeComposerText);
+      this.persistLocalIntakeSnapshot(this.state.intakeForm, msgs, this.state.intakeComposerText);
     }
   }
 
   private async resetIntakeSessionState(markClosedOnServer: boolean): Promise<void> {
     const prevDraftId = this.state.intakeDraftId;
-    clearActiveIntakePersistence();
+    this.clearIntakePersistence();
     const preferred = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
     this.setState({
       intakeDraftId: null,
@@ -3833,7 +4045,7 @@ export class KilnWebStore {
   async loadDraftIntoIntake(draft: DraftCardWithBrief): Promise<void> {
     if (this.guardAttachmentUploadBusy()) return;
     const nextForm = draftToIntakeForm(draft);
-    writeStorageItem(ACTIVE_INTAKE_DRAFT_KEY, draft.id);
+    this.persistActiveDraftId(draft.id);
     this.setState({
       intakeDraftId: draft.id,
       intakeForm: nextForm,
@@ -3845,7 +4057,7 @@ export class KilnWebStore {
     const msgs = await apiFetchDraftChat(draft.id).catch(() => null);
     const nextMessages = msgs && msgs.length > 0 ? msgs : defaultWelcomeIntakeMessages();
     this.setState({ intakeMessages: nextMessages });
-    writeLocalIntakeSnapshot(nextForm, nextMessages);
+    this.persistLocalIntakeSnapshot(nextForm, nextMessages);
   }
 
   private buildDraftContractFromForm(formOverride?: IntakeFormState): {
@@ -3910,8 +4122,8 @@ export class KilnWebStore {
         },
       });
       if (keepActiveOpen) {
-        writeStorageItem(ACTIVE_INTAKE_DRAFT_KEY, res.draft.id);
-        writeLocalIntakeSnapshot(f, this.state.intakeMessages);
+        this.persistActiveDraftId(res.draft.id);
+        this.persistLocalIntakeSnapshot(f, this.state.intakeMessages);
       }
       this.setState({
         intakeDraftId: res.draft.id,
@@ -4080,7 +4292,7 @@ export class KilnWebStore {
       });
       const nextTasks = mergeOptimisticTasks(this.state.tasks, [optimisticTask]);
       const nextDrafts = this.state.drafts.filter((d) => d.id !== draftId);
-      clearActiveIntakePersistence();
+      this.clearIntakePersistence();
       const preferred = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
       this.mutationEpoch += 1;
       this.setState({
@@ -4138,7 +4350,7 @@ export class KilnWebStore {
           research_markdown: res.research_markdown,
         };
         this.setState({ intakeForm: nextForm, reconBusy: false });
-        writeLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
+        this.persistLocalIntakeSnapshot(nextForm, this.state.intakeMessages);
         this.showToast("已完成项目前置侦察，简报已注入 PM 上下文");
       } else {
         this.setState({ reconBusy: false });
@@ -4183,7 +4395,7 @@ export class KilnWebStore {
       intakeActiveOpen: true,
       intakeHasUnreadReply: false,
     });
-    writeLocalIntakeSnapshot(this.state.intakeForm, optimisticMessages);
+    this.persistLocalIntakeSnapshot(this.state.intakeForm, optimisticMessages);
 
     try {
       const { depends_on, scopeList } = this.buildDraftContractFromForm();
@@ -4221,7 +4433,7 @@ export class KilnWebStore {
         ...(Object.keys(contractPatch).length > 0 ? { contract: contractPatch } : {}),
       });
       const draftId = synced.draft.id;
-      writeStorageItem(ACTIVE_INTAKE_DRAFT_KEY, draftId);
+      this.persistActiveDraftId(draftId);
       if (this.state.intakeDraftId !== draftId) {
         this.setState({ intakeDraftId: draftId });
       }
@@ -4304,11 +4516,22 @@ export class KilnWebStore {
           ? res.reply
           : (res.reply?.text ?? nextMsgs[nextMsgs.length - 1]?.text ?? "");
       const extractedSplit = latestAgentText
-        ? this.normalizeSplitCardsFromReply(latestAgentText, nextForm)
+        ? this.extractSplitCardsFromConversation(
+            [{ who: "agent", name: "intake", text: latestAgentText }],
+            nextForm,
+          )
         : null;
       if (extractedSplit) {
         nextForm.split_cards = extractedSplit;
       }
+      const cleanedMsgs = nextMsgs.map((msg) => {
+        if (msg.who === "me" || !msg.text.includes("```kiln-split-cards")) return msg;
+        const stripped = stripSplitCardsFence(msg.text);
+        return {
+          ...msg,
+          text: stripped || "已生成拆卡方案，请核对右侧多卡 DAG 预览。",
+        };
+      });
       const nextBrief = res.brief_markdown ?? res.draft?.brief_markdown;
       if (typeof nextBrief === "string") {
         nextForm.brief_markdown = nextBrief;
@@ -4319,14 +4542,14 @@ export class KilnWebStore {
       }
       const unread = this.state.view !== "intake";
       this.setState({
-        intakeMessages: nextMsgs,
+        intakeMessages: cleanedMsgs,
         intakeForm: nextForm,
         intakeBusy: false,
         intakeProgressLogs: [],
         intakeActiveOpen: true,
         intakeHasUnreadReply: unread,
       });
-      writeLocalIntakeSnapshot(nextForm, nextMsgs, this.state.intakeComposerText);
+      this.persistLocalIntakeSnapshot(nextForm, cleanedMsgs, this.state.intakeComposerText);
       if (unread) {
         this.showToast("立项助手已回复，点击右下角窗口继续");
       }
@@ -4371,7 +4594,11 @@ export class KilnWebStore {
         intakeMessages: errMsgs,
         intakeHasUnreadReply: this.state.view !== "intake",
       });
-      writeLocalIntakeSnapshot(this.state.intakeForm, errMsgs, this.state.intakeComposerText);
+      this.persistLocalIntakeSnapshot(
+        this.state.intakeForm,
+        errMsgs,
+        this.state.intakeComposerText,
+      );
     }
   }
 

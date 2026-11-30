@@ -944,7 +944,8 @@ export function subscribeSseEvents(handlers: SseSubscriptionHandlers): () => voi
     return () => {};
   }
 
-  const es = new window.EventSource("/api/events?includeCatalog=1");
+  const BACKOFF_MS = [1_000, 2_000, 5_000, 15_000] as const;
+  const CONNECT_WATCHDOG_MS = 10_000;
   const parseAndEmit = (raw: string): void => {
     try {
       const parsed = JSON.parse(raw) as SseEvent;
@@ -976,26 +977,96 @@ export function subscribeSseEvents(handlers: SseSubscriptionHandlers): () => voi
     }
   };
 
-  for (const type of eventTypes) {
-    es.addEventListener(type, listener);
-  }
-  es.onmessage = (msg) => {
-    if (typeof msg.data === "string") {
-      parseAndEmit(msg.data);
+  let disposed = false;
+  let attempt = 0;
+  let currentEs: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimers = (): void => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (watchdogTimer !== null) {
+      clearTimeout(watchdogTimer);
+      watchdogTimer = null;
     }
   };
-  es.onopen = () => {
-    handlers.onStatusChange?.("connected");
-  };
-  es.onerror = () => {
-    handlers.onStatusChange?.("reconnecting");
-  };
 
-  return () => {
+  const teardownCurrent = (): void => {
+    const es = currentEs;
+    if (!es) return;
+    currentEs = null;
     for (const type of eventTypes) {
       es.removeEventListener(type, listener);
     }
+    es.onmessage = null;
+    es.onopen = null;
+    es.onerror = null;
     es.close();
+  };
+
+  const scheduleReconnect = (delayMs: number): void => {
+    if (disposed || reconnectTimer !== null) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!disposed) {
+        openStream();
+      }
+    }, delayMs);
+  };
+
+  const openStream = (): void => {
+    if (disposed) return;
+    teardownCurrent();
+    const es = new window.EventSource("/api/events?includeCatalog=1");
+    currentEs = es;
+
+    for (const type of eventTypes) {
+      es.addEventListener(type, listener);
+    }
+    es.onmessage = (msg) => {
+      if (typeof msg.data === "string") {
+        parseAndEmit(msg.data);
+      }
+    };
+    es.onopen = () => {
+      if (disposed || currentEs !== es) return;
+      clearTimers();
+      attempt = 0;
+      handlers.onStatusChange?.("connected");
+    };
+    es.onerror = () => {
+      if (disposed || currentEs !== es) return;
+      handlers.onStatusChange?.("reconnecting");
+      const closedState = window.EventSource.CLOSED ?? 2;
+      if (es.readyState === closedState) {
+        teardownCurrent();
+        const delayMs = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)] ?? 15_000;
+        attempt += 1;
+        scheduleReconnect(delayMs);
+        return;
+      }
+      if (watchdogTimer === null && reconnectTimer === null) {
+        watchdogTimer = setTimeout(() => {
+          watchdogTimer = null;
+          if (disposed || currentEs !== es || es.readyState === (window.EventSource.OPEN ?? 1)) {
+            return;
+          }
+          teardownCurrent();
+          openStream();
+        }, CONNECT_WATCHDOG_MS);
+      }
+    };
+  };
+
+  openStream();
+
+  return () => {
+    disposed = true;
+    clearTimers();
+    teardownCurrent();
     handlers.onStatusChange?.("closed");
   };
 }

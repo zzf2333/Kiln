@@ -21,6 +21,8 @@
   button {
     font-family: inherit;
     color: inherit;
+    appearance: none;
+    -webkit-appearance: none;
   }
   :focus-visible {
     outline: 2px solid var(--line-focus);
@@ -3767,11 +3769,17 @@
     display: none;
   }
   .chip-tab {
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     height: 28px;
     padding: 0 11px;
     border-radius: 999px;
     border: 1px solid var(--line-2);
     background: var(--surface);
+    background-color: var(--surface);
     color: var(--t2);
     font-size: 12px;
     white-space: nowrap;
@@ -3787,6 +3795,7 @@
   }
   .chip-tab.on {
     background: var(--t1);
+    background-color: var(--t1);
     color: var(--bg);
     border-color: var(--t1);
     font-weight: 500;

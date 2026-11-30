@@ -520,11 +520,18 @@ export function WorkflowView() {
       ...prev,
       templates: prev.templates.map((tpl) => {
         if (tpl.id !== activeTemplate.id) return tpl;
+        const updated = updater(cloneBlueprint(tpl.blueprint));
+        const normalized = normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(updated));
+        const preservedPreset: WorkflowBlueprint["preset"] =
+          tpl.builtin && (tpl.id === "standard_dev" || tpl.id === "quick")
+            ? tpl.id
+            : normalized.preset;
         return {
           ...tpl,
-          blueprint: normalizeWorkflowBlueprintSafety(
-            ensureWorkflowAcceptStep(updater(cloneBlueprint(tpl.blueprint))),
-          ),
+          blueprint:
+            normalized.preset === preservedPreset
+              ? normalized
+              : { ...normalized, preset: preservedPreset },
         };
       }),
     }));
@@ -826,13 +833,19 @@ export function WorkflowView() {
     store.showToast(`已删除模板「${deletedName}」`);
   };
 
+  const preservedTogglePreset = (): WorkflowBlueprint["preset"] =>
+    activeTemplate.builtin &&
+    (activeTemplate.id === "standard_dev" || activeTemplate.id === "quick")
+      ? activeTemplate.id
+      : "custom";
+
   const toggleOptionalStageInTemplate = (stage: "research" | "plan"): void => {
     mutateActiveTemplate((bp) => {
       const steps = [...bp.steps];
       const existingIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === stage);
       if (existingIdx >= 0) {
         steps.splice(existingIdx, 1);
-        return { ...bp, preset: "custom", steps };
+        return { ...bp, preset: preservedTogglePreset(), steps };
       }
       const newNode: WorkflowAgentNode = {
         kind: "agent",
@@ -846,7 +859,7 @@ export function WorkflowView() {
         const resIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === "research");
         steps.splice(resIdx >= 0 ? resIdx + 1 : 0, 0, newNode);
       }
-      return { ...bp, preset: "custom", steps };
+      return { ...bp, preset: preservedTogglePreset(), steps };
     });
   };
 
@@ -858,7 +871,7 @@ export function WorkflowView() {
         const kept = loop.steps.filter((s) => s.kind !== "agent" || s.stage !== "review");
         const nextSteps = [...bp.steps];
         nextSteps.splice(curLoopIdx, 1, ...kept);
-        return { ...bp, preset: "custom", steps: nextSteps };
+        return { ...bp, preset: preservedTogglePreset(), steps: nextSteps };
       }
 
       const firstCoreIdx = bp.steps.findIndex(
@@ -908,7 +921,7 @@ export function WorkflowView() {
         const acceptIdx = nextSteps.findIndex((s) => s.kind === "agent" && s.stage === "accept");
         nextSteps.splice(acceptIdx >= 0 ? acceptIdx : nextSteps.length, 0, newLoop);
       }
-      return { ...bp, preset: "custom", steps: nextSteps };
+      return { ...bp, preset: preservedTogglePreset(), steps: nextSteps };
     });
     if (selected.kind === "stage" && selected.key === "review") {
       setSelected({ kind: "stage", key: "implement" });

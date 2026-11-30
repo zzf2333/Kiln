@@ -87,12 +87,23 @@ async function copyText(text: string): Promise<void> {
   }
 }
 
+function resolveInitialLocalPort(authMode: "local" | "remote"): number {
+  if (typeof window !== "undefined" && authMode === "local") {
+    const parsed = Number(window.location.port);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  return DEFAULT_LOCAL_PORT;
+}
+
 export function RemoteSettingsPanel() {
   const { store, state } = useKilnStore();
   const mounted = useRef(true);
 
   const [loading, setLoading] = useState(state.authMode === "local");
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [localPort, setLocalPort] = useState(() => resolveInitialLocalPort(state.authMode));
   const [draft, setDraft] = useState<RemoteConfig>(defaultDraft);
   const [portInput, setPortInput] = useState(String(DEFAULT_REMOTE_PORT));
   const [publicUrlInput, setPublicUrlInput] = useState("");
@@ -126,6 +137,9 @@ export function RemoteSettingsPanel() {
     if (!mounted.current) return;
     if (sRes.status === "fulfilled") {
       const cfg = sRes.value.remote;
+      if (typeof sRes.value.localPort === "number" && sRes.value.localPort > 0) {
+        setLocalPort(sRes.value.localPort);
+      }
       setDraft(cfg);
       setPortInput(String(cfg.remote_port));
       setPublicUrlInput(cfg.public_url ?? "");
@@ -189,7 +203,7 @@ export function RemoteSettingsPanel() {
         </div>
         <p className="remote-card-desc">
           远程端口开关、公网地址、配对二维码、设备吊销与推送通知仅允许在宿主本机（
-          <span className="mono">http://127.0.0.1:{DEFAULT_LOCAL_PORT}</span>
+          <span className="mono">http://127.0.0.1:{localPort}</span>
           ）管理，远程端口拒绝管理操作。
         </p>
         {state.authDevice ? (
@@ -231,10 +245,8 @@ export function RemoteSettingsPanel() {
       setSaveError("远程端口必须为 1–65535 之间的整数。");
       return;
     }
-    if (port === DEFAULT_LOCAL_PORT) {
-      setSaveError(
-        `远程端口不可与本机端口 ${DEFAULT_LOCAL_PORT} 冲突，默认 ${DEFAULT_REMOTE_PORT}。`,
-      );
+    if (port === localPort) {
+      setSaveError(`远程端口不可与本机端口 ${localPort} 冲突，默认 ${DEFAULT_REMOTE_PORT}。`);
       return;
     }
     const pub = publicUrlInput.trim();
@@ -279,6 +291,9 @@ export function RemoteSettingsPanel() {
     try {
       const res = await updateRemoteSettings(payload);
       if (!mounted.current) return;
+      if (typeof res.localPort === "number" && res.localPort > 0) {
+        setLocalPort(res.localPort);
+      }
       setDraft(res.data);
       setPortInput(String(res.data.remote_port));
       setPublicUrlInput(res.data.public_url ?? "");
@@ -367,7 +382,7 @@ export function RemoteSettingsPanel() {
           <div>
             <h3>远程监听与公网入口</h3>
             <p className="remote-card-desc">
-              独立远程端口强制 HttpOnly 会话认证，与本机 :{DEFAULT_LOCAL_PORT} 隔离。
+              独立远程端口强制 HttpOnly 会话认证，与本机 :{localPort} 隔离。
             </p>
           </div>
           <span
@@ -400,7 +415,7 @@ export function RemoteSettingsPanel() {
           <div>
             <span>远程监听端口</span>
             <p>
-              默认 {DEFAULT_REMOTE_PORT}，仅绑 127.0.0.1 供隧道转发，不可为 {DEFAULT_LOCAL_PORT}
+              默认 {DEFAULT_REMOTE_PORT}，仅绑 127.0.0.1 供隧道转发，不可为 {localPort}
             </p>
           </div>
           <input
@@ -484,7 +499,7 @@ export function RemoteSettingsPanel() {
             <h3>Tailscale 隧道引导（兼容 Cloudflare / 任意 HTTPS 反代）</h3>
             <p className="remote-card-desc">
               请将隧道指向 <span className="mono">http://127.0.0.1:{draft.remote_port}</span>
-              （切勿指向 :{DEFAULT_LOCAL_PORT}）。
+              （切勿指向 :{localPort}）。
             </p>
           </div>
           <div className="remote-head-actions">

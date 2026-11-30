@@ -41,7 +41,7 @@ export function CommandPalette() {
         tag === "SELECT" ||
         Boolean(active?.isContentEditable);
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         store.setPaletteOpen(!store.getState().paletteOpen);
         return;

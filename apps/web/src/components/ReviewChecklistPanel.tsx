@@ -69,6 +69,12 @@ export function ReviewChecklistPanel({
   const readOnly = taskStatus === "done" || taskStatus === "cancelled";
   const reviewItems = items.filter((item) => item.source === "review");
   const acceptItems = items.filter((item) => item.source === "accept");
+  const allPassed =
+    items.length > 0 &&
+    reviewItems.length === 0 &&
+    acceptItems.length === items.length &&
+    acceptItems.every((item) => item.severity === "pass");
+  const effectiveReadOnly = readOnly || allPassed;
 
   const selectedEntries = items
     .map((item) => ({
@@ -214,7 +220,7 @@ export function ReviewChecklistPanel({
                   ) : null}
                 </div>
 
-                {!readOnly ? (
+                {!effectiveReadOnly && !(item.source === "accept" && item.severity === "pass") ? (
                   <div className="checklist-seg" role="group" aria-label={`处理条目 ${item.title}`}>
                     <button
                       type="button"
@@ -247,7 +253,7 @@ export function ReviewChecklistPanel({
 
               {item.detail ? <div className="checklist-row-detail muted">{item.detail}</div> : null}
 
-              {!readOnly && activeDisp ? (
+              {!effectiveReadOnly && activeDisp ? (
                 <input
                   type="text"
                   className="input input-sm checklist-input"
@@ -271,12 +277,23 @@ export function ReviewChecklistPanel({
   };
 
   return (
-    <section className="checklist-panel" aria-label="审查与验收缺陷交互清单">
+    <section
+      className="checklist-panel"
+      aria-label={allPassed ? "真实验收场景核验明细" : "审查与验收缺陷交互清单"}
+    >
       <div className="checklist-head">
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <h4>审查与验收缺陷清单（{items.length}）</h4>
+          <h4>
+            {allPassed
+              ? `验收场景明细（全部通过 · ${items.length}）`
+              : `审查与验收缺陷清单（${items.length}）`}
+          </h4>
           <span className="muted" style={{ fontSize: "12px" }}>
-            可逐条选择「打回修复」或「确认豁免（需附理由）」
+            {allPassed
+              ? "所有真实验收场景均已核验通过"
+              : readOnly
+                ? "任务已归档，以下为审查与验收核验记录"
+                : "可逐条选择「打回修复」或「确认豁免（需附理由）」"}
           </span>
         </div>
       </div>
@@ -291,7 +308,7 @@ export function ReviewChecklistPanel({
       {renderGroup(`独立审查缺陷（Reviewer · ${reviewItems.length}）`, reviewItems)}
       {renderGroup(`真实验收场景（Verifier · ${acceptItems.length}）`, acceptItems)}
 
-      {!readOnly && selectedEntries.length > 0 ? (
+      {!effectiveReadOnly && selectedEntries.length > 0 ? (
         <div className="checklist-foot">
           <input
             type="text"
