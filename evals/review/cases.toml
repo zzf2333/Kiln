@@ -278,3 +278,23 @@ fix = ["bb2b59e9fdedbf35f6f2d5a1be6a57aeeea5164c"]
 risk = "high"
 files = ["packages/kernel/src/server/orchestrator.ts"]
 defect = "computeConsecutiveSameGateFailureCount 在回扫历史运行遇到 advise 或 triage 阶段时直接 break 截断计数，导致顾问介入后下一轮 implement 仍命中完全相同的门禁失败指纹时连续同错计数被归零为 1，耗尽 advisor_calls 后仍无法在第 3 轮收敛至 waiting 而继续盲目循环。"
+
+[[cases]]
+id = "R35"
+intro = "1b3560e21611c339abb0334bf1f0508b9997ea2b"
+fix = ["3ae6fff9020736d5531f0fc00948eecd6a44a22f"]
+risk = "high"
+files = [
+  "packages/kernel/src/gate/scope-quarantine.ts",
+  "packages/kernel/src/server/http-api.ts",
+  "packages/kernel/src/server/orchestrator.ts",
+]
+defect = "accept 阶段仅在内存 Map (advisorPreRunDirtySignatures) 按单次 runId 记录工作树脏签名，当 verifier 在运行期间篡改已审查工作树文件后遭遇 steer(interrupt: true) 中断重跑或守护进程重启时，下一轮 accept 将被污染的工作树重新拍作干净基线并误判 verdict: pass，直至 deliver 阶段才暴露脏工作树。"
+
+[[cases]]
+id = "R36"
+intro = "ac71697ef7b976b88add016f8535d22237dee914"
+fix = ["3ae6fff9020736d5531f0fc00948eecd6a44a22f"]
+risk = "high"
+files = ["packages/kernel/src/backend/pi-rpc.ts", "packages/kernel/src/server/orchestrator.ts"]
+defect = "PiRpcBackend 未对 verifier 屏蔽 edit 工具，且 orchestrator 的只读重复工具空转熔断与消息回执物化仅判断 isReadOnlyRole 而漏掉了 accept 阶段的 verifier 角色，导致非 MCP 验收会话可调用 edit 改写已审查源码并陷入上百次重复 bash 命令空转。"
