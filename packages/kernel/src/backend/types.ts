@@ -55,6 +55,21 @@ export interface BackendRunSpec {
   prompt: string;
   systemPrompt?: string;
   freshContext: boolean;
+  /** When true, persist session transcript under kilnHome even if freshContext is true on Round 1, enabling L2 disk resume on later rounds of the same stage. */
+  persistSession?: boolean;
+  /** Optional L2 native disk-session resume target from an earlier run of the same (task, stageSlot). */
+  resumeSession?: {
+    providerSessionId?: string;
+    providerSessionPath?: string;
+    /** Prior cumulative usage across earlier turns of this resumed session (used as fallback baseline if the backend omits turn-delta breakdown). */
+    priorCumulativeUsage?: {
+      inputTokens: number;
+      cachedReadTokens: number;
+      cacheWriteTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+    };
+  };
   allowFullAccessFallback?: boolean;
   readOnly?: boolean;
   allowedWriteRoots?: string[];
@@ -182,6 +197,20 @@ export class UnknownBackendError extends Error {
     super(`Unknown execution backend: "${backendId}"`);
     this.name = "UnknownBackendError";
     this.backendId = backendId;
+  }
+}
+
+/**
+ * Raised when a backend cannot resume a persisted native disk session (missing file,
+ * expired thread, or unsupported capability) so callers can cleanly fall back to cold start.
+ */
+export class SessionResumeUnavailableError extends Error {
+  readonly agent: string;
+
+  constructor(agent: string, detail: string) {
+    super(`Session resume unavailable for "${agent}": ${detail}`);
+    this.name = "SessionResumeUnavailableError";
+    this.agent = agent;
   }
 }
 

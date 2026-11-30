@@ -23,6 +23,7 @@ import {
   type SpawnProcessFn,
 } from "./stdio-rpc.js";
 import {
+  SessionResumeUnavailableError,
   assertRoleAgentEligible,
   isReadOnlyRole,
   type ApprovalHandler,
@@ -588,15 +589,34 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       this.provider.args.includes("--session-dir") ||
       this.provider.args.includes("--no-session");
     if (!hasExplicitSessionFlag) {
-      if (runSpec.freshContext) {
+      const resumePath = runSpec.resumeSession?.providerSessionPath?.trim();
+      const resumeId = runSpec.resumeSession?.providerSessionId?.trim();
+      if (resumePath) {
+        if (!fs.existsSync(resumePath)) {
+          throw new SessionResumeUnavailableError(
+            this.provider.id,
+            `Pi session file does not exist: ${resumePath}`,
+          );
+        }
+        args.push("--session", resumePath);
+      } else if (resumeId) {
+        args.push("--session", resumeId);
+      } else if (runSpec.persistSession === true || !runSpec.freshContext) {
+        if (this.kilnHome) {
+          const sessionDir = path.join(
+            path.resolve(this.kilnHome),
+            "agent-homes",
+            "pi",
+            "sessions",
+          );
+          fs.mkdirSync(sessionDir, {
+            recursive: true,
+            ...(process.platform !== "win32" ? { mode: 0o700 } : {}),
+          });
+          args.push("--session-dir", sessionDir);
+        }
+      } else {
         args.push("--no-session");
-      } else if (this.kilnHome) {
-        const sessionDir = path.join(path.resolve(this.kilnHome), "agent-homes", "pi", "sessions");
-        fs.mkdirSync(sessionDir, {
-          recursive: true,
-          ...(process.platform !== "win32" ? { mode: 0o700 } : {}),
-        });
-        args.push("--session-dir", sessionDir);
       }
     }
 
@@ -760,9 +780,8 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
     const session = this.requireSession(sessionRef);
     const turn = session.currentTurn;
     if (!turn || turn.queue.isFinished()) {
-      if (session.status === "running") {
-        session.status = "idle";
-      }
+      session.status = "closed";
+      await session.proc.close().catch(() => {});
       return;
     }
 

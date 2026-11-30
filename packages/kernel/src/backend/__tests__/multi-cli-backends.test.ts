@@ -18,7 +18,11 @@ import { CompositeBackend } from "../composite-backend.js";
 import { PiRpcBackend } from "../pi-rpc.js";
 import { ProviderHealthTracker } from "../provider-health.js";
 import { StdioRpcProcess, buildAgentCliEnv } from "../stdio-rpc.js";
-import { FullAccessOnlyProviderError, type ExecutionBackend } from "../types.js";
+import {
+  FullAccessOnlyProviderError,
+  SessionResumeUnavailableError,
+  type ExecutionBackend,
+} from "../types.js";
 
 let fixtureDir = "";
 let codexScript = "";
@@ -145,6 +149,21 @@ process.stdin.on("data", (chunk) => {
           },
         },
       });
+    } else if (msg.method === "thread/resume") {
+      appendLog({ type: "thread_resume", params: msg.params });
+      // Pre-seed prior cumulative tokens from turn 1 so resume delta billing calibration is exercised.
+      cumIn = 1000;
+      cumCached = 400;
+      cumOut = 150;
+      cumReasoning = 30;
+      send({
+        id: msg.id,
+        result: {
+          thread: {
+            id: msg.params.threadId,
+          },
+        },
+      });
     } else if (msg.method === "turn/start") {
       turnCount += 1;
       const turnId = "turn-" + turnCount;
@@ -246,11 +265,23 @@ process.stdin.on("data", (chunk) => {
       cumCached += 400;
       cumOut += 150;
       cumReasoning += 30;
+      const lastPayload = promptText.includes("OMIT_LAST_RESUME")
+        ? undefined
+        : promptText.includes("PARTIAL_LAST_RESUME")
+          ? { totalTokens: 1150 }
+          : {
+              inputTokens: 1000,
+              cachedInputTokens: 400,
+              cacheWriteInputTokens: 0,
+              outputTokens: 150,
+              reasoningOutputTokens: 30,
+              totalTokens: 1150,
+            };
       send({
         method: "thread/tokenUsage/updated",
         params: {
           modelContextWindow: 200000,
-          last: { totalTokens: 1150 },
+          ...(lastPayload !== undefined ? { last: lastPayload } : {}),
           total: {
             inputTokens: cumIn,
             cachedInputTokens: cumCached,
@@ -753,6 +784,25 @@ process.stdin.on("data", (chunk) => {
     if (msg.type === "user") {
       turn += 1;
       const text = String(msg.message?.content ?? "");
+      const rIdx = process.argv.indexOf("--resume");
+      if (rIdx !== -1 && process.argv[rIdx + 1] === "missing-session") {
+        send({
+          type: "result",
+          is_error: true,
+          result: "No conversation found with session ID: missing-session",
+        });
+        setTimeout(() => process.exit(1), 5);
+        continue;
+      }
+      if (text.includes("RESULT_ONLY_RESUME")) {
+        send({
+          type: "result",
+          is_error: false,
+          session_id: "claude-native-result-only",
+          usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 20 },
+        });
+        continue;
+      }
       send({ type: "system", subtype: "init", session_id: "claude-native-77" });
 
       if (text.includes("HANG_FOR_CANCEL")) {
@@ -2388,6 +2438,284 @@ describe("v0.0.5 Multi-CLI & ACP Backends + CompositeBackend", () => {
       await backendEnvChanged.dispose();
       await backendCorrupt.dispose();
       rmDirSafe(tmpRoot);
+    }
+  });
+
+  it("supports L2 disk session resume across Codex (without double billing), Pi, Claude, and throws SessionResumeUnavailableError when unsupported/missing", async () => {
+    const cwd = makeTempWs("kiln-l2-resume-");
+    const kilnHome = makeTempWs("kiln-l2-resume-home-");
+    const codexLog = path.join(cwd, "codex-resume.log");
+    const piLog = path.join(cwd, "pi-resume.log");
+    const claudeLog = path.join(cwd, "claude-resume.log");
+
+    const codexBackend = new CodexAppServerBackend({
+      provider: {
+        id: "codex",
+        label: "Codex CLI",
+        adapter: "codex_app_server",
+        enabled: true,
+        command: process.execPath,
+        args: [codexScript],
+        env: { TEST_CODEX_LOG: codexLog },
+        custom_models: [],
+      },
+      kilnHome,
+      cancelTimeoutMs: 1_500,
+    });
+    const piBackend = new PiRpcBackend({
+      kilnHome,
+      provider: {
+        id: "pi",
+        label: "Pi",
+        adapter: "pi_rpc",
+        enabled: true,
+        command: process.execPath,
+        args: [piScript, "--mode", "rpc"],
+        env: { TEST_PI_LOG: piLog },
+        custom_models: [],
+      },
+      cancelTimeoutMs: 1_500,
+    });
+    const claudeBackend = new ClaudeDirectBackend({
+      provider: {
+        id: "claude",
+        label: "Claude Code",
+        adapter: "claude_direct",
+        enabled: true,
+        command: process.execPath,
+        args: [claudeScript],
+        env: { TEST_CLAUDE_LOG: claudeLog },
+        custom_models: [],
+      },
+      cancelTimeoutMs: 1_500,
+    });
+    const acpBackend = new AcpBackend({
+      provider: {
+        id: "agy",
+        label: "Antigravity CLI",
+        adapter: "acp",
+        enabled: true,
+        command: process.execPath,
+        args: [acpScript],
+        env: {},
+        custom_models: [],
+      },
+      kilnHome,
+      cancelTimeoutMs: 1_500,
+    });
+
+    try {
+      // 1. Codex thread/resume keeps cumulative baseline so turn 2 bills only delta (1000, not 2000!)
+      const codexResumedRef = await codexBackend.start({
+        runId: "run-codex-r2",
+        taskId: "t-resume",
+        role: "reviewer",
+        agent: "codex",
+        model: "gpt-5.4",
+        cwd,
+        prompt: "resume review",
+        freshContext: true,
+        persistSession: true,
+        resumeSession: { providerSessionId: "thread-codex-1" },
+      });
+      const codexEvs = await collectAllEvents(codexBackend, codexResumedRef);
+      const codexUsage = codexEvs.find((e) => e.kind === "usage");
+      expect(codexUsage).toMatchObject({
+        inputTokens: 1000,
+        cachedInputTokens: 400,
+        outputTokens: 150,
+      });
+      const codexRecords = fs
+        .readFileSync(codexLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { type: string });
+      expect(codexRecords.some((r) => r.type === "thread_resume")).toBe(true);
+
+      // 1b. Codex thread/resume with partial `last: { totalTokens }` without priorCumulativeUsage does not zero out billing
+      const codexPartialRef = await codexBackend.start({
+        runId: "run-codex-partial",
+        taskId: "t-resume",
+        role: "reviewer",
+        agent: "codex",
+        model: "gpt-5.4",
+        cwd,
+        prompt: "PARTIAL_LAST_RESUME",
+        freshContext: true,
+        persistSession: true,
+        resumeSession: { providerSessionId: "thread-codex-1" },
+      });
+      const partialEvs = await collectAllEvents(codexBackend, codexPartialRef);
+      const partialUsage = partialEvs.find((e) => e.kind === "usage");
+      expect(partialUsage).toMatchObject({
+        inputTokens: 1000,
+        outputTokens: 150,
+      });
+
+      // 1c. Codex thread/resume omitting `last` uses priorCumulativeUsage cleanly (exact delta, no double billing)
+      const codexOmitLastRef = await codexBackend.start({
+        runId: "run-codex-omit-last",
+        taskId: "t-resume",
+        role: "reviewer",
+        agent: "codex",
+        model: "gpt-5.4",
+        cwd,
+        prompt: "OMIT_LAST_RESUME",
+        freshContext: true,
+        persistSession: true,
+        resumeSession: {
+          providerSessionId: "thread-codex-1",
+          priorCumulativeUsage: {
+            inputTokens: 1000,
+            cachedReadTokens: 400,
+            cacheWriteTokens: 0,
+            outputTokens: 150,
+            reasoningTokens: 30,
+          },
+        },
+      });
+      const omitLastEvs = await collectAllEvents(codexBackend, codexOmitLastRef);
+      const omitLastUsage = omitLastEvs.find((e) => e.kind === "usage");
+      expect(omitLastUsage).toMatchObject({
+        inputTokens: 1000,
+        cachedInputTokens: 400,
+        outputTokens: 150,
+      });
+
+      // 2. Pi persistSession=true uses --session-dir even on freshContext=true, and resumeSession uses --session
+      const piSessionFile = path.join(cwd, "pi-session-r1.jsonl");
+      fs.writeFileSync(piSessionFile, "{}\n", "utf8");
+      const piRef1 = await piBackend.start({
+        runId: "run-pi-r1",
+        taskId: "t-resume",
+        role: "worker",
+        agent: "pi",
+        model: "magpie/group/fast",
+        cwd,
+        prompt: "persist round 1",
+        freshContext: true,
+        persistSession: true,
+      });
+      await collectAllEvents(piBackend, piRef1);
+      const piRef2 = await piBackend.start({
+        runId: "run-pi-r2",
+        taskId: "t-resume",
+        role: "worker",
+        agent: "pi",
+        model: "magpie/group/fast",
+        cwd,
+        prompt: "resume round 2",
+        freshContext: false,
+        persistSession: true,
+        resumeSession: { providerSessionPath: piSessionFile },
+      });
+      await collectAllEvents(piBackend, piRef2);
+      const piLogs = fs
+        .readFileSync(piLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { argv: string[] });
+      expect(piLogs[0]!.argv).toContain("--session-dir");
+      expect(piLogs[0]!.argv).not.toContain("--no-session");
+      expect(piLogs[1]!.argv).toContain("--session");
+      expect(piLogs[1]!.argv).toContain(piSessionFile);
+
+      await expect(
+        piBackend.start({
+          runId: "run-pi-missing",
+          taskId: "t-resume",
+          role: "worker",
+          agent: "pi",
+          model: "magpie/group/fast",
+          cwd,
+          prompt: "missing session file",
+          freshContext: false,
+          resumeSession: { providerSessionPath: path.join(cwd, "missing.jsonl") },
+        }),
+      ).rejects.toBeInstanceOf(SessionResumeUnavailableError);
+
+      // 3. ClaudeDirectBackend passes --resume <id> on cold start with resumeSession
+      const claudeRef = await claudeBackend.start({
+        runId: "run-claude-r2",
+        taskId: "t-resume",
+        role: "worker",
+        agent: "claude",
+        model: "claude-sonnet-4-6",
+        cwd,
+        prompt: "resume claude",
+        freshContext: false,
+        resumeSession: { providerSessionId: "claude-native-42" },
+      });
+      await collectAllEvents(claudeBackend, claudeRef);
+      const claudeLogs = fs
+        .readFileSync(claudeLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { argv: string[] });
+      expect(claudeLogs[0]!.argv).toContain("--resume");
+      expect(claudeLogs[0]!.argv).toContain("claude-native-42");
+
+      // 3b. ClaudeDirectBackend throws SessionResumeUnavailableError when --resume fails before system/init
+      await expect(
+        claudeBackend.start({
+          runId: "run-claude-missing",
+          taskId: "t-resume",
+          role: "worker",
+          agent: "claude",
+          model: "claude-sonnet-4-6",
+          cwd,
+          prompt: "missing claude session",
+          freshContext: false,
+          resumeSession: { providerSessionId: "missing-session" },
+        }),
+      ).rejects.toBeInstanceOf(SessionResumeUnavailableError);
+
+      // 3c. ClaudeDirectBackend unlocks --resume immediately when non-error result arrives directly
+      const claudeResultOnlyRef = await claudeBackend.start({
+        runId: "run-claude-result-only",
+        taskId: "t-resume",
+        role: "worker",
+        agent: "claude",
+        model: "claude-sonnet-4-6",
+        cwd,
+        prompt: "RESULT_ONLY_RESUME",
+        freshContext: false,
+        resumeSession: { providerSessionId: "claude-native-42" },
+      });
+      const claudeResultEvs = await collectAllEvents(claudeBackend, claudeResultOnlyRef);
+      expect(claudeResultEvs.some((e) => e.kind === "exit" && e.reason === "completed")).toBe(true);
+
+      // 4. AcpBackend throws SessionResumeUnavailableError when agent lacks session/resume & loadSession
+      await expect(
+        acpBackend.start({
+          runId: "run-acp-unsupported",
+          taskId: "t-resume",
+          role: "worker",
+          agent: "agy",
+          model: "gemini-3-flash",
+          cwd,
+          prompt: "try resume",
+          freshContext: false,
+          resumeSession: { providerSessionId: "acp-native-1" },
+        }),
+      ).rejects.toBeInstanceOf(SessionResumeUnavailableError);
+
+      // 5. Calling cancel() on idle warm sessions closes child processes across real CLI adapters
+      await codexBackend.cancel(codexOmitLastRef);
+      await piBackend.cancel(piRef2);
+      await claudeBackend.cancel(claudeRef);
+      await claudeBackend.cancel(claudeResultOnlyRef);
+      expect((await codexBackend.probe(codexOmitLastRef)).alive).toBe(false);
+      expect((await piBackend.probe(piRef2)).alive).toBe(false);
+      expect((await claudeBackend.probe(claudeRef)).alive).toBe(false);
+      expect((await claudeBackend.probe(claudeResultOnlyRef)).alive).toBe(false);
+    } finally {
+      await codexBackend.dispose();
+      await piBackend.dispose();
+      await claudeBackend.dispose();
+      await acpBackend.dispose();
+      rmDirSafe(cwd);
+      rmDirSafe(kilnHome);
     }
   });
 });

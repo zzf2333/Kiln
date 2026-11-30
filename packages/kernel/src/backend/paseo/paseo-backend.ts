@@ -80,6 +80,7 @@ const PROVIDER_FALLBACK_CAPABILITIES: Readonly<Record<string, BackendCapabilitie
     mcpInjection: true,
     usageCacheBreakdown: true,
     interrupt: true,
+    readOnlySandbox: false,
   },
   claude: {
     interactiveChat: true,
@@ -87,6 +88,7 @@ const PROVIDER_FALLBACK_CAPABILITIES: Readonly<Record<string, BackendCapabilitie
     mcpInjection: true,
     usageCacheBreakdown: true,
     interrupt: true,
+    readOnlySandbox: false,
   },
   opencode: {
     interactiveChat: true,
@@ -94,6 +96,7 @@ const PROVIDER_FALLBACK_CAPABILITIES: Readonly<Record<string, BackendCapabilitie
     mcpInjection: true,
     usageCacheBreakdown: true,
     interrupt: true,
+    readOnlySandbox: false,
   },
   pi: {
     interactiveChat: true,
@@ -101,6 +104,7 @@ const PROVIDER_FALLBACK_CAPABILITIES: Readonly<Record<string, BackendCapabilitie
     mcpInjection: false,
     usageCacheBreakdown: true,
     interrupt: true,
+    readOnlySandbox: false,
   },
   antigravity: {
     interactiveChat: true,
@@ -108,6 +112,7 @@ const PROVIDER_FALLBACK_CAPABILITIES: Readonly<Record<string, BackendCapabilitie
     mcpInjection: false,
     usageCacheBreakdown: false,
     interrupt: true,
+    readOnlySandbox: false,
   },
 };
 
@@ -117,6 +122,7 @@ const UNKNOWN_PROVIDER_CAPABILITIES: BackendCapabilities = {
   mcpInjection: false,
   usageCacheBreakdown: false,
   interrupt: true,
+  readOnlySandbox: false,
 };
 
 interface TurnState {
@@ -928,6 +934,7 @@ export class PaseoBackend implements ExecutionBackend {
       mcpInjection: cached ? cached.supportsMcpServers : base.mcpInjection,
       usageCacheBreakdown: base.usageCacheBreakdown,
       interrupt: base.interrupt,
+      readOnlySandbox: base.readOnlySandbox,
     };
   }
 

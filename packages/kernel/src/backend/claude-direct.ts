@@ -21,6 +21,7 @@ import {
   type SpawnProcessFn,
 } from "./stdio-rpc.js";
 import {
+  SessionResumeUnavailableError,
   assertRoleAgentEligible,
   isReadOnlyRole,
   type ApprovalHandler,
@@ -99,6 +100,11 @@ interface ClaudeSessionState {
   status: "running" | "idle" | "closed";
   turnSeq: number;
   currentTurn: ClaudeTurnState | null;
+  pendingResumeHandshake?: {
+    resolve: () => void;
+    reject: (err: Error) => void;
+  } | null;
+  boundEmitted?: boolean;
 }
 
 function buildProcessEnv(
@@ -332,6 +338,11 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
             const detail =
               info.error?.message ??
               `Claude CLI exited before emitting result (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})${info.stderr ? `: ${info.stderr}` : ""}`;
+            if (session.pendingResumeHandshake) {
+              const hs = session.pendingResumeHandshake;
+              session.pendingResumeHandshake = null;
+              hs.reject(new SessionResumeUnavailableError(this.provider.id, detail));
+            }
             session.status = "closed";
             this.removeTempMcpConfig(session.mcpConfigPath);
             session.mcpConfigPath = null;
@@ -353,6 +364,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
       resolveCliBinary(command, { env, ...(this.probeOptions ?? {}) }) ?? command;
 
     const mcpConfigPath = this.writeTempMcpConfig(runSpec);
+    const resumeId = runSpec.resumeSession?.providerSessionId?.trim() || null;
     const sessionId = `claude-${randomUUID()}`;
     const sessionRef: SessionRef = {
       backendId: this.backendId,
@@ -360,12 +372,13 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
       meta: {
         agent: this.provider.id,
         modeId: isReadOnly ? "plan" : "acceptEdits",
+        ...(resumeId ? { providerSessionId: resumeId } : {}),
       },
     };
 
     const session: ClaudeSessionState = {
       sessionId,
-      providerSessionId: null,
+      providerSessionId: resumeId,
       sessionRef,
       proc: null as unknown as StdioRpcProcess,
       runSpec: {
@@ -386,8 +399,44 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
       currentTurn: null,
     };
 
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const args = this.buildArgs(runSpec, isReadOnly, mcpConfigPath, null);
+      let resumeHandshakePromise: Promise<void> | null = null;
+      if (resumeId) {
+        resumeHandshakePromise = new Promise<void>((resolve, reject) => {
+          session.pendingResumeHandshake = {
+            resolve: () => {
+              if (resumeTimer) {
+                clearTimeout(resumeTimer);
+                resumeTimer = null;
+              }
+              resolve();
+            },
+            reject: (err) => {
+              if (resumeTimer) {
+                clearTimeout(resumeTimer);
+                resumeTimer = null;
+              }
+              reject(err);
+            },
+          };
+          resumeTimer = setTimeout(() => {
+            if (session.pendingResumeHandshake) {
+              const hs = session.pendingResumeHandshake;
+              session.pendingResumeHandshake = null;
+              hs.reject(
+                new SessionResumeUnavailableError(
+                  this.provider.id,
+                  `Timed out waiting for Claude --resume "${resumeId}" initialization`,
+                ),
+              );
+            }
+          }, 15_000);
+          resumeTimer.unref?.();
+        });
+      }
+
+      const args = this.buildArgs(runSpec, isReadOnly, mcpConfigPath, resumeId);
       session.proc = this.spawnClaudeProcess(session, resolvedCommand, args, env);
       this.sessions.set(sessionId, session);
 
@@ -399,8 +448,26 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
         type: "user",
         message: { role: "user", content: initialPrompt },
       });
+      if (resumeHandshakePromise) {
+        await resumeHandshakePromise;
+      }
+      if (resumeId && !session.boundEmitted) {
+        session.boundEmitted = true;
+        turn.queue.push({
+          kind: "session_bound",
+          at: new Date().toISOString(),
+          providerSessionId: session.providerSessionId ?? resumeId,
+        });
+      }
       void turn;
     } catch (err) {
+      if (resumeTimer) {
+        clearTimeout(resumeTimer);
+        resumeTimer = null;
+      }
+      if (session.pendingResumeHandshake) {
+        session.pendingResumeHandshake = null;
+      }
       this.sessions.delete(sessionId);
       this.removeTempMcpConfig(mcpConfigPath);
       await session.proc?.close?.().catch(() => {});
@@ -471,9 +538,10 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     const session = this.requireSession(sessionRef);
     const turn = session.currentTurn;
     if (!turn || turn.queue.isFinished()) {
-      if (session.status === "running") {
-        session.status = "idle";
-      }
+      session.status = "closed";
+      this.removeTempMcpConfig(session.mcpConfigPath);
+      session.mcpConfigPath = null;
+      await session.proc.close().catch(() => {});
       return;
     }
 
@@ -519,6 +587,11 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
           clearTimeout(turn.cancelTimer);
           turn.cancelTimer = null;
         }
+        if (session.pendingResumeHandshake) {
+          const hs = session.pendingResumeHandshake;
+          session.pendingResumeHandshake = null;
+          hs.reject(new SessionResumeUnavailableError(this.provider.id, "Backend disposed"));
+        }
         if (turn && !turn.queue.isFinished()) {
           turn.cancelling = true;
           turn.queue.emitExit("cancelled", "Backend disposed");
@@ -554,6 +627,11 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     const at = new Date().toISOString();
 
     if (type === "system") {
+      if (session.pendingResumeHandshake) {
+        const hs = session.pendingResumeHandshake;
+        session.pendingResumeHandshake = null;
+        hs.resolve();
+      }
       const sid = typeof msg.session_id === "string" ? msg.session_id.trim() : "";
       if (sid && sid !== session.providerSessionId) {
         session.providerSessionId = sid;
@@ -561,6 +639,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
           ...(session.sessionRef.meta ?? {}),
           providerSessionId: sid,
         };
+        session.boundEmitted = true;
         turn.queue.push({
           kind: "session_bound",
           at,
@@ -571,6 +650,11 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     }
 
     if (type === "assistant") {
+      if (session.pendingResumeHandshake) {
+        const hs = session.pendingResumeHandshake;
+        session.pendingResumeHandshake = null;
+        hs.resolve();
+      }
       const message = msg.message as { content?: unknown } | undefined;
       const blocks = Array.isArray(message?.content) ? message.content : [];
       for (const block of blocks) {
@@ -683,6 +767,12 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
             : Array.isArray(msg.errors) && msg.errors.length > 0
               ? String(msg.errors[0])
               : "Claude turn failed";
+        if (session.pendingResumeHandshake) {
+          const hs = session.pendingResumeHandshake;
+          session.pendingResumeHandshake = null;
+          hs.reject(new SessionResumeUnavailableError(this.provider.id, errDetail));
+          return;
+        }
         if (isRateLimitMessage(errDetail)) {
           const retryAfterSec = extractRetryAfterSec(errDetail);
           const until = this.healthTracker?.recordRateLimit(this.provider.id, {
@@ -703,6 +793,11 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
         return;
       }
 
+      if (session.pendingResumeHandshake) {
+        const hs = session.pendingResumeHandshake;
+        session.pendingResumeHandshake = null;
+        hs.resolve();
+      }
       session.status = "idle";
       turn.queue.emitExit("completed");
     }

@@ -24,6 +24,7 @@ import {
   type SpawnProcessFn,
 } from "./stdio-rpc.js";
 import {
+  SessionResumeUnavailableError,
   assertRoleAgentEligible,
   isReadOnlyRole,
   selectSafeModeId,
@@ -328,6 +329,7 @@ interface CodexSessionState {
   threadId: string;
   mountedMcpNames: Set<string>;
   usageState: ProviderUsageNormalizerState;
+  resumedBaselinePending: boolean;
   status: "running" | "idle" | "closed";
   turnSeq: number;
   currentTurn: CodexTurnState | null;
@@ -964,6 +966,7 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
       threadId: "",
       mountedMcpNames,
       usageState: createProviderUsageNormalizerState(),
+      resumedBaselinePending: Boolean(runSpec.resumeSession?.providerSessionId?.trim()),
       status: "running",
       turnSeq: 0,
       currentTurn: null,
@@ -981,26 +984,57 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
       );
       proc.send({ method: "initialized" });
 
-      const threadRes = (await proc.request(
-        "thread/start",
-        {
-          cwd: runSpec.cwd,
-          model: runSpec.model,
-          approvalPolicy: GRANULAR_APPROVAL_POLICY,
-          sandbox: isReadOnly ? "read-only" : "workspace-write",
-          ephemeral: false,
-          ...(Object.keys(mcpServersConfig).length > 0
-            ? { config: { mcp_servers: mcpServersConfig } }
-            : {}),
-        },
-        { includeJsonRpcField: false, timeoutMs: this.rpcTimeoutMs },
-      )) as { thread?: { id?: string; path?: string | null } };
+      const resumeThreadId = runSpec.resumeSession?.providerSessionId?.trim() || undefined;
+      let threadRes: { thread?: { id?: string; path?: string | null } };
+      if (resumeThreadId) {
+        try {
+          threadRes = (await proc.request(
+            "thread/resume",
+            {
+              threadId: resumeThreadId,
+              cwd: runSpec.cwd,
+              model: runSpec.model,
+              approvalPolicy: GRANULAR_APPROVAL_POLICY,
+              sandbox: isReadOnly ? "read-only" : "workspace-write",
+              excludeTurns: true,
+              ...(Object.keys(mcpServersConfig).length > 0
+                ? { config: { mcp_servers: mcpServersConfig } }
+                : {}),
+            },
+            { includeJsonRpcField: false, timeoutMs: this.rpcTimeoutMs },
+          )) as { thread?: { id?: string; path?: string | null } };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new SessionResumeUnavailableError(this.provider.id, `thread/resume failed: ${msg}`);
+        }
+        if (!threadRes?.thread?.id?.trim()) {
+          throw new SessionResumeUnavailableError(
+            this.provider.id,
+            "thread/resume did not return thread.id",
+          );
+        }
+      } else {
+        threadRes = (await proc.request(
+          "thread/start",
+          {
+            cwd: runSpec.cwd,
+            model: runSpec.model,
+            approvalPolicy: GRANULAR_APPROVAL_POLICY,
+            sandbox: isReadOnly ? "read-only" : "workspace-write",
+            ephemeral: false,
+            ...(Object.keys(mcpServersConfig).length > 0
+              ? { config: { mcp_servers: mcpServersConfig } }
+              : {}),
+          },
+          { includeJsonRpcField: false, timeoutMs: this.rpcTimeoutMs },
+        )) as { thread?: { id?: string; path?: string | null } };
+      }
 
       const threadId = threadRes?.thread?.id?.trim();
       const threadPath =
-        typeof threadRes?.thread?.path === "string" && threadRes.thread.path.trim().length > 0
+        (typeof threadRes?.thread?.path === "string" && threadRes.thread.path.trim().length > 0
           ? threadRes.thread.path.trim()
-          : undefined;
+          : undefined) ?? runSpec.resumeSession?.providerSessionPath?.trim();
       if (!threadId) {
         throw new Error("Codex app-server thread/start did not return thread.id");
       }
@@ -1118,9 +1152,8 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
     const session = this.requireSession(sessionRef);
     const turn = session.currentTurn;
     if (!turn || turn.queue.isFinished()) {
-      if (session.status === "running") {
-        session.status = "idle";
-      }
+      session.status = "closed";
+      await session.proc.close().catch(() => {});
       return;
     }
 
@@ -1236,14 +1269,111 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
     }
 
     const turn = session.currentTurn;
-    if (!turn || turn.queue.isFinished()) {
-      return;
-    }
-
     const params = (msg.params && typeof msg.params === "object" ? msg.params : {}) as Record<
       string,
       unknown
     >;
+
+    if (method === "thread/tokenUsage/updated") {
+      const tokenUsage = (
+        params.tokenUsage && typeof params.tokenUsage === "object" ? params.tokenUsage : params
+      ) as Record<string, unknown>;
+      const total = tokenUsage.total as Record<string, unknown> | undefined;
+      const lastObj = tokenUsage.last as Record<string, unknown> | undefined;
+
+      // Calibrate cumulative thread baseline after thread/resume so prior turns are never double-billed.
+      if (session.resumedBaselinePending && session.usageState.lastCumulative === null && total) {
+        const readNum = (obj: Record<string, unknown> | undefined, key: string): number =>
+          obj && typeof obj[key] === "number" && Number.isFinite(obj[key])
+            ? Math.max(0, Math.trunc(obj[key]))
+            : 0;
+        const hasFiniteNum = (obj: Record<string, unknown> | undefined, key: string): boolean =>
+          Boolean(obj && typeof obj[key] === "number" && Number.isFinite(obj[key]));
+        const totIn = readNum(total, "inputTokens");
+        const totCached = readNum(total, "cachedInputTokens");
+        const totCacheW = readNum(total, "cacheWriteInputTokens");
+        const totOut = readNum(total, "outputTokens");
+        const totReason = readNum(total, "reasoningOutputTokens");
+        if (!turn || turn.queue.isFinished()) {
+          session.usageState.lastCumulative = {
+            inputTokens: totIn,
+            cachedReadTokens: totCached,
+            cacheWriteTokens: totCacheW,
+            outputTokens: totOut,
+            reasoningTokens: totReason,
+          };
+          session.resumedBaselinePending = false;
+          return;
+        }
+        const hasExplicitLastBreakdown =
+          lastObj !== undefined &&
+          typeof lastObj === "object" &&
+          hasFiniteNum(lastObj, "inputTokens") &&
+          hasFiniteNum(lastObj, "outputTokens");
+        if (hasExplicitLastBreakdown) {
+          session.usageState.lastCumulative = {
+            inputTokens: Math.max(0, totIn - readNum(lastObj, "inputTokens")),
+            cachedReadTokens: Math.max(0, totCached - readNum(lastObj, "cachedInputTokens")),
+            cacheWriteTokens: Math.max(0, totCacheW - readNum(lastObj, "cacheWriteInputTokens")),
+            outputTokens: Math.max(0, totOut - readNum(lastObj, "outputTokens")),
+            reasoningTokens: Math.max(0, totReason - readNum(lastObj, "reasoningOutputTokens")),
+          };
+          session.resumedBaselinePending = false;
+        } else {
+          const prior = session.runSpec.resumeSession?.priorCumulativeUsage;
+          if (prior && totIn >= prior.inputTokens && totOut >= prior.outputTokens) {
+            session.usageState.lastCumulative = {
+              inputTokens: prior.inputTokens,
+              cachedReadTokens: Math.min(totCached, prior.cachedReadTokens),
+              cacheWriteTokens: Math.min(totCacheW, prior.cacheWriteTokens),
+              outputTokens: prior.outputTokens,
+              reasoningTokens: Math.min(totReason, prior.reasoningTokens),
+            };
+          } else if (
+            lastObj &&
+            typeof lastObj === "object" &&
+            hasFiniteNum(lastObj, "totalTokens")
+          ) {
+            const lastTotal = readNum(lastObj, "totalTokens");
+            const totCore = totIn + totOut;
+            if (totCore <= lastTotal) {
+              session.usageState.lastCumulative = {
+                inputTokens: 0,
+                cachedReadTokens: 0,
+                cacheWriteTokens: 0,
+                outputTokens: 0,
+                reasoningTokens: 0,
+              };
+            } else {
+              // Scale historical baseline so remaining (total - baseline) matches last.totalTokens.
+              const priorRatio = Math.max(0, Math.min(1, (totCore - lastTotal) / totCore));
+              session.usageState.lastCumulative = {
+                inputTokens: Math.round(totIn * priorRatio),
+                cachedReadTokens: Math.round(totCached * priorRatio),
+                cacheWriteTokens: Math.round(totCacheW * priorRatio),
+                outputTokens: Math.round(totOut * priorRatio),
+                reasoningTokens: Math.round(totReason * priorRatio),
+              };
+            }
+          } else {
+            // Fail-closed against double billing prior resumed turns when no delta info is present.
+            session.usageState.lastCumulative = {
+              inputTokens: totIn,
+              cachedReadTokens: totCached,
+              cacheWriteTokens: totCacheW,
+              outputTokens: totOut,
+              reasoningTokens: totReason,
+            };
+          }
+          session.resumedBaselinePending = false;
+        }
+      }
+    }
+
+    if (!turn || turn.queue.isFinished()) {
+      return;
+    }
+
     const at = new Date().toISOString();
 
     switch (method) {

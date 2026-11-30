@@ -41,6 +41,7 @@ import {
   type SpawnProcessFn,
 } from "../stdio-rpc.js";
 import {
+  SessionResumeUnavailableError,
   assertRoleAgentEligible,
   isFullAccessMode,
   isReadOnlyRole,
@@ -1017,16 +1018,64 @@ export class AcpBackend implements ProviderTelemetryBackend {
         env: Object.entries(spec.env ?? {}).map(([name, value]) => ({ name, value })),
       }));
 
-      const newSessionRes = (await agentCtx.request(
-        "session/new",
-        {
-          cwd: runSpec.cwd,
-          mcpServers,
-        },
-        this.requestOpts(this.rpcTimeoutMs),
-      )) as ExtendedNewSessionResponse;
+      const resumeSessionId = runSpec.resumeSession?.providerSessionId?.trim();
+      let newSessionRes: ExtendedNewSessionResponse;
+      let providerSessionId: string | undefined;
 
-      const providerSessionId = newSessionRes.sessionId?.trim();
+      if (resumeSessionId) {
+        const agentCaps = initRes.agentCapabilities as
+          | { loadSession?: boolean; sessionCapabilities?: { resume?: unknown } }
+          | undefined;
+        const supportsResume = Boolean(agentCaps?.sessionCapabilities?.resume);
+        const supportsLoad = agentCaps?.loadSession === true;
+        if (!supportsResume && !supportsLoad) {
+          throw new SessionResumeUnavailableError(
+            this.provider.id,
+            "ACP agent does not advertise session/resume or loadSession capability",
+          );
+        }
+        try {
+          if (supportsResume) {
+            newSessionRes = (await agentCtx.request(
+              "session/resume",
+              {
+                sessionId: resumeSessionId,
+                cwd: runSpec.cwd,
+                mcpServers,
+              },
+              this.requestOpts(this.rpcTimeoutMs),
+            )) as ExtendedNewSessionResponse;
+          } else {
+            newSessionRes = (await agentCtx.request(
+              "session/load",
+              {
+                sessionId: resumeSessionId,
+                cwd: runSpec.cwd,
+                mcpServers,
+              },
+              this.requestOpts(this.rpcTimeoutMs),
+            )) as ExtendedNewSessionResponse;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new SessionResumeUnavailableError(
+            this.provider.id,
+            `ACP session restore failed: ${msg}`,
+          );
+        }
+        providerSessionId = newSessionRes?.sessionId?.trim() || resumeSessionId;
+      } else {
+        newSessionRes = (await agentCtx.request(
+          "session/new",
+          {
+            cwd: runSpec.cwd,
+            mcpServers,
+          },
+          this.requestOpts(this.rpcTimeoutMs),
+        )) as ExtendedNewSessionResponse;
+        providerSessionId = newSessionRes.sessionId?.trim();
+      }
+
       if (!providerSessionId) {
         throw new Error(`ACP agent "${this.provider.id}" session/new returned empty sessionId`);
       }
@@ -1139,9 +1188,9 @@ export class AcpBackend implements ProviderTelemetryBackend {
     const session = this.requireSession(sessionRef);
     const turn = session.currentTurn;
     if (!turn || turn.queue.isFinished()) {
-      if (session.status === "running") {
-        session.status = "idle";
-      }
+      session.status = "closed";
+      session.exited = true;
+      await this.closeChild(session.child, session.connection).catch(() => {});
       return;
     }
 

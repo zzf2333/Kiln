@@ -925,6 +925,7 @@ describe("PaseoBackend V1: provider discovery, models, capabilities & mode selec
       mcpInjection: true,
       usageCacheBreakdown: true,
       interrupt: true,
+      readOnlySandbox: false,
     });
     expect(codex.modes.map((m) => ({ id: m.id, isFullAccess: Boolean(m.isFullAccess) }))).toEqual([
       { id: "auto", isFullAccess: false },
@@ -939,6 +940,7 @@ describe("PaseoBackend V1: provider discovery, models, capabilities & mode selec
       mcpInjection: false,
       usageCacheBreakdown: true,
       interrupt: true,
+      readOnlySandbox: false,
     });
     expect(pi.modes).toEqual([]);
 

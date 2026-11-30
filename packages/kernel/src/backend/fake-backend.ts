@@ -395,10 +395,14 @@ export class FakeBackend implements ExecutionBackend {
     const specCopy = cloneRunSpec(runSpec);
     this.recordedSpecs.push(specCopy);
 
+    const resumeSid = runSpec.resumeSession?.providerSessionId?.trim();
+    const resumeSpath = runSpec.resumeSession?.providerSessionPath?.trim();
     const sessionId = `${this.backendId}-session-${++this.sessionSeq}`;
     const meta: Record<string, string> = {
       agent: runSpec.agent,
       ...(selectedModeId !== undefined ? { modeId: selectedModeId } : {}),
+      ...(resumeSid ? { providerSessionId: resumeSid } : {}),
+      ...(resumeSpath ? { providerSessionPath: resumeSpath } : {}),
     };
 
     const sessionRef: SessionRef = {
@@ -628,6 +632,17 @@ export class FakeBackend implements ExecutionBackend {
       abortController,
       completionPromise,
     };
+
+    if (turnNumber === 1 && session.sessionRef.meta?.providerSessionId) {
+      this.pushEvent(turn, {
+        kind: "session_bound",
+        at: new Date().toISOString(),
+        providerSessionId: session.sessionRef.meta.providerSessionId,
+        ...(session.sessionRef.meta.providerSessionPath !== undefined
+          ? { providerSessionPath: session.sessionRef.meta.providerSessionPath }
+          : {}),
+      });
+    }
 
     session.currentTurn = turn;
     session.status = "running";
