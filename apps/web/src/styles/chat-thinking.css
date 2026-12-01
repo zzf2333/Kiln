@@ -1,15 +1,34 @@
+:root {
+  --kiln-heat-base: #b8bcc5;
+  --kiln-heat-mid: #e09b6b;
+  --kiln-heat-peak: #ffe6c7;
+}
+
+:root[data-theme="light"] {
+  --kiln-heat-base: #464b57;
+  --kiln-heat-mid: #9e5325;
+  --kiln-heat-peak: #c96a28;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --kiln-heat-base: #464b57;
+    --kiln-heat-mid: #9e5325;
+    --kiln-heat-peak: #c96a28;
+  }
+}
+
 @layer components {
   .worklog.is-live {
     position: relative;
-    border-color: rgba(200, 135, 90, 0.28);
-    overflow: hidden;
+    border-color: rgba(200, 135, 90, 0.24);
     transition:
       max-width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
       border-color 0.2s var(--ease);
   }
 
   .worklog.is-live.is-hearth-compact {
-    max-width: min(420px, 100%);
+    max-width: min(430px, 100%);
   }
 
   .worklog.is-live.is-hearth-expanded {
@@ -20,88 +39,164 @@
     border-bottom: none;
   }
 
-  .worklog.is-live::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 1.5px;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      var(--ember-1) 25%,
-      var(--ember-3) 50%,
-      var(--ember-1) 75%,
-      transparent 100%
-    );
-    background-size: 200% 100%;
-    animation: kiln-hearth-sweep 2.4s linear infinite;
-    pointer-events: none;
-  }
-
   .worklog-live-title-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     min-width: 0;
   }
 
   .worklog-live-title {
     color: var(--t1);
+    font-size: 13px;
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
+  .is-heat-text {
+    background: linear-gradient(
+      90deg,
+      var(--kiln-heat-base) 0%,
+      var(--kiln-heat-base) 34%,
+      var(--kiln-heat-mid) 45%,
+      var(--kiln-heat-peak) 50%,
+      var(--kiln-heat-mid) 55%,
+      var(--kiln-heat-base) 66%,
+      var(--kiln-heat-base) 100%
+    );
+    background-size: 240% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent !important;
+    animation: kiln-heat-text-flow 2.2s linear infinite;
+  }
+
+  /* 右侧指标组：双色区分（步数窑火铜 + 读秒冷银灰）与像素级基线对齐 */
   .worklog-live-meta {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
     flex-shrink: 0;
-    font-size: 11.5px;
-    color: var(--t3);
+    line-height: 1;
     font-variant-numeric: tabular-nums;
   }
 
+  .worklog-meta-steps,
   .worklog-live-timer {
-    color: var(--t3);
+    display: inline-flex;
+    align-items: baseline;
+    gap: 2.5px;
+    line-height: 1;
   }
 
+  .worklog-meta-steps .worklog-meta-num {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--acc-2);
+    line-height: 1;
+  }
+
+  .worklog-meta-steps .worklog-meta-unit {
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--t3);
+    line-height: 1;
+  }
+
+  .worklog-meta-sep {
+    width: 1px;
+    height: 11px;
+    background: var(--line-2);
+    flex-shrink: 0;
+  }
+
+  .worklog-live-timer {
+    min-width: 28px;
+    justify-content: flex-end;
+  }
+
+  .worklog-live-timer .worklog-meta-num {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--t2);
+    line-height: 1;
+  }
+
+  .worklog-live-timer .worklog-meta-unit {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--t3);
+    line-height: 1;
+  }
+
+  /* 顶部：22x22 紧裁切饱满版「窑火炉芯」 */
   .kiln-hearth-svg {
-    width: 17px;
-    height: 17px;
+    width: 22px;
+    height: 22px;
     flex-shrink: 0;
     overflow: visible;
+    filter: drop-shadow(0 0 4px rgba(234, 106, 26, 0.28));
+  }
+
+  .kiln-hearth-glow {
+    fill: rgba(234, 106, 26, 0.14);
+    animation: kiln-hearth-glow-pulse 1.3s ease-in-out infinite alternate;
   }
 
   .kiln-hearth-arch {
     stroke: var(--acc);
     stroke-width: 1.9;
     stroke-linecap: round;
-    opacity: 0.88;
+    stroke-linejoin: round;
   }
 
   .kiln-hearth-flame-outer {
-    fill: var(--ember-2);
-    transform-origin: 12px 17px;
-    animation: kiln-flame-breathe 1.35s ease-in-out infinite alternate;
+    transform-origin: 12px 19.5px;
+    animation: kiln-flame-outer-sway 1.15s ease-in-out infinite alternate;
+  }
+
+  .kiln-hearth-flame-mid {
+    fill: #f59e0b;
+    transform-origin: 12px 19.5px;
+    animation: kiln-flame-mid-sway 0.82s ease-in-out infinite alternate;
   }
 
   .kiln-hearth-flame-core {
-    fill: var(--ember-3);
-    transform-origin: 12px 17px;
-    animation: kiln-flame-core 0.9s ease-in-out infinite alternate;
+    fill: #fff7dc;
+    transform-origin: 12px 19.5px;
+    animation: kiln-flame-core-pulse 0.62s ease-in-out infinite alternate;
   }
 
   .kiln-hearth-spark {
-    fill: var(--ember-3);
-    animation: kiln-spark-rise 1.7s ease-out infinite;
+    fill: #fde68a;
+    animation: kiln-spark-rise 1.5s ease-out infinite;
   }
 
+  /* 下方步骤轨：最新活跃步 14x14 燃烧小火苗，历史步退火静默 */
   .worklog.is-live .worklog-item {
+    padding-left: 19px;
     animation: kiln-step-in 0.18s ease-out;
+  }
+
+  .worklog.is-live .worklog-item::before {
+    left: 5px;
+    top: 14px;
+  }
+
+  .worklog.is-live .worklog-node {
+    left: 2px;
+    top: 6px;
+    width: 6.5px;
+    height: 6.5px;
+  }
+
+  .worklog.is-live .worklog-item.is-settled > .worklog-node {
+    opacity: 0.6;
   }
 
   .worklog.is-live .worklog-item.is-settled .worklog-detail {
@@ -109,60 +204,101 @@
   }
 
   .worklog.is-live .worklog-item.is-active .worklog-detail {
-    color: var(--t1);
+    font-weight: 500;
   }
 
-  .worklog.is-live .worklog-item.is-active > .worklog-node {
-    background: var(--ember-3);
-    box-shadow: 0 0 0 3px rgba(200, 135, 90, 0.24);
-    animation: kiln-node-pulse 1.2s ease-in-out infinite alternate;
+  .kiln-step-flame-svg {
+    position: absolute;
+    left: -1.5px;
+    top: 2px;
+    width: 14px;
+    height: 14px;
+    overflow: visible;
+    pointer-events: none;
+    filter: drop-shadow(0 0 4px rgba(245, 158, 11, 0.48));
   }
 
-  @keyframes kiln-hearth-sweep {
+  .kiln-step-flame-outer {
+    fill: #ea6a1a;
+    transform-origin: 7px 12px;
+    animation: kiln-step-flame-flicker 0.85s ease-in-out infinite alternate;
+  }
+
+  .kiln-step-flame-core {
+    fill: #fde68a;
+    transform-origin: 7px 12px;
+    animation: kiln-flame-core-pulse 0.6s ease-in-out infinite alternate;
+  }
+
+  @keyframes kiln-heat-text-flow {
     from {
-      background-position: 130% 0;
+      background-position: 120% 0;
     }
     to {
-      background-position: -70% 0;
+      background-position: -120% 0;
     }
   }
 
-  @keyframes kiln-flame-breathe {
+  @keyframes kiln-hearth-glow-pulse {
+    from {
+      opacity: 0.45;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes kiln-flame-outer-sway {
     0% {
-      transform: scale(0.92, 0.88) skewX(-2deg);
-      opacity: 0.84;
+      transform: scale(0.93, 0.88) skewX(-2.5deg);
     }
     50% {
-      transform: scale(1.04, 1.1) skewX(2deg);
-      opacity: 1;
+      transform: scale(1.04, 1.09) skewX(2.5deg);
     }
     100% {
-      transform: scale(0.97, 1.03) skewX(-1deg);
-      opacity: 0.92;
+      transform: scale(0.98, 1.03) skewX(-1deg);
     }
   }
 
-  @keyframes kiln-flame-core {
+  @keyframes kiln-flame-mid-sway {
     0% {
-      transform: scale(0.86, 0.84);
-      opacity: 0.8;
+      transform: scale(0.88, 0.84) skewX(3deg);
     }
     100% {
-      transform: scale(1.08, 1.14);
+      transform: scale(1.07, 1.13) skewX(-3deg);
+    }
+  }
+
+  @keyframes kiln-flame-core-pulse {
+    0% {
+      transform: scale(0.84, 0.8);
+      opacity: 0.85;
+    }
+    100% {
+      transform: scale(1.12, 1.16);
       opacity: 1;
+    }
+  }
+
+  @keyframes kiln-step-flame-flicker {
+    0% {
+      transform: scale(0.9, 0.86) rotate(-4deg);
+    }
+    100% {
+      transform: scale(1.08, 1.15) rotate(4deg);
     }
   }
 
   @keyframes kiln-spark-rise {
     0% {
-      transform: translateY(0) scale(0.9);
+      transform: translateY(0) scale(0.95);
       opacity: 0;
     }
     25% {
-      opacity: 0.95;
+      opacity: 1;
     }
     100% {
-      transform: translateY(-6.5px) translateX(1.2px) scale(0.35);
+      transform: translateY(-5.5px) translateX(1px) scale(0.35);
       opacity: 0;
     }
   }
@@ -178,25 +314,21 @@
     }
   }
 
-  @keyframes kiln-node-pulse {
-    from {
-      transform: scale(0.85);
-      box-shadow: 0 0 0 1px rgba(200, 135, 90, 0.16);
-    }
-    to {
-      transform: scale(1.15);
-      box-shadow: 0 0 0 4px rgba(200, 135, 90, 0.28);
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .worklog.is-live::before,
+    .is-heat-text,
+    .kiln-hearth-glow,
     .kiln-hearth-flame-outer,
+    .kiln-hearth-flame-mid,
     .kiln-hearth-flame-core,
     .kiln-hearth-spark,
-    .worklog.is-live .worklog-item,
-    .worklog.is-live .worklog-item.is-active > .worklog-node {
+    .kiln-step-flame-outer,
+    .kiln-step-flame-core,
+    .worklog.is-live .worklog-item {
       animation: none !important;
+    }
+    .is-heat-text {
+      background: none;
+      color: var(--t1) !important;
     }
     .kiln-hearth-spark {
       opacity: 0;
