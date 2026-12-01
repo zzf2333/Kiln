@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PrioritySchema, StageIdSchema, TaskStatusSchema } from "./card.js";
+import { DraftCardSchema, PrioritySchema, StageIdSchema, TaskStatusSchema } from "./card.js";
 import { COST_SOURCES, SPACE_SCRIPT_KEYS } from "./constants.js";
 import type { OrthogonalUsageCounters } from "./pricing.js";
 
@@ -199,6 +199,8 @@ export const SseEventSchema = z.discriminatedUnion("type", [
     kind: z.enum(["thinking", "tool", "draft_updated"]),
     text: z.string().min(1),
     toolName: z.string().min(1).optional(),
+    draft: DraftCardSchema.optional(),
+    brief_markdown: z.string().optional(),
     at: z.string().min(1),
   }),
   z.object({

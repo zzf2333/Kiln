@@ -8,11 +8,18 @@ import {
   type CallToolResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { z, ZodError } from "zod";
+import { ZodError } from "zod";
 import {
+  DECISION_ACTIONS,
   MCP_TOOL_NAMES,
   McpToolNameSchema,
-  WbPlanInputSchema,
+  PRIORITIES,
+  STAGE_IDS,
+  TRACKS,
+  WORKFLOW_PRESETS,
+  WORKSPACE_MODES,
+  WorkflowBlueprintSchema,
+  WorkflowPresetSchema,
   type McpToolName,
 } from "@kiln/protocol";
 import {
@@ -72,62 +79,210 @@ function stripDollarSchema(schema: Record<string, unknown>): Record<string, unkn
 }
 
 /**
- * Converts `@kiln/protocol` Zod tool schemas into MCP-compliant `Tool.inputSchema` objects.
- * `WbPlanInputSchema` is a `z.discriminatedUnion`, so we preserve its `anyOf` branch
- * constraints while exposing top-level `type: "object"` and merged `properties` required
- * by MCP `ToolSchema`.
+ * Builds a compact, flat, `$ref`-free and top-level `anyOf`-free JSON Schema for `wb_plan`
+ * so OpenAI/Codex, Gemini, Claude, and ACP tool validators accept registration without
+ * choking on 32KB discriminated-union `$ref` graphs. Strict per-mode validation still runs
+ * inside `WbPlanInputSchema.parse(...)` on every tool call.
  */
+function buildWbPlanFlatInputSchema(): ToolInputSchema {
+  const contractObjectSchema = {
+    type: "object",
+    description: "Task contract fields (partial allowed for upsert_draft and update_contract).",
+    properties: {
+      goal: { type: "string", description: "Core objective of the task." },
+      end: { type: "string", description: "Observable completion deliverable." },
+      accept_cmd: { type: "string", description: "Deterministic verification command." },
+      accept_files_hash: { type: "string", description: "Frozen test files hash or 'pending'." },
+      scope: {
+        type: "array",
+        items: { type: "string" },
+        description: "Allowed file/directory glob patterns.",
+      },
+      non_goals: {
+        type: "array",
+        items: { type: "string" },
+        description: "Explicit out-of-scope items.",
+      },
+      deliver: {
+        type: "object",
+        properties: {
+          mode: {
+            type: "string",
+            enum: ["merge_main", "merge_parent", "open_pr", "run_cmd", "manual"],
+          },
+          cmd: { type: "string" },
+        },
+        required: ["mode"],
+      },
+      human_accept: { type: "boolean" },
+      require_review: { type: "boolean" },
+    },
+  };
+
+  return {
+    type: "object",
+    required: ["mode"],
+    additionalProperties: false,
+    properties: {
+      mode: {
+        type: "string",
+        enum: [
+          "upsert_draft",
+          "commit_card",
+          "update_contract",
+          "update_decision",
+          "commit_split_cards",
+        ],
+        description:
+          "Operation mode. Use 'upsert_draft' during intake to save draft fields and BRIEF.md.",
+      },
+      draft_id: {
+        type: "string",
+        minLength: 1,
+        description: "Target draft ID (required for upsert_draft).",
+      },
+      task_id: {
+        type: "string",
+        minLength: 1,
+        description: "Target task ID (required for update_contract and update_decision).",
+      },
+      title: { type: "string", description: "Task or draft title." },
+      space: { type: "string", minLength: 1, description: "Space ID (project ID or 'local')." },
+      priority: { type: "string", enum: [...PRIORITIES] },
+      track: { type: "string", enum: [...TRACKS] },
+      workspace_mode: { type: "string", enum: [...WORKSPACE_MODES] },
+      parent: { type: "string", description: "Optional parent task ID." },
+      workflow_preset: {
+        type: "string",
+        enum: [...WORKFLOW_PRESETS],
+        description:
+          "Preferred preset for upsert_draft (quick, host_op, standard_dev, full_delivery).",
+      },
+      pm_rationale: {
+        type: "string",
+        description: "PM rationale explaining blueprint choice and roster assignments.",
+      },
+      workflow: {
+        type: "object",
+        description:
+          "Optional full WorkflowBlueprint (prefer workflow_preset + pm_rationale unless customizing steps).",
+      },
+      attachments: {
+        type: "array",
+        items: { type: "object" },
+      },
+      depends_on: {
+        type: "array",
+        items: { type: "string" },
+        description: "Upstream task IDs.",
+      },
+      open_questions: {
+        type: "array",
+        items: { type: "string" },
+        description: "Unresolved intake questions (pass [] once clarified).",
+      },
+      contract: contractObjectSchema,
+      limits: { type: "object" },
+      brief_markdown: {
+        type: "string",
+        description: "Full structured Markdown content for BRIEF.md (《产品方案》).",
+      },
+      affected_stages: {
+        type: "array",
+        items: { type: "string", enum: [...STAGE_IDS] },
+        description: "Affected stages for update_contract.",
+      },
+      rationale: {
+        type: "string",
+        description: "Reason for contract revision in update_contract.",
+      },
+      question: {
+        type: "string",
+        description: "Pending decision question for update_decision.",
+      },
+      options: {
+        type: "array",
+        description: "Decision options for update_decision.",
+        items: {
+          type: "object",
+          required: ["id", "label", "action"],
+          properties: {
+            id: { type: "string" },
+            label: { type: "string" },
+            action: { type: "string", enum: [...DECISION_ACTIONS] },
+            target_stage: { type: "string", enum: [...STAGE_IDS] },
+            recommended: { type: "boolean" },
+            note: { type: "string" },
+          },
+        },
+      },
+      resolution_summary: {
+        type: "string",
+        description: "Concrete execution summary for update_decision.",
+      },
+      max_tokens: { type: "integer", minimum: 50_000, maximum: 50_000_000 },
+      auto_resume: { type: "boolean" },
+      cards: {
+        type: "array",
+        description: "2-12 split cards for commit_split_cards.",
+        items: {
+          type: "object",
+          required: ["temp_id", "title", "space", "workspace_mode", "contract", "brief_markdown"],
+          properties: {
+            temp_id: { type: "string" },
+            title: { type: "string" },
+            space: { type: "string" },
+            priority: { type: "string", enum: [...PRIORITIES] },
+            track: { type: "string", enum: [...TRACKS] },
+            workspace_mode: { type: "string", enum: [...WORKSPACE_MODES] },
+            depends_on_temp_ids: { type: "array", items: { type: "string" } },
+            depends_on: { type: "array", items: { type: "string" } },
+            workflow: { type: "object" },
+            contract: contractObjectSchema,
+            brief_markdown: { type: "string" },
+          },
+        },
+      },
+    },
+  };
+}
+
+function normalizeWbPlanRawArgs(rawArgs: unknown): unknown {
+  if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+    return rawArgs;
+  }
+  const obj = rawArgs as Record<string, unknown>;
+  if (obj.mode !== "upsert_draft" || obj.workflow === undefined) {
+    return rawArgs;
+  }
+  if (WorkflowBlueprintSchema.safeParse(obj.workflow).success) {
+    return rawArgs;
+  }
+  // Salvage shorthand workflow `{ preset, pm_rationale }` in upsert_draft so BRIEF.md/contract never drop
+  if (obj.workflow && typeof obj.workflow === "object" && !Array.isArray(obj.workflow)) {
+    const wfObj = obj.workflow as Record<string, unknown>;
+    const parsedPreset = WorkflowPresetSchema.safeParse(wfObj.preset);
+    const wfRationale =
+      typeof wfObj.pm_rationale === "string" && wfObj.pm_rationale.trim().length > 0
+        ? wfObj.pm_rationale.trim()
+        : undefined;
+    const { workflow: _droppedWf, ...rest } = obj;
+    return {
+      ...rest,
+      ...(rest.workflow_preset === undefined && parsedPreset.success
+        ? { workflow_preset: parsedPreset.data }
+        : {}),
+      ...(rest.pm_rationale === undefined && wfRationale !== undefined
+        ? { pm_rationale: wfRationale }
+        : {}),
+    };
+  }
+  return rawArgs;
+}
+
 function buildToolInputSchema(tool: McpToolName): ToolInputSchema {
   if (tool === "wb_plan") {
-    const rawPlanUnion = (
-      "_def" in WbPlanInputSchema && "schema" in WbPlanInputSchema._def
-        ? WbPlanInputSchema._def.schema
-        : WbPlanInputSchema
-    ) as z.ZodTypeAny & { options: readonly z.ZodTypeAny[] };
-    const unionJson = stripDollarSchema(
-      toJsonSchemaCompat(rawPlanUnion, {
-        strictUnions: true,
-        pipeStrategy: "input",
-      }),
-    );
-    const mergedProperties: Record<string, object> = {};
-    for (const option of rawPlanUnion.options) {
-      const optJson = toJsonSchemaCompat(option, {
-        strictUnions: true,
-        pipeStrategy: "input",
-      });
-      if (optJson.properties && typeof optJson.properties === "object") {
-        Object.assign(mergedProperties, optJson.properties as Record<string, object>);
-      }
-    }
-    mergedProperties.mode = {
-      type: "string",
-      enum: [
-        "upsert_draft",
-        "commit_card",
-        "update_contract",
-        "update_decision",
-        "commit_split_cards",
-      ],
-    };
-
-    const normalizedAnyOf = Array.isArray(unionJson.anyOf)
-      ? unionJson.anyOf.map((branch) => {
-          if (branch && typeof branch === "object" && !Array.isArray(branch)) {
-            const { additionalProperties: _ap, ...rest } = branch as Record<string, unknown>;
-            return rest;
-          }
-          return branch;
-        })
-      : unionJson.anyOf;
-
-    return {
-      type: "object",
-      properties: mergedProperties,
-      required: ["mode"],
-      additionalProperties: false,
-      anyOf: normalizedAnyOf,
-    };
+    return buildWbPlanFlatInputSchema();
   }
 
   const converted = stripDollarSchema(
@@ -229,7 +384,9 @@ export function createKilnMcpServer(options: CreateKilnMcpServerOptions): Server
         : rawArgs;
 
     try {
-      const validatedArgs = MCP_TOOL_INPUT_SCHEMAS[tool].parse(sanitizedArgs);
+      const normalizedArgs =
+        tool === "wb_plan" ? normalizeWbPlanRawArgs(sanitizedArgs) : sanitizedArgs;
+      const validatedArgs = MCP_TOOL_INPUT_SCHEMAS[tool].parse(normalizedArgs);
       const result = await options.client.callTool(tool, validatedArgs);
       return {
         content: [

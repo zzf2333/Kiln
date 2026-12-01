@@ -1432,10 +1432,7 @@ describe("v0.0.5 Multi-CLI & ACP Backends + CompositeBackend", () => {
         .map((l) => JSON.parse(l) as Record<string, unknown>);
       const readLog = logs.find((l) => l.type === "read_file_test");
       expect(readLog).toMatchObject({ insideContent: "INSIDE_OK", traversalRejected: true });
-      const modeLogs = logs.filter((l) => l.type === "set_mode") as Array<{
-        params: { modeId: string };
-      }>;
-      expect(modeLogs[0]?.params.modeId).toBe("plan");
+      expect(logs.filter((l) => l.type === "set_mode")).toHaveLength(0);
     } finally {
       await backend.dispose();
       await fullAccessBackend.dispose();

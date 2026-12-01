@@ -211,16 +211,9 @@ describe("@kiln/mcp server & client", () => {
     expect(wbPlanTool?.inputSchema.properties).toHaveProperty("contract");
     expect(wbPlanTool?.inputSchema.properties).toHaveProperty("brief_markdown");
     expect(wbPlanTool?.inputSchema.properties).toHaveProperty("open_questions");
-    expect(Array.isArray(wbPlanTool?.inputSchema.anyOf)).toBe(true);
-    const wbPlanAnyOf = Array.isArray(wbPlanTool?.inputSchema.anyOf)
-      ? wbPlanTool.inputSchema.anyOf
-      : [];
-    expect(wbPlanAnyOf).toHaveLength(5);
     expect(wbPlanTool?.inputSchema.additionalProperties).toBe(false);
-    for (const branch of wbPlanAnyOf) {
-      expect(branch).toBeTypeOf("object");
-      expect(branch as Record<string, unknown>).not.toHaveProperty("additionalProperties");
-    }
+    expect(wbPlanTool?.inputSchema).not.toHaveProperty("anyOf");
+    expect(JSON.stringify(wbPlanTool?.inputSchema)).not.toContain('"$ref"');
     const modeProp = wbPlanTool?.inputSchema.properties?.mode as { enum?: string[] } | undefined;
     expect(modeProp?.enum).toContain("commit_split_cards");
     expect(modeProp?.enum).toContain("update_decision");

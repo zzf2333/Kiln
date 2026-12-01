@@ -39,7 +39,6 @@ import {
   type WorkflowBlueprint,
   type WorkflowNodeBinding,
   type WorkflowPreset,
-  type WorkflowStep,
   type WorkflowTemplate,
   type WorkflowsConfig,
   type WorkspaceMode,
@@ -135,6 +134,13 @@ import {
   type ReadinessActionTarget,
 } from "./readiness";
 import {
+  appendProgressLog,
+  applyServerDraftToIntakeForm,
+  computeIntakeProgressPatch,
+  preserveWorkflowAssignments,
+  resolveIntakeDraftTarget,
+} from "./intake-sync";
+import {
   applyThemeToDocument,
   readStoredThemePreference,
   resolveTheme,
@@ -178,6 +184,7 @@ export interface PairSubmitOutcome {
 export interface IntakeFormState {
   mode: IntakeMode;
   title: string;
+  goal?: string;
   priority: Priority | "";
   space: string;
   track: Exclude<Track, "L3"> | "";
@@ -195,96 +202,6 @@ export interface IntakeFormState {
   require_review?: boolean;
   brief_markdown: string;
   research_markdown: string;
-}
-
-function collectAgentAssignmentsByStage(
-  workflow: WorkflowBlueprint | undefined,
-): Map<string, WorkflowAgentNode> {
-  const map = new Map<string, WorkflowAgentNode>();
-  if (!workflow) return map;
-  const keyFor = (step: WorkflowAgentNode) =>
-    `${step.stage}:${step.mode === "test_first_lock" ? "test_first_lock" : "normal"}`;
-  for (const step of workflow.steps) {
-    if (step.kind === "agent") {
-      map.set(keyFor(step), step);
-    } else if (step.kind === "loop") {
-      for (const inner of step.steps) {
-        if (inner.kind === "agent") {
-          map.set(keyFor(inner), inner);
-        }
-      }
-    }
-  }
-  return map;
-}
-
-function hasResearchStep(workflow: WorkflowBlueprint): boolean {
-  return workflow.steps.some(
-    (s) =>
-      (s.kind === "agent" && s.stage === "research") ||
-      (s.kind === "loop" &&
-        s.steps.some((inner) => inner.kind === "agent" && inner.stage === "research")),
-  );
-}
-
-function preserveWorkflowAssignments(
-  prev: WorkflowBlueprint | undefined,
-  next: WorkflowBlueprint,
-  options?: {
-    preserveResearch?: boolean;
-    dropRosterRoles?: ReadonlySet<string>;
-  },
-): WorkflowBlueprint {
-  if (!prev) return next;
-  const prevByStage = collectAgentAssignmentsByStage(prev);
-  const dropSet = options?.dropRosterRoles;
-  const mapAgentNode = (node: WorkflowAgentNode): WorkflowAgentNode => {
-    const key = `${node.stage}:${node.mode === "test_first_lock" ? "test_first_lock" : "normal"}`;
-    const old = prevByStage.get(key) ?? prevByStage.get(`${node.stage}:normal`);
-    const mergedRole = node.roster_role ?? old?.roster_role;
-    const effectiveRole = mergedRole && dropSet?.has(mergedRole) ? undefined : mergedRole;
-    const effectiveRationale = node.rationale ?? old?.rationale;
-    const effectivePlanMode =
-      node.stage === "plan" ? (node.plan_mode ?? old?.plan_mode) : undefined;
-    return {
-      ...node,
-      ...(effectiveRole !== undefined ? { roster_role: effectiveRole } : {}),
-      ...(effectiveRationale !== undefined ? { rationale: effectiveRationale } : {}),
-      ...(effectivePlanMode !== undefined ? { plan_mode: effectivePlanMode } : {}),
-    };
-  };
-
-  let steps: WorkflowStep[] = next.steps.map((step) => {
-    if (step.kind === "agent") {
-      return mapAgentNode(step);
-    }
-    if (step.kind === "loop") {
-      return {
-        ...step,
-        steps: step.steps.map((inner) => (inner.kind === "agent" ? mapAgentNode(inner) : inner)),
-      };
-    }
-    return step;
-  });
-
-  if (options?.preserveResearch && !hasResearchStep(next)) {
-    const prevResearch = prevByStage.get("research");
-    if (prevResearch) {
-      const researchNode = mapAgentNode(prevResearch);
-      const implIdx = steps.findIndex(
-        (s) => (s.kind === "agent" && s.stage === "implement") || s.kind === "loop",
-      );
-      const insertAt = implIdx >= 0 ? implIdx : steps.length;
-      steps = [...steps.slice(0, insertAt), researchNode, ...steps.slice(insertAt)];
-    }
-  }
-
-  const pmRationale = next.pm_rationale ?? prev.pm_rationale;
-  return {
-    ...next,
-    steps,
-    ...(pmRationale !== undefined ? { pm_rationale: pmRationale } : {}),
-  };
 }
 
 export function resolveFormEffectiveWorkflow(form: IntakeFormState): WorkflowBlueprint {
@@ -767,34 +684,13 @@ function removeStorageItem(key: string): void {
   }
 }
 
-function resolveDraftTarget(
-  space: string,
-  workspaceMode: WorkspaceMode | "" | undefined,
-  workflow: WorkflowBlueprint | undefined,
-): {
-  mode: IntakeMode;
-  space: string;
-  workspace_mode: Exclude<WorkspaceMode, "external_only">;
-} {
-  const hasHostWorkflow = workflow
-    ? workflow.preset === "host_op" || hasCompleteHostTwoPhaseWorkflow(workflow)
-    : false;
-  const isHostScoped = workspaceMode === "host_scoped" || hasHostWorkflow;
-  const isLocal = space === "local" || isHostScoped || workspaceMode === "scratch_dir";
-  return {
-    mode: isLocal ? "local" : "project",
-    space: isLocal ? "local" : space,
-    workspace_mode: isHostScoped ? "host_scoped" : isLocal ? "scratch_dir" : "git_worktree",
-  };
-}
-
 function normalizeIntakeForm(form: IntakeFormState): IntakeFormState {
   const shouldAlignTarget =
     form.mode === "local" ||
     form.workspace_mode === "host_scoped" ||
     Boolean(form.workflow && extractWorkflowToggles(form.workflow).hostTwoPhase);
   const alignedTarget = shouldAlignTarget
-    ? resolveDraftTarget(form.space, form.workspace_mode, form.workflow)
+    ? resolveIntakeDraftTarget(form.space, form.workspace_mode, form.workflow)
     : {};
   return {
     ...form,
@@ -855,10 +751,11 @@ function clearActiveIntakePersistence(instanceId: string | null): void {
 }
 
 function draftToIntakeForm(draft: DraftCardWithBrief): IntakeFormState {
-  const target = resolveDraftTarget(draft.space, draft.workspace_mode, draft.workflow);
+  const target = resolveIntakeDraftTarget(draft.space, draft.workspace_mode, draft.workflow);
   return {
     mode: target.mode,
     title: draft.title,
+    ...(draft.contract.goal ? { goal: draft.contract.goal } : {}),
     priority: draft.priority,
     space: target.space,
     track: draft.track === "L3" ? "L2" : draft.track,
@@ -2162,52 +2059,54 @@ export class KilnWebStore {
         runningCount: computeRunningLeafCount(nextTasks),
         ...(viewingDeleted ? { view: "board", taskId: null } : {}),
       });
-      if (viewingDeleted && typeof window !== "undefined") {
-        window.location.hash = "";
-      }
+      if (viewingDeleted && typeof window !== "undefined") window.location.hash = "";
       void this.bootstrap();
       return;
     }
 
     if (event.type === "decision.requested") {
       void this.bootstrap();
-      if (this.state.taskId === event.taskId) {
-        void this.loadTaskDetail(event.taskId);
-      }
+      if (this.state.taskId === event.taskId) void this.loadTaskDetail(event.taskId);
       return;
     }
 
     if (event.type === "intake.progress") {
-      if (
-        this.state.intakeBusy &&
-        (!this.state.intakeDraftId || this.state.intakeDraftId === event.draftId)
-      ) {
-        const nextLogs = [
-          ...this.state.intakeProgressLogs,
-          {
-            kind: event.kind,
-            text: event.text,
-            ...(event.toolName ? { toolName: event.toolName } : {}),
-            at: event.at,
-          },
-        ].slice(-8);
-        this.setState({ intakeProgressLogs: nextLogs });
+      const hostIds = this.getHostStagedRoleIds();
+      const patch = computeIntakeProgressPatch({
+        event,
+        intakeBusy: this.state.intakeBusy,
+        intakeDraftId: this.state.intakeDraftId,
+        intakeProgressLogs: this.state.intakeProgressLogs,
+        intakeForm: this.state.intakeForm,
+        stripHostWorkflow: (wf, hasCmd) => stripHostTwoPhaseWorkflow(wf, hasCmd, hostIds),
+      });
+      if (patch) {
+        this.setState({
+          ...(patch.nextLogs ? { intakeProgressLogs: patch.nextLogs } : {}),
+          ...(patch.nextForm ? { intakeForm: patch.nextForm } : {}),
+        });
+        if (patch.nextForm) {
+          this.persistLocalIntakeSnapshot(
+            patch.nextForm,
+            this.state.intakeMessages,
+            this.state.intakeComposerText,
+          );
+        }
       }
       return;
     }
 
     if (event.type === "resolve.progress") {
       if (this.state.resolveBusy || event.kind === "decision_updated") {
-        const prevLogs = this.state.resolveProgressLogsByTask[event.taskId] ?? [];
-        const nextLogs = [
-          ...prevLogs,
+        const nextLogs = appendProgressLog(
+          this.state.resolveProgressLogsByTask[event.taskId] ?? [],
           {
             kind: event.kind === "decision_updated" ? "draft_updated" : event.kind,
             text: event.text,
             ...(event.toolName ? { toolName: event.toolName } : {}),
             at: event.at,
-          } satisfies IntakeProgressItem,
-        ].slice(-8);
+          },
+        );
         this.setState({
           resolveProgressLogsByTask: {
             ...this.state.resolveProgressLogsByTask,
@@ -2217,9 +2116,7 @@ export class KilnWebStore {
       }
       if (event.kind === "decision_updated") {
         void this.bootstrap();
-        if (this.state.taskId === event.taskId) {
-          void this.loadTaskDetail(event.taskId);
-        }
+        if (this.state.taskId === event.taskId) void this.loadTaskDetail(event.taskId);
       }
       return;
     }
@@ -3947,23 +3844,12 @@ export class KilnWebStore {
       );
       const nextTasks = mergeOptimisticTasks(this.state.tasks, optimisticCards);
       const nextDrafts = this.state.drafts.filter((d) => d.id !== draftId);
-      this.clearIntakePersistence();
-      const preferred = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
       this.mutationEpoch += 1;
       this.setState({
         tasks: nextTasks,
         drafts: nextDrafts,
         runningCount: computeRunningLeafCount(nextTasks),
-        intakeBusy: false,
-        intakeDraftId: null,
-        intakeForm: createDefaultIntakeForm(this.state.spaces, preferred),
-        intakeComposerText: "",
-        intakeRightTab: "brief",
-        intakeProgressLogs: [],
-        intakeMessages: defaultWelcomeIntakeMessages(),
-        draftOpen: false,
-        intakeActiveOpen: false,
-        intakeHasUnreadReply: false,
+        ...this.clearIntakePatch(),
       });
       this.go("board");
       this.showToast(`已批量立项 ${res.cards.length} 张依赖任务卡`);
@@ -3974,6 +3860,26 @@ export class KilnWebStore {
       this.showToast(err instanceof Error ? err.message : "批量拆卡提交失败");
       return false;
     }
+  }
+
+  private intakeSessionEpoch = 0;
+
+  private clearIntakePatch(): Partial<KilnStoreState> {
+    this.intakeSessionEpoch += 1;
+    this.clearIntakePersistence();
+    const pref = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
+    return {
+      intakeBusy: false,
+      intakeDraftId: null,
+      intakeForm: createDefaultIntakeForm(this.state.spaces, pref),
+      intakeComposerText: "",
+      intakeRightTab: "brief",
+      intakeProgressLogs: [],
+      intakeMessages: defaultWelcomeIntakeMessages(),
+      draftOpen: false,
+      intakeActiveOpen: false,
+      intakeHasUnreadReply: false,
+    };
   }
 
   private async hydrateRestoredDraftChat(draftId: string): Promise<void> {
@@ -3992,26 +3898,12 @@ export class KilnWebStore {
 
   private async resetIntakeSessionState(markClosedOnServer: boolean): Promise<void> {
     const prevDraftId = this.state.intakeDraftId;
-    this.clearIntakePersistence();
-    const preferred = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
-    this.setState({
-      intakeDraftId: null,
-      intakeForm: createDefaultIntakeForm(this.state.spaces, preferred),
-      intakeComposerText: "",
-      intakeRightTab: "brief",
-      intakeProgressLogs: [],
-      intakeMessages: defaultWelcomeIntakeMessages(),
-      draftOpen: false,
-      intakeActiveOpen: false,
-      intakeHasUnreadReply: false,
-    });
+    this.setState(this.clearIntakePatch());
     if (markClosedOnServer && prevDraftId) {
       try {
         await apiUpsertDraft({ id: prevDraftId, intake_open: false });
         await this.bootstrap();
-      } catch {
-        // Best-effort server closure; local state is already reset.
-      }
+      } catch {}
     }
   }
 
@@ -4044,9 +3936,11 @@ export class KilnWebStore {
 
   async loadDraftIntoIntake(draft: DraftCardWithBrief): Promise<void> {
     if (this.guardAttachmentUploadBusy()) return;
+    const epoch = ++this.intakeSessionEpoch;
     const nextForm = draftToIntakeForm(draft);
     this.persistActiveDraftId(draft.id);
     this.setState({
+      intakeBusy: false,
       intakeDraftId: draft.id,
       intakeForm: nextForm,
       intakeRightTab: "brief",
@@ -4055,6 +3949,7 @@ export class KilnWebStore {
       intakeHasUnreadReply: false,
     });
     const msgs = await apiFetchDraftChat(draft.id).catch(() => null);
+    if (this.intakeSessionEpoch !== epoch || this.state.intakeDraftId !== draft.id) return;
     const nextMessages = msgs && msgs.length > 0 ? msgs : defaultWelcomeIntakeMessages();
     this.setState({ intakeMessages: nextMessages });
     this.persistLocalIntakeSnapshot(nextForm, nextMessages);
@@ -4252,7 +4147,8 @@ export class KilnWebStore {
           };
 
       const customBrief = f.brief_markdown.trim();
-      const fallbackBrief = `# ${f.title.trim()}\n\n- 目标：${f.title.trim()}\n- 交付终点：${f.end.trim()}\n- 验收命令：\`${f.accept_cmd.trim()}\`\n- 可改范围：${scopeList.join(", ")}\n`;
+      const effectiveGoal = f.goal?.trim() || f.title.trim();
+      const fallbackBrief = `# ${f.title.trim()}\n\n- 目标：${effectiveGoal}\n- 交付终点：${f.end.trim()}\n- 验收命令：\`${f.accept_cmd.trim()}\`\n- 可改范围：${scopeList.join(", ")}\n`;
 
       const payload: CommitDraftPayload = {
         id: taskId,
@@ -4264,7 +4160,7 @@ export class KilnWebStore {
         depends_on,
         workflow: effectiveWorkflow,
         contract: {
-          goal: f.title.trim(),
+          goal: effectiveGoal,
           end: f.end.trim(),
           accept_cmd: f.accept_cmd.trim(),
           accept_files_hash: "pending",
@@ -4292,23 +4188,12 @@ export class KilnWebStore {
       });
       const nextTasks = mergeOptimisticTasks(this.state.tasks, [optimisticTask]);
       const nextDrafts = this.state.drafts.filter((d) => d.id !== draftId);
-      this.clearIntakePersistence();
-      const preferred = this.state.spaceFilter !== "all" ? this.state.spaceFilter : undefined;
       this.mutationEpoch += 1;
       this.setState({
         tasks: nextTasks,
         drafts: nextDrafts,
         runningCount: computeRunningLeafCount(nextTasks),
-        intakeBusy: false,
-        intakeDraftId: null,
-        intakeForm: createDefaultIntakeForm(this.state.spaces, preferred),
-        intakeComposerText: "",
-        intakeRightTab: "brief",
-        intakeProgressLogs: [],
-        intakeMessages: defaultWelcomeIntakeMessages(),
-        draftOpen: false,
-        intakeActiveOpen: false,
-        intakeHasUnreadReply: false,
+        ...this.clearIntakePatch(),
       });
       this.go("board");
       this.showToast(`已立项 ${optimisticTask.id}`);
@@ -4386,6 +4271,7 @@ export class KilnWebStore {
       return;
     }
 
+    const epoch = this.intakeSessionEpoch;
     const userMsg: ChatMessage = { who: "me", text: trimmed };
     const optimisticMessages = [...this.state.intakeMessages, userMsg];
     this.setState({
@@ -4406,7 +4292,8 @@ export class KilnWebStore {
         scope: string[];
         non_goals: string[];
       }> = {};
-      if (f.title.trim()) contractPatch.goal = f.title.trim();
+      const effectiveGoal = f.goal?.trim() || f.title.trim();
+      if (effectiveGoal) contractPatch.goal = effectiveGoal;
       if (f.end.trim()) contractPatch.end = f.end.trim();
       if (f.accept_cmd.trim()) contractPatch.accept_cmd = f.accept_cmd.trim();
       if (scopeList.length > 0) contractPatch.scope = scopeList;
@@ -4432,6 +4319,7 @@ export class KilnWebStore {
         intake_open: true,
         ...(Object.keys(contractPatch).length > 0 ? { contract: contractPatch } : {}),
       });
+      if (this.intakeSessionEpoch !== epoch) return;
       const draftId = synced.draft.id;
       this.persistActiveDraftId(draftId);
       if (this.state.intakeDraftId !== draftId) {
@@ -4439,6 +4327,10 @@ export class KilnWebStore {
       }
 
       const res = await apiSendIntakeChat(draftId, trimmed);
+      if (this.intakeSessionEpoch !== epoch || this.state.intakeDraftId !== draftId) {
+        void this.bootstrap();
+        return;
+      }
       const nextMsgs = res.messages
         ? res.messages
         : res.reply
@@ -4450,67 +4342,14 @@ export class KilnWebStore {
             ]
           : this.state.intakeMessages;
 
-      const nextForm = { ...this.state.intakeForm };
-      if (res.draft) {
-        const prevIsProject =
-          nextForm.mode === "project" && Boolean(nextForm.space) && nextForm.space !== "local";
-        if (prevIsProject) {
-          nextForm.mode = "project";
-          nextForm.space =
-            res.draft.space && res.draft.space !== "local" ? res.draft.space : nextForm.space;
-          nextForm.workspace_mode = "git_worktree";
-        } else {
-          const target = resolveDraftTarget(
-            res.draft.space || nextForm.space,
-            res.draft.workspace_mode ?? nextForm.workspace_mode,
-            res.draft.workflow ?? nextForm.workflow,
-          );
-          nextForm.mode = target.mode;
-          nextForm.space = target.space;
-          nextForm.workspace_mode = target.workspace_mode;
-        }
-        if (res.draft.title) nextForm.title = res.draft.title;
-        if (res.draft.priority) nextForm.priority = res.draft.priority;
-        if (res.draft.track && res.draft.track !== "L3") nextForm.track = res.draft.track;
-        if (res.draft.workflow) {
-          const wfToggles = extractWorkflowToggles(res.draft.workflow);
-          const hasDeliverCmd =
-            (res.draft.contract.deliver?.mode === "run_cmd"
-              ? res.draft.contract.deliver.cmd
-              : nextForm.deliver_cmd
-            ).trim().length > 0;
-          nextForm.workflow =
-            prevIsProject && (res.draft.workflow.preset === "host_op" || wfToggles.hostTwoPhase)
-              ? stripHostTwoPhaseWorkflow(
-                  res.draft.workflow,
-                  hasDeliverCmd,
-                  this.getHostStagedRoleIds(),
-                )
-              : res.draft.workflow;
-        }
-        if (res.draft.contract.end) nextForm.end = res.draft.contract.end;
-        if (res.draft.contract.accept_cmd) {
-          nextForm.accept_cmd = res.draft.contract.accept_cmd;
-        }
-        if (res.draft.contract.deliver?.mode === "run_cmd") {
-          nextForm.deliver_cmd = res.draft.contract.deliver.cmd;
-        }
-        if (res.draft.contract.scope?.length) {
-          nextForm.scope = res.draft.contract.scope.join("\n");
-        }
-        if (res.draft.contract.non_goals !== undefined) {
-          nextForm.non_goals = res.draft.contract.non_goals;
-        }
-        if (res.draft.attachments !== undefined) {
-          nextForm.attachments = res.draft.attachments;
-        }
-        if (res.draft.depends_on.length) {
-          nextForm.depends_on = res.draft.depends_on.join(", ");
-        }
-        if (res.draft.open_questions !== undefined) {
-          nextForm.open_questions = res.draft.open_questions;
-        }
-      }
+      const hostStagedIds = this.getHostStagedRoleIds();
+      const nextForm = applyServerDraftToIntakeForm({
+        prevForm: this.state.intakeForm,
+        draft: res.draft,
+        briefMarkdown: res.brief_markdown,
+        researchMarkdown: res.research_markdown,
+        stripHostWorkflow: (wf, hasCmd) => stripHostTwoPhaseWorkflow(wf, hasCmd, hostStagedIds),
+      });
       const latestAgentText =
         typeof res.reply === "string"
           ? res.reply
@@ -4532,14 +4371,6 @@ export class KilnWebStore {
           text: stripped || "已生成拆卡方案，请核对右侧多卡 DAG 预览。",
         };
       });
-      const nextBrief = res.brief_markdown ?? res.draft?.brief_markdown;
-      if (typeof nextBrief === "string") {
-        nextForm.brief_markdown = nextBrief;
-      }
-      const nextResearch = res.research_markdown ?? res.draft?.research_markdown;
-      if (typeof nextResearch === "string") {
-        nextForm.research_markdown = nextResearch;
-      }
       const unread = this.state.view !== "intake";
       this.setState({
         intakeMessages: cleanedMsgs,
@@ -4555,6 +4386,7 @@ export class KilnWebStore {
       }
       void this.bootstrap();
     } catch (err) {
+      if (this.intakeSessionEpoch !== epoch) return;
       const readiness = diagnoseIntakeReadiness(this.state);
       const errAction =
         readiness.status === "blocked"

@@ -4,15 +4,10 @@ import path from "node:path";
 import { z } from "zod";
 import {
   ChatOptionQuestionSchema,
-  DeliverConfigSchema,
   DecisionOptionSchema,
   DraftCardSchema,
-  PrioritySchema,
   SessionRefSchema,
   StageIdSchema,
-  WorkflowBlueprintSchema,
-  buildWorkflowPreset,
-  extractWorkflowToggles,
   type ChatCommandItem,
   type ChatCommandsResponse,
   type ChatOptionItem,
@@ -26,7 +21,6 @@ import {
   type SpaceConfig,
   type StageId,
   type TaskCard,
-  type WorkflowBlueprint,
 } from "@kiln/protocol";
 import {
   ProviderHealthTracker,
@@ -55,6 +49,11 @@ import {
 import { resolveRunAttachmentInputs } from "./attachments.js";
 import { selectActiveLedgerEntriesForHandoff } from "./improvements.js";
 import type { CaffeinateController } from "./caffeinate.js";
+import {
+  extractLabeledJsonPatchBlock,
+  finalizeIntakeTurnReply,
+  normalizeResearchMarkdown,
+} from "./draft-upsert.js";
 import { ServerHttpError } from "./errors.js";
 import { discoverMcpServers, discoverSkills } from "./extensions.js";
 import {
@@ -68,8 +67,9 @@ import {
   supersedePendingDecisionForRework,
 } from "./pending-decisions.js";
 import type { LiveRateTracker } from "./rate-tracker.js";
-import { alignDraftWorkspaceAndWorkflow } from "./space-inspect.js";
 import type { SseHub } from "./sse.js";
+
+export { normalizeResearchMarkdown };
 
 const DEFAULT_BACKEND_QUERY_TIMEOUT_MS = 5_000;
 const DEFAULT_BACKEND_REFRESH_TIMEOUT_MS = 15_000;
@@ -112,29 +112,6 @@ const optionalStringList = z.preprocess(
   z.array(z.string().min(1)).optional(),
 );
 
-const NonMcpDraftPatchSchema = z.object({
-  title: optionalTrimmedString,
-  priority: PrioritySchema.optional(),
-  track: z.enum(["L1", "L2"]).optional(),
-  workspace_mode: z.enum(["git_worktree", "host_scoped", "scratch_dir"]).optional(),
-  workflow_preset: z.enum(["quick", "host_op", "standard_dev", "full_delivery"]).optional(),
-  workflow: WorkflowBlueprintSchema.optional(),
-  pm_rationale: optionalTrimmedString,
-  depends_on: optionalStringList,
-  open_questions: optionalStringList,
-  brief_markdown: z.string().optional(),
-  contract: z
-    .object({
-      goal: optionalTrimmedString,
-      end: optionalTrimmedString,
-      accept_cmd: optionalTrimmedString,
-      scope: optionalStringList,
-      non_goals: optionalStringList,
-      deliver: DeliverConfigSchema.optional(),
-    })
-    .optional(),
-});
-
 const NonMcpContractPatchSchema = z.object({
   contract: z
     .object({
@@ -156,39 +133,6 @@ const NonMcpDecisionPatchSchema = z.object({
   max_tokens: z.number().int().min(50_000).max(50_000_000).optional(),
   auto_resume: z.boolean().optional(),
 });
-
-function extractLabeledJsonPatchBlock(
-  rawText: string,
-  label: string,
-): { displayText: string; rawJson: string | null } {
-  const anchoredPattern = new RegExp(
-    "(^|\\r?\\n)[ \\t]*```" +
-      label +
-      "[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n[ \\t]*```[ \\t]*(?=\\r?\\n|$)",
-    "gi",
-  );
-  const anchoredMatches = Array.from(rawText.matchAll(anchoredPattern));
-  if (anchoredMatches.length > 0) {
-    const rawJson = (anchoredMatches[anchoredMatches.length - 1]?.[2] ?? "").trim();
-    const displayText = rawText
-      .replace(anchoredPattern, "$1")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
-    return { displayText, rawJson };
-  }
-
-  const fallbackPattern = new RegExp("```" + label + "[ \\t]*\\r?\\n?([\\s\\S]*?)```", "gi");
-  const fallbackMatches = Array.from(rawText.matchAll(fallbackPattern));
-  if (fallbackMatches.length === 0) {
-    return { displayText: rawText, rawJson: null };
-  }
-  const rawJson = (fallbackMatches[fallbackMatches.length - 1]?.[1] ?? "").trim();
-  const displayText = rawText
-    .replace(fallbackPattern, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return { displayText, rawJson };
-}
 
 const OPTION_KEYS_POOL = ["A", "B", "C", "D", "E", "F"] as const;
 const OPTION_REC_TAG_RE = /\s*[（(]\s*(?:推荐|建议|recommended)\s*[）)]\s*/gi;
@@ -312,40 +256,6 @@ function normalizeStructuredChatQuestions(parsed: unknown): ChatOptionQuestion[]
   if (normalizedQuestions.length === 0) return null;
   const validated = z.array(ChatOptionQuestionSchema).min(1).safeParse(normalizedQuestions);
   return validated.success ? validated.data : null;
-}
-
-export function normalizeResearchMarkdown(raw: string): string {
-  const normalized = raw.replace(/\r\n?/g, "\n");
-  const lines = normalized.split("\n");
-  const out: string[] = [];
-  let inFence = false;
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (/^(```|~~~)/.test(trimmed)) {
-      inFence = !inFence;
-      out.push(rawLine);
-      continue;
-    }
-    if (inFence) {
-      out.push(rawLine);
-      continue;
-    }
-    const expanded = rawLine.replace(/([。！？.!?:：；;）)])[ \t]*(#{1,6}\s+)/g, "$1\n\n$2");
-    for (const part of expanded.split("\n")) {
-      if (
-        /^\s{0,3}#{1,6}\s+\S/.test(part) &&
-        out.length > 0 &&
-        out[out.length - 1]!.trim().length > 0 &&
-        !/^\s{0,3}#{1,6}\s+/.test(out[out.length - 1]!)
-      ) {
-        out.push("");
-      }
-      out.push(part);
-    }
-  }
-
-  return out.join("\n").trim();
 }
 
 export function extractChatOptionsFromReply(rawText: string): {
@@ -1644,162 +1554,6 @@ export class KilnChatEngine {
     }]`;
   }
 
-  private applyNonMcpDraftPatch(params: {
-    safeDraftId: string;
-    fallbackDraft: DraftCard;
-    rawJson: string;
-  }): { applied: boolean; updatedFields: string[]; errorDetail?: string } {
-    try {
-      const parsedJson = JSON.parse(params.rawJson) as unknown;
-      const patch = NonMcpDraftPatchSchema.parse(parsedJson);
-      const latest = this.store.readDraft(params.safeDraftId) ?? params.fallbackDraft;
-      const updatedFields: string[] = [];
-
-      const nextContract = { ...latest.contract };
-      if (patch.contract) {
-        if (patch.contract.goal !== undefined) {
-          nextContract.goal = patch.contract.goal;
-          updatedFields.push("contract.goal");
-        }
-        if (patch.contract.end !== undefined) {
-          nextContract.end = patch.contract.end;
-          updatedFields.push("contract.end");
-        }
-        if (patch.contract.accept_cmd !== undefined) {
-          nextContract.accept_cmd = patch.contract.accept_cmd;
-          updatedFields.push("contract.accept_cmd");
-        }
-        if (patch.contract.scope !== undefined) {
-          nextContract.scope = patch.contract.scope;
-          updatedFields.push("contract.scope");
-        }
-        if (patch.contract.non_goals !== undefined) {
-          nextContract.non_goals = patch.contract.non_goals;
-          updatedFields.push("contract.non_goals");
-        }
-        if (patch.contract.deliver !== undefined) {
-          nextContract.deliver = patch.contract.deliver;
-          updatedFields.push("contract.deliver");
-        }
-      }
-
-      const hasDeliverCmd = nextContract.deliver?.mode === "run_cmd";
-      let candidateWorkflow: WorkflowBlueprint | undefined = latest.workflow;
-      if (patch.workflow !== undefined) {
-        candidateWorkflow = patch.workflow;
-        updatedFields.push("workflow");
-      } else if (patch.workflow_preset !== undefined) {
-        candidateWorkflow = buildWorkflowPreset(patch.workflow_preset, {
-          hasDeliverCmd,
-        });
-        updatedFields.push("workflow");
-      }
-
-      const rosterCfg = this.store.readEffectiveRosterConfig();
-      const hostStagedRoleIds = new Set(
-        Object.entries(rosterCfg.roster)
-          .filter(([, entry]) => entry.perm === "host_staged")
-          .map(([id]) => id),
-      );
-      const requestedWorkspaceMode =
-        latest.space === "local"
-          ? patch.workspace_mode === "scratch_dir" || patch.workspace_mode === "host_scoped"
-            ? patch.workspace_mode
-            : patch.workflow_preset === "host_op"
-              ? "host_scoped"
-              : undefined
-          : undefined;
-      const aligned = alignDraftWorkspaceAndWorkflow({
-        existingSpace: latest.space,
-        existingWorkspaceMode: latest.workspace_mode,
-        ...(requestedWorkspaceMode !== undefined
-          ? { inputWorkspaceMode: requestedWorkspaceMode }
-          : {}),
-        ...(candidateWorkflow !== undefined ? { workflow: candidateWorkflow } : {}),
-        hasDeliverCmd,
-        hostStagedRoleIds,
-      });
-      const nextWorkspaceMode = aligned.workspaceMode;
-      if (nextWorkspaceMode !== latest.workspace_mode) {
-        updatedFields.push("workspace_mode");
-      }
-      let nextWorkflow = aligned.workflow;
-      if (nextWorkflow !== candidateWorkflow && !updatedFields.includes("workflow")) {
-        updatedFields.push("workflow");
-      }
-      if (patch.pm_rationale !== undefined && nextWorkflow !== undefined) {
-        nextWorkflow = {
-          ...nextWorkflow,
-          pm_rationale: patch.pm_rationale,
-        };
-        if (!updatedFields.includes("workflow")) updatedFields.push("workflow");
-      }
-
-      let nextTrack = patch.track ?? latest.track;
-      if (
-        patch.track === undefined &&
-        (patch.workflow_preset !== undefined || nextWorkflow !== undefined)
-      ) {
-        const effectivePreset = nextWorkflow?.preset ?? patch.workflow_preset;
-        nextTrack =
-          effectivePreset === "quick" || effectivePreset === "host_op"
-            ? "L1"
-            : nextWorkflow
-              ? extractWorkflowToggles(nextWorkflow).includeReview
-                ? "L2"
-                : "L1"
-              : nextTrack;
-      }
-
-      if (patch.title !== undefined) updatedFields.push("title");
-      if (patch.priority !== undefined) updatedFields.push("priority");
-      if (patch.track !== undefined || nextTrack !== latest.track) updatedFields.push("track");
-      if (patch.depends_on !== undefined) updatedFields.push("depends_on");
-      if (patch.open_questions !== undefined) updatedFields.push("open_questions");
-
-      const nextOpenQuestions =
-        patch.open_questions !== undefined ? patch.open_questions : latest.open_questions;
-
-      const merged = DraftCardSchema.parse({
-        ...latest,
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-        track: nextTrack,
-        workspace_mode: nextWorkspaceMode,
-        ...(nextWorkflow !== undefined ? { workflow: nextWorkflow } : {}),
-        ...(patch.depends_on !== undefined ? { depends_on: patch.depends_on } : {}),
-        ...(nextOpenQuestions !== undefined ? { open_questions: nextOpenQuestions } : {}),
-        contract: nextContract,
-        updated_at: new Date().toISOString(),
-      });
-      this.store.writeDraft(merged);
-
-      if (patch.brief_markdown !== undefined) {
-        this.store.writeDraftBrief(params.safeDraftId, patch.brief_markdown);
-        updatedFields.push("brief_markdown");
-      }
-
-      this.sseHub?.publish({
-        type: "intake.progress",
-        draftId: params.safeDraftId,
-        kind: "draft_updated",
-        toolName: "draft_patch",
-        text:
-          patch.brief_markdown !== undefined && patch.brief_markdown.trim().length > 0
-            ? "已同步《产品方案》与立项草稿"
-            : "已更新立项草稿字段",
-        at: new Date().toISOString(),
-      });
-      return { applied: true, updatedFields };
-    } catch (err) {
-      return {
-        applied: false,
-        updatedFields: [],
-        errorDetail: err instanceof Error ? err.message : String(err),
-      };
-    }
-  }
-
   private applyNonMcpContractPatch(params: { safeTaskId: string; rawJson: string }): {
     applied: boolean;
     message: string;
@@ -2166,11 +1920,8 @@ export class KilnChatEngine {
       ? `\n- 当前空间推荐默认蓝图（历史调优沉淀）：\`${spaceConfig.default_workflow_preset}\``
       : "";
     const protocolInstruction = mcpEnabled
-      ? `你拥有 kiln-mcp 工具权限（wb_list_tasks, wb_read_ledger, wb_plan），请每轮及时调用 wb_plan(mode: "upsert_draft") 将已确定的 title、workflow（含 steps[].roster_role / rationale / pm_rationale）、contract（goal/end/accept_cmd/scope/non_goals/deliver）、depends_on、open_questions 与完整 brief_markdown 同步写入草稿与 BRIEF.md；拆多卡时可调用 wb_plan(mode: "commit_split_cards")。`
-      : [
-          `当前对话运行在无 MCP 模式：已将项目空间、在途任务、长期账本、待命阵容池、当前方案与草稿字段注入上下文，无需调用 kiln-mcp 工具。`,
-          `如本次对话确认或变更了任何立项字段或产品方案，请在正常回复末尾附一个 \`\`\`kiln-draft-patch\\n{...}\\n\`\`\` JSON 代码块（可选字段：title (string)、priority ("P0"|"P1"|"P2"|"P3")、track ("L1"|"L2")、workflow_preset ("quick"|"host_op"|"standard_dev"|"full_delivery")、workflow (对象)、pm_rationale (string)、workspace_mode ("git_worktree"|"host_scoped"|"scratch_dir")、depends_on (string[])、open_questions (string[])、brief_markdown (string，完整 Markdown 设计方案)、contract: { goal (string), end (string), accept_cmd (string), scope (string[]), non_goals?: string[], deliver?: { mode: "merge_main"|"open_pr"|"manual" } | { mode: "run_cmd", cmd: string } }；严禁更改 space 或直接建卡）。系统会自动剥离该代码块并同步到右侧「产品方案」与立项单。`,
-        ].join("\n");
+      ? `你拥有 kiln-mcp 工具权限（wb_list_tasks, wb_read_ledger, wb_plan）：每轮确认或更新方案后必须立即调用 wb_plan(mode: "upsert_draft", draft_id: "${draft.id}") 将 title、priority、track、workflow_preset、pm_rationale、contract（goal/end/accept_cmd/scope/non_goals/deliver）、depends_on、open_questions 与完整 brief_markdown 写入草稿与 BRIEF.md（若遇工具异常，必须在回复末尾附 \`\`\`kiln-draft-patch\\n{...}\\n\`\`\` JSON 块回填）；**严禁要求用户手动复制填入右侧「编辑原文」**；拆多卡确认后调 wb_plan(mode: "commit_split_cards")。`
+      : `当前运行在无 MCP 模式（空间/任务/账本/阵容已注入上下文）：凡确认或变更字段与方案，必须在回复末尾附 \`\`\`kiln-draft-patch\\n{...}\\n\`\`\` JSON 块（含 title, priority, track, workflow_preset, workflow, pm_rationale, workspace_mode, depends_on, open_questions, brief_markdown, contract:{goal,end,accept_cmd,scope,non_goals,deliver}；严禁改 space、私自建卡或要求用户手动复制填入右侧编辑器），系统会自动剥离并同步右侧面板。`;
 
     return [
       `你是 Kiln 的 intake 立项对话角色。当前草稿 ID: ${draft.id}，空间: ${draft.space}，cwd: ${cwd}。`,
@@ -2420,6 +2171,7 @@ export class KilnChatEngine {
 
       const executor = await this.resolveInteractiveExecutor("intake");
       const historyBefore = this.getDraftChatMessages(safeDraftId);
+      const briefBefore = this.store.readDraftBrief(safeDraftId);
       const chatFile = this.draftChatPath(safeDraftId);
       const userNow = new Date().toISOString();
       const userRecord: ChatMessageRecord = {
@@ -2503,11 +2255,7 @@ export class KilnChatEngine {
         ) {
           sessionRef = reusable.sessionRef;
           sessionReused = true;
-          const contextLines: string[] = [];
-          if (!executor.mcpEnabled) {
-            contextLines.push(this.formatDraftSnapshotLine(draft));
-          }
-          contextLines.push(...turnContextNotes);
+          const contextLines = [this.formatDraftSnapshotLine(draft), ...turnContextNotes];
           const promptForAgent = this.composePromptForAgent(effectiveMessage, contextLines);
           await activeBackend.send(sessionRef, promptForAgent);
         } else {
@@ -2611,43 +2359,19 @@ export class KilnChatEngine {
         );
         replyText = consumed.replyText;
         toolMessages = consumed.toolMessages;
-
-        if (!executor.mcpEnabled) {
-          const extracted = extractLabeledJsonPatchBlock(replyText, "kiln-draft-patch");
-          replyText = extracted.displayText;
-          if (extracted.rawJson !== null) {
-            const patchRes = this.applyNonMcpDraftPatch({
-              safeDraftId,
-              fallbackDraft: this.store.readDraft(safeDraftId) ?? draft,
-              rawJson: extracted.rawJson,
-            });
-            const detailSuffix = patchRes.errorDetail
-              ? `（${patchRes.errorDetail.replace(/\s+/g, " ").trim().slice(0, 160)}）`
-              : "";
-            toolMessages.push({
-              id: `msg-${randomUUID().slice(0, 8)}`,
-              role: "tool",
-              who: "tool",
-              name: "intake",
-              toolName: "draft_patch",
-              text: patchRes.applied
-                ? patchRes.updatedFields.length > 0
-                  ? `draft_patch · 已更新草稿字段：${patchRes.updatedFields.join(", ")}`
-                  : "draft_patch · 已同步立项单草稿"
-                : `draft_patch · 自动回填格式校验失败${detailSuffix}，请直接在右侧核对填写`,
-              at: new Date().toISOString(),
-            });
-            if (!replyText) {
-              replyText = patchRes.applied
-                ? "已更新右侧立项单草稿。"
-                : "已回复（自动回填格式未识别，请直接在右侧核对立项字段）。";
-            }
-          }
-        }
       }
 
       const optionsExtracted = extractChatOptionsFromReply(replyText);
-      replyText = optionsExtracted.displayText;
+      const finalized = finalizeIntakeTurnReply({
+        store: this.store,
+        ...(this.sseHub ? { sseHub: this.sseHub } : {}),
+        safeDraftId,
+        fallbackDraft: this.store.readDraft(safeDraftId) ?? draft,
+        briefBefore,
+        rawReplyText: optionsExtracted.displayText,
+      });
+      replyText = finalized.replyText;
+      toolMessages.push(...finalized.extraToolMessages);
 
       for (const toolMsg of toolMessages) {
         appendNdjsonLine(chatFile, toolMsg);
@@ -2812,13 +2536,10 @@ export class KilnChatEngine {
         ) {
           sessionRef = reusable.sessionRef;
           sessionReused = true;
-          const contextLines: string[] = [];
-          if (!executor.mcpEnabled) {
-            contextLines.push(
-              `[当前任务契约 v${card.contract_version}: goal=${card.contract.goal}, end=${card.contract.end}, accept_cmd=${card.contract.accept_cmd}, scope=${card.contract.scope.join(", ")}]`,
-            );
-          }
-          contextLines.push(...turnContextNotes);
+          const contextLines = [
+            `[当前任务契约 v${card.contract_version}: goal=${card.contract.goal}, end=${card.contract.end}, accept_cmd=${card.contract.accept_cmd}, scope=${card.contract.scope.join(", ")}]`,
+            ...turnContextNotes,
+          ];
           const promptForAgent = this.composePromptForAgent(effectiveMessage, contextLines);
           await executor.backend.send(sessionRef, promptForAgent);
         } else {
@@ -2913,50 +2634,48 @@ export class KilnChatEngine {
         replyText = consumed.replyText;
         toolMessages = consumed.toolMessages;
 
-        if (!executor.mcpEnabled) {
-          const decisionExtracted = extractLabeledJsonPatchBlock(replyText, "kiln-decision-patch");
-          replyText = decisionExtracted.displayText;
-          if (decisionExtracted.rawJson !== null) {
-            const decPatchRes = this.applyNonMcpDecisionPatch({
-              safeTaskId,
-              rawJson: decisionExtracted.rawJson,
-            });
-            toolMessages.push({
-              id: `msg-${randomUUID().slice(0, 8)}`,
-              role: "tool",
-              who: "tool",
-              name: "resolver",
-              toolName: "decision_patch",
-              text: decPatchRes.message,
-              at: new Date().toISOString(),
-            });
-          }
+        const decisionExtracted = extractLabeledJsonPatchBlock(replyText, "kiln-decision-patch");
+        replyText = decisionExtracted.displayText;
+        if (decisionExtracted.rawJson !== null) {
+          const decPatchRes = this.applyNonMcpDecisionPatch({
+            safeTaskId,
+            rawJson: decisionExtracted.rawJson,
+          });
+          toolMessages.push({
+            id: `msg-${randomUUID().slice(0, 8)}`,
+            role: "tool",
+            who: "tool",
+            name: "resolver",
+            toolName: "decision_patch",
+            text: decPatchRes.message,
+            at: new Date().toISOString(),
+          });
+        }
 
-          const extracted = extractLabeledJsonPatchBlock(replyText, "kiln-contract-patch");
-          replyText = extracted.displayText;
-          if (extracted.rawJson !== null) {
-            const patchRes = this.applyNonMcpContractPatch({
-              safeTaskId,
-              rawJson: extracted.rawJson,
-            });
-            toolMessages.push({
-              id: `msg-${randomUUID().slice(0, 8)}`,
-              role: "tool",
-              who: "tool",
-              name: "resolver",
-              toolName: "contract_patch",
-              text: patchRes.message,
-              at: new Date().toISOString(),
-            });
-            if (!replyText) {
-              replyText = patchRes.applied
-                ? "已按讨论更新当前任务契约。"
-                : "已记录讨论回复（契约未自动变更，请核对后在右侧拍板）。";
-            }
-          }
+        const extracted = extractLabeledJsonPatchBlock(replyText, "kiln-contract-patch");
+        replyText = extracted.displayText;
+        if (extracted.rawJson !== null) {
+          const patchRes = this.applyNonMcpContractPatch({
+            safeTaskId,
+            rawJson: extracted.rawJson,
+          });
+          toolMessages.push({
+            id: `msg-${randomUUID().slice(0, 8)}`,
+            role: "tool",
+            who: "tool",
+            name: "resolver",
+            toolName: "contract_patch",
+            text: patchRes.message,
+            at: new Date().toISOString(),
+          });
           if (!replyText) {
-            replyText = "已按讨论同步右侧待决方案，请确认后点击执行推进。";
+            replyText = patchRes.applied
+              ? "已按讨论更新当前任务契约。"
+              : "已记录讨论回复（契约未自动变更，请核对后在右侧拍板）。";
           }
+        }
+        if (!replyText) {
+          replyText = "已按讨论同步右侧待决方案，请确认后点击执行推进。";
         }
       }
 

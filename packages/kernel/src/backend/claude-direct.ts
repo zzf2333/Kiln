@@ -26,7 +26,6 @@ import {
   isReadOnlyRole,
   type ApprovalHandler,
   type BackendAgentDescriptor,
-  type BackendModeDescriptor,
   type BackendModelDescriptor,
   type BackendRunSpec,
   type ProviderProbeSnapshot,
@@ -40,6 +39,13 @@ import {
   resolveProviderUsageRule,
   type ProviderUsageNormalizerState,
 } from "./usage-normalizer.js";
+
+import {
+  CLAUDE_MODES,
+  DEFAULT_CLAUDE_MODELS,
+  buildClaudeCliArgs,
+  mergeClaudeCustomModels,
+} from "./claude-direct-args.js";
 
 const DEFAULT_CANCEL_TIMEOUT_MS = 3_000;
 
@@ -56,21 +62,6 @@ export const CLAUDE_DIRECT_CAPABILITIES: BackendCapabilities = {
   readOnlySandbox: true,
   warmSessionReuse: true,
 };
-
-const CLAUDE_MODES: readonly BackendModeDescriptor[] = [
-  { id: "plan", label: "Plan (read-only)" },
-  { id: "acceptEdits", label: "Accept edits" },
-];
-
-const DEFAULT_CLAUDE_MODELS: readonly BackendModelDescriptor[] = [
-  {
-    id: "claude-sonnet-4-6",
-    label: "Claude Sonnet 4.6",
-    thinkingOptions: ["low", "medium", "high"],
-  },
-  { id: "claude-opus-4-6", label: "Claude Opus 4.6", thinkingOptions: ["low", "medium", "high"] },
-  { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", thinkingOptions: ["low", "medium", "high"] },
-];
 
 export interface ClaudeDirectBackendOptions {
   provider: ProviderEntry;
@@ -112,47 +103,6 @@ function buildProcessEnv(
   runEnv?: Record<string, string>,
 ): NodeJS.ProcessEnv {
   return buildAgentCliEnv(providerEnv, runEnv);
-}
-
-function mergeCustomModels(
-  base: readonly BackendModelDescriptor[],
-  customModels: readonly string[],
-): BackendModelDescriptor[] {
-  const out = base.map((m) => ({ ...m, thinkingOptions: [...m.thinkingOptions] }));
-  const seen = new Set(out.map((m) => m.id));
-  for (const raw of customModels) {
-    const id = raw.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    out.push({ id, label: id, thinkingOptions: [] });
-  }
-  return out;
-}
-
-function stripConflictingClaudeFlags(baseArgs: readonly string[]): string[] {
-  const cleaned: string[] = [];
-  const skipWithVal = new Set(["--permission-mode", "--model", "--mcp-config", "--resume"]);
-  for (let i = 0; i < baseArgs.length; i++) {
-    const arg = baseArgs[i]!;
-    if (skipWithVal.has(arg)) {
-      i += 1;
-      continue;
-    }
-    cleaned.push(arg);
-  }
-  if (!cleaned.includes("-p") && !cleaned.includes("--print")) {
-    cleaned.push("-p");
-  }
-  if (!cleaned.includes("--output-format")) {
-    cleaned.push("--output-format", "stream-json");
-  }
-  if (!cleaned.includes("--input-format")) {
-    cleaned.push("--input-format", "stream-json");
-  }
-  if (!cleaned.includes("--verbose")) {
-    cleaned.push("--verbose");
-  }
-  return cleaned;
 }
 
 /**
@@ -211,7 +161,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
       available: true,
       version: probe.version,
     });
-    const models = mergeCustomModels(DEFAULT_CLAUDE_MODELS, this.provider.custom_models);
+    const models = mergeClaudeCustomModels(DEFAULT_CLAUDE_MODELS, this.provider.custom_models);
     return {
       available: true,
       version: probe.version,
@@ -244,7 +194,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
 
   async listModels(_agent: string): Promise<BackendModelDescriptor[]> {
     this.assertNotDisposed();
-    return mergeCustomModels(DEFAULT_CLAUDE_MODELS, this.provider.custom_models);
+    return mergeClaudeCustomModels(DEFAULT_CLAUDE_MODELS, this.provider.custom_models);
   }
 
   async capabilities(_agent: string): Promise<BackendCapabilities> {
@@ -295,16 +245,13 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     mcpConfigPath: string | null,
     resumeSessionId: string | null,
   ): string[] {
-    const args = stripConflictingClaudeFlags(this.provider.args);
-    args.push("--model", runSpec.model);
-    args.push("--permission-mode", isReadOnly ? "plan" : "acceptEdits");
-    if (mcpConfigPath) {
-      args.push("--mcp-config", mcpConfigPath);
-    }
-    if (resumeSessionId) {
-      args.push("--resume", resumeSessionId);
-    }
-    return args;
+    return buildClaudeCliArgs(
+      this.provider.args,
+      runSpec,
+      isReadOnly,
+      mcpConfigPath,
+      resumeSessionId,
+    );
   }
 
   private spawnClaudeProcess(

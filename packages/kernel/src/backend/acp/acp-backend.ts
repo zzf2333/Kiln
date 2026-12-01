@@ -12,13 +12,11 @@ import {
   type ClientConnection,
   type ClientContext,
   type ContentBlock,
-  type NewSessionResponse,
   type PermissionOption,
   type PromptResponse,
   type RequestPermissionOutcome,
   type RequestPermissionRequest,
   type SessionNotification,
-  type ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
 import {
   MAX_ATTACHMENT_BYTES,
@@ -28,7 +26,6 @@ import {
   type SessionRef,
 } from "@kiln/protocol";
 import { terminateProcessTree } from "../../gate/command-runner.js";
-import { assertSafeSegment, writeFileAtomic } from "../../store/index.js";
 import type { ProviderHealthTracker } from "../provider-health.js";
 import {
   TurnEventQueue,
@@ -43,9 +40,7 @@ import {
 import {
   SessionResumeUnavailableError,
   assertRoleAgentEligible,
-  isFullAccessMode,
   isReadOnlyRole,
-  selectSafeModeId,
   type ApprovalHandler,
   type ApprovalRequestEvent,
   type BackendAgentDescriptor,
@@ -64,6 +59,23 @@ import {
   resolveProviderUsageRule,
   type ProviderUsageNormalizerState,
 } from "../usage-normalizer.js";
+import {
+  classifyAcpPermissionToolCall,
+  getDefaultAcpArgs,
+  isAllowedMountedKilnMcpToolCall,
+  isReadableInsideCwd,
+  mergeCustomModels,
+  pickAllowOption,
+  pickRejectOption,
+  readAcpProbeCache,
+  selectAcpSessionModeId,
+  sliceLineRange,
+  toBackendModels,
+  toBackendModes,
+  writeAcpProbeCache,
+  type AcpProbeCacheEntry,
+  type ExtendedNewSessionResponse,
+} from "./acp-permissions.js";
 
 const DEFAULT_CANCEL_TIMEOUT_MS = 3_000;
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
@@ -93,23 +105,6 @@ export interface AcpBackendOptions {
   probeOptions?: ProbeCliBinaryOptions;
 }
 
-interface AcpProbeCacheEntry {
-  schemaVersion: 1;
-  signature: {
-    resolvedPath: string;
-    mtimeMs: number;
-    version: string | null;
-    args: string[];
-    env: Array<[string, string]>;
-    customModels: string[];
-  };
-  capabilities: BackendCapabilities;
-  modes: BackendModeDescriptor[];
-  defaultModeId: string | null;
-  models: BackendModelDescriptor[];
-  cachedAt: string;
-}
-
 interface PendingAcpApproval {
   id: string;
   sessionId: string;
@@ -133,6 +128,7 @@ interface AcpSessionState {
   agentCtx: ClientContext;
   runSpec: BackendRunSpec;
   isReadOnly: boolean;
+  mountedMcpNames: ReadonlySet<string>;
   canonicalCwd: string;
   canonicalAllowedWriteRoots: string[];
   usageState: ProviderUsageNormalizerState;
@@ -140,19 +136,6 @@ interface AcpSessionState {
   exited: boolean;
   turnSeq: number;
   currentTurn: AcpTurnState | null;
-}
-
-interface ExtendedNewSessionResponse extends NewSessionResponse {
-  models?: {
-    currentModelId?: string | null;
-    availableModels?: Array<{
-      modelId?: string;
-      id?: string;
-      name?: string;
-      label?: string;
-      description?: string;
-    }>;
-  } | null;
 }
 
 interface ExtendedPromptResponse extends PromptResponse {
@@ -171,201 +154,6 @@ function buildProcessEnv(
   runEnv?: Record<string, string>,
 ): NodeJS.ProcessEnv {
   return buildAgentCliEnv(providerEnv, runEnv);
-}
-
-function getDefaultAcpArgs(providerId: string): string[] {
-  switch (providerId) {
-    case "agy":
-      return ["acp", "--stdio", "--disable-telemetry"];
-    case "gemini":
-      return ["--experimental-acp"];
-    default:
-      return ["acp"];
-  }
-}
-
-const MUTATING_KIND_SET = new Set(["write", "edit", "delete", "move", "execute"]);
-const MUTATING_KEYWORD_RE =
-  /(?:^|[^a-z0-9])(write|edit|create|delete|remove|unlink|patch|move|rename|mkdir|bash|zsh|sh|shell|exec|command|terminal)(?:$|[^a-z0-9])/i;
-
-function splitCamelCase(input: string): string {
-  return input.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
-}
-
-function isWriteOrExecuteToolCall(toolCall: ToolCallUpdate | undefined): boolean {
-  if (!toolCall) {
-    return true;
-  }
-  const rawKind = typeof toolCall.kind === "string" ? toolCall.kind.trim() : "";
-  const kind = rawKind.toLowerCase();
-  // Fail closed when `kind` is absent or stripped by @agentclientprotocol/sdk's `defaultOnError`
-  // on non-standard values (e.g. "write_file" / "run_shell").
-  if (!kind || MUTATING_KIND_SET.has(kind)) {
-    return true;
-  }
-  const title = String(toolCall.title ?? "");
-  const name = String(toolCall.name ?? "");
-  const rawInput = toolCall.rawInput !== undefined ? JSON.stringify(toolCall.rawInput) : "";
-  return MUTATING_KEYWORD_RE.test(splitCamelCase(`${rawKind} ${title} ${name} ${rawInput}`));
-}
-
-function extractCandidateWritePaths(toolCall: ToolCallUpdate | undefined): string[] {
-  const candidates: string[] = [];
-  if (!toolCall) {
-    return candidates;
-  }
-  for (const loc of toolCall.locations ?? []) {
-    if (typeof loc?.path === "string" && loc.path.trim().length > 0) {
-      candidates.push(loc.path.trim());
-    }
-  }
-  if (toolCall.rawInput && typeof toolCall.rawInput === "object") {
-    const raw = toolCall.rawInput as Record<string, unknown>;
-    for (const key of ["path", "filePath", "file_path", "target", "file", "destination", "dest"]) {
-      const val = raw[key];
-      if (typeof val === "string" && val.trim().length > 0) {
-        candidates.push(val.trim());
-      }
-    }
-  }
-  return candidates;
-}
-
-function resolveCanonicalCandidatePath(resolved: string): string {
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    // Target or intermediate subdirectories might not exist yet; walk ancestors until an existing one is found.
-    const missingSegments: string[] = [];
-    let probe = resolved;
-    while (true) {
-      const parent = path.dirname(probe);
-      if (parent === probe) {
-        return resolved;
-      }
-      missingSegments.push(path.basename(probe));
-      probe = parent;
-      try {
-        const canonicalAncestor = fs.realpathSync(probe);
-        return path.join(canonicalAncestor, ...missingSegments.reverse());
-      } catch {
-        // Keep walking upward until an existing ancestor directory is found.
-      }
-    }
-  }
-}
-
-function isPathInsideRoots(
-  candidatePath: string,
-  cwd: string,
-  allowedRoots: readonly string[],
-): boolean {
-  const resolved = path.isAbsolute(candidatePath)
-    ? path.resolve(candidatePath)
-    : path.resolve(cwd, candidatePath);
-
-  const canonicalTarget = resolveCanonicalCandidatePath(resolved);
-
-  return allowedRoots.some((root) => {
-    const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-    return canonicalTarget === root || canonicalTarget.startsWith(prefix);
-  });
-}
-
-function pickAllowOption(options: readonly PermissionOption[]): RequestPermissionOutcome {
-  const hit =
-    options.find((o) => o.kind === "allow_once") ??
-    options.find((o) => String(o.kind).startsWith("allow")) ??
-    options[0];
-  return hit ? { outcome: "selected", optionId: hit.optionId } : { outcome: "cancelled" };
-}
-
-function pickRejectOption(options: readonly PermissionOption[]): RequestPermissionOutcome {
-  const hit =
-    options.find((o) => o.kind === "reject_once") ??
-    options.find((o) => String(o.kind).startsWith("reject")) ??
-    options.find((o) => /reject|deny|cancel/i.test(`${o.optionId} ${o.name}`));
-  return hit ? { outcome: "selected", optionId: hit.optionId } : { outcome: "cancelled" };
-}
-
-function toBackendModes(res: ExtendedNewSessionResponse): BackendModeDescriptor[] {
-  const rawModes = res.modes?.availableModes ?? [];
-  return rawModes.map((m) => {
-    const desc: BackendModeDescriptor = {
-      id: m.id,
-      label: m.name || m.id,
-      ...(m.description ? { description: m.description } : {}),
-    };
-    if (isFullAccessMode(desc)) {
-      desc.isFullAccess = true;
-    }
-    return desc;
-  });
-}
-
-function toBackendModels(res: ExtendedNewSessionResponse): BackendModelDescriptor[] {
-  const rawModels = res.models?.availableModels ?? [];
-  const models: BackendModelDescriptor[] = [];
-  const seen = new Set<string>();
-  for (const m of rawModels) {
-    const id = (m.modelId ?? m.id ?? "").trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    models.push({
-      id,
-      label: (m.name ?? m.label ?? id).trim() || id,
-      ...(m.description ? { description: m.description } : {}),
-      thinkingOptions: [],
-    });
-  }
-  return models;
-}
-
-function mergeCustomModels(
-  discovered: readonly BackendModelDescriptor[],
-  customModels: readonly string[],
-): BackendModelDescriptor[] {
-  const out = discovered.map((m) => ({
-    ...m,
-    thinkingOptions: [...m.thinkingOptions],
-  }));
-  const seen = new Set(out.map((m) => m.id));
-  for (const raw of customModels) {
-    const id = raw.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    out.push({ id, label: id, thinkingOptions: [] });
-  }
-  return out;
-}
-
-function isReadableInsideCwd(rawPath: string, canonicalCwd: string): string | null {
-  if (!rawPath || rawPath.includes("\0")) {
-    return null;
-  }
-  const resolved = path.isAbsolute(rawPath)
-    ? path.resolve(rawPath)
-    : path.resolve(canonicalCwd, rawPath);
-  try {
-    const realTarget = fs.realpathSync(resolved);
-    const prefix = canonicalCwd.endsWith(path.sep) ? canonicalCwd : `${canonicalCwd}${path.sep}`;
-    if (realTarget === canonicalCwd || realTarget.startsWith(prefix)) {
-      return realTarget;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function sliceLineRange(content: string, line?: number | null, limit?: number | null): string {
-  if (!line && !limit) {
-    return content;
-  }
-  const lines = content.split("\n");
-  const startIdx = Math.max(0, (line ?? 1) - 1);
-  const endIdx = limit && limit > 0 ? startIdx + limit : lines.length;
-  return lines.slice(startIdx, endIdx).join("\n");
 }
 
 /**
@@ -409,67 +197,12 @@ export class AcpBackend implements ProviderTelemetryBackend {
     this.probeOptions = options.probeOptions;
   }
 
-  private resolveProbeCacheFile(): string | null {
-    if (!this.kilnHome) {
-      return null;
-    }
-    const safeId = assertSafeSegment(this.provider.id, "providerId");
-    return path.join(path.resolve(this.kilnHome), "cache", `acp-probe-${safeId}.json`);
-  }
-
   private readProbeCache(expectedSigJson: string): AcpProbeCacheEntry | null {
-    const cacheFile = this.resolveProbeCacheFile();
-    if (!cacheFile) {
-      return null;
-    }
-    try {
-      const raw = fs.readFileSync(cacheFile, "utf8");
-      const parsed = JSON.parse(raw) as Partial<AcpProbeCacheEntry> | null;
-      if (
-        !parsed ||
-        parsed.schemaVersion !== 1 ||
-        !parsed.signature ||
-        JSON.stringify(parsed.signature) !== expectedSigJson ||
-        !parsed.capabilities ||
-        typeof parsed.capabilities !== "object" ||
-        Array.isArray(parsed.capabilities) ||
-        !Array.isArray(parsed.modes) ||
-        !parsed.modes.every(
-          (m) =>
-            Boolean(m) &&
-            typeof m === "object" &&
-            typeof m.id === "string" &&
-            typeof m.label === "string",
-        ) ||
-        !Array.isArray(parsed.models) ||
-        !parsed.models.every(
-          (m) =>
-            Boolean(m) &&
-            typeof m === "object" &&
-            typeof m.id === "string" &&
-            typeof m.label === "string" &&
-            Array.isArray(m.thinkingOptions) &&
-            m.thinkingOptions.every((opt) => typeof opt === "string"),
-        )
-      ) {
-        return null;
-      }
-      return parsed as AcpProbeCacheEntry;
-    } catch {
-      return null;
-    }
+    return readAcpProbeCache(this.kilnHome, this.provider.id, expectedSigJson);
   }
 
   private writeProbeCache(entry: AcpProbeCacheEntry): void {
-    const cacheFile = this.resolveProbeCacheFile();
-    if (!cacheFile) {
-      return;
-    }
-    try {
-      writeFileAtomic(cacheFile, `${JSON.stringify(entry, null, 2)}\n`);
-    } catch {
-      // Cache persistence is best-effort and must never fail probing.
-    }
+    writeAcpProbeCache(this.kilnHome, this.provider.id, entry);
   }
 
   private getCommandAndArgs(): { command: string; args: string[] } {
@@ -968,6 +701,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
         env: runSpec.env ? { ...runSpec.env } : undefined,
       },
       isReadOnly,
+      mountedMcpNames: new Set((runSpec.mcpServers ?? []).map((m) => m.name)),
       canonicalCwd,
       canonicalAllowedWriteRoots,
       usageState: createProviderUsageNormalizerState(),
@@ -1088,21 +822,12 @@ export class AcpBackend implements ProviderTelemetryBackend {
         this.provider.custom_models,
       );
 
-      let chosenModeId: string | undefined;
-      if (isReadOnly) {
-        const readOnlyMode = modeDescs.find((m) => m.id === "plan" || m.id === "read-only");
-        if (readOnlyMode) {
-          chosenModeId = readOnlyMode.id;
-        } else {
-          chosenModeId = selectSafeModeId(this.provider.id, modeDescs, {
-            allowFullAccessFallback: runSpec.allowFullAccessFallback,
-          });
-        }
-      } else {
-        chosenModeId = selectSafeModeId(this.provider.id, modeDescs, {
-          allowFullAccessFallback: runSpec.allowFullAccessFallback,
-        });
-      }
+      const chosenModeId = selectAcpSessionModeId(
+        this.provider.id,
+        isReadOnly,
+        modeDescs,
+        runSpec.allowFullAccessFallback,
+      );
 
       if (chosenModeId && chosenModeId !== newSessionRes.modes?.currentModeId) {
         await agentCtx.request(
@@ -1483,50 +1208,25 @@ export class AcpBackend implements ProviderTelemetryBackend {
   ): Promise<{ outcome: RequestPermissionOutcome }> {
     const turn = session.currentTurn;
     const options = params.options ?? [];
-    const at = new Date().toISOString();
-    const isMutating = isWriteOrExecuteToolCall(params.toolCall);
-    const candidatePaths = extractCandidateWritePaths(params.toolCall);
-
-    const outOfRoot =
-      isMutating &&
-      candidatePaths.some(
-        (p) => !isPathInsideRoots(p, session.canonicalCwd, session.canonicalAllowedWriteRoots),
-      );
-
-    const approvalId = `acp-appr-${randomUUID()}`;
-    const rawKind =
-      typeof params.toolCall?.kind === "string" ? params.toolCall.kind.toLowerCase() : "";
-    const action = outOfRoot
-      ? "outside_scope"
-      : isMutating
-        ? MUTATING_KIND_SET.has(rawKind)
-          ? rawKind
-          : "file_write"
-        : rawKind || "read";
-    const detail =
-      candidatePaths[0] ??
-      params.toolCall?.title ??
-      params.toolCall?.name ??
-      JSON.stringify(params.toolCall ?? {});
-
-    if (turn && !turn.queue.isFinished()) {
-      turn.queue.push({
-        kind: "approval",
-        at,
-        id: approvalId,
-        action,
-        detail,
-      });
+    if (isAllowedMountedKilnMcpToolCall(params.toolCall, session.mountedMcpNames)) {
+      return { outcome: pickAllowOption(options) };
     }
-
-    // P3 guardrail: read-only roles NEVER approve mutating/execute actions.
+    const at = new Date().toISOString();
+    const { isMutating, outOfRoot, action, detail } = classifyAcpPermissionToolCall({
+      toolCall: params.toolCall,
+      canonicalCwd: session.canonicalCwd,
+      canonicalAllowedWriteRoots: session.canonicalAllowedWriteRoots,
+    });
+    const approvalId = `acp-appr-${randomUUID()}`;
+    if (turn && !turn.queue.isFinished()) {
+      turn.queue.push({ kind: "approval", at, id: approvalId, action, detail });
+    }
     if (session.isReadOnly && isMutating) {
       return { outcome: pickRejectOption(options) };
     }
     if (outOfRoot && this.approvalHandlers.size === 0) {
       return { outcome: pickRejectOption(options) };
     }
-
     if (this.approvalHandlers.size === 0) {
       return { outcome: isMutating ? pickRejectOption(options) : pickAllowOption(options) };
     }

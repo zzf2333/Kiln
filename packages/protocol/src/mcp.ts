@@ -11,7 +11,11 @@ import {
   WorkspaceModeSchema,
 } from "./card.js";
 import { RoleIdSchema } from "./config.js";
-import { WorkflowBlueprintSchema, validateSplitCardsDag } from "./workflow.js";
+import {
+  WorkflowBlueprintSchema,
+  WorkflowPresetSchema,
+  validateSplitCardsDag,
+} from "./workflow.js";
 import {
   MCP_ROLE_ALLOWLIST,
   MCP_TOOL_NAMES,
@@ -83,6 +87,48 @@ export const WbSplitCardsPlanInputSchema = z.object({
 });
 export type WbSplitCardsPlanInput = z.infer<typeof WbSplitCardsPlanInputSchema>;
 
+export const flexibleDraftStringListSchema = z.preprocess(
+  (val) => {
+    if (val === undefined || val === null) return undefined;
+    if (typeof val === "string") {
+      return val
+        .split(/\r?\n/)
+        .map((line) =>
+          line
+            .trim()
+            .replace(/^[-*•]\s+/, "")
+            .trim(),
+        )
+        .filter((line) => line.length > 0);
+    }
+    if (Array.isArray(val)) {
+      return val
+        .map((item) => (typeof item === "string" ? item.trim() : item))
+        .filter((item) => typeof item !== "string" || item.length > 0);
+    }
+    return val;
+  },
+  z.array(z.string().min(1)).optional(),
+);
+
+const optionalDraftTrimmedStringSchema = z.preprocess((val) => {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  return val;
+}, z.string().min(1).optional());
+
+export const UpsertDraftContractPatchSchema = CardContractSchema.partial().extend({
+  goal: optionalDraftTrimmedStringSchema,
+  end: optionalDraftTrimmedStringSchema,
+  accept_cmd: optionalDraftTrimmedStringSchema,
+  accept_files_hash: optionalDraftTrimmedStringSchema,
+  scope: flexibleDraftStringListSchema,
+  non_goals: flexibleDraftStringListSchema,
+});
+
 const WbPlanBaseUnionSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("upsert_draft"),
@@ -92,11 +138,13 @@ const WbPlanBaseUnionSchema = z.discriminatedUnion("mode", [
     priority: PrioritySchema.optional(),
     track: TrackSchema.optional(),
     workspace_mode: WorkspaceModeSchema.optional(),
-    depends_on: z.array(z.string().min(1)).optional(),
-    open_questions: z.array(z.string().min(1)).optional(),
+    workflow_preset: WorkflowPresetSchema.optional(),
+    pm_rationale: z.string().trim().min(1).optional(),
+    depends_on: flexibleDraftStringListSchema,
+    open_questions: flexibleDraftStringListSchema,
     workflow: WorkflowBlueprintSchema.optional(),
     attachments: z.array(TaskAttachmentSchema).optional(),
-    contract: CardContractSchema.partial().optional(),
+    contract: UpsertDraftContractPatchSchema.optional(),
     brief_markdown: z.string().optional(),
   }),
   z.object({

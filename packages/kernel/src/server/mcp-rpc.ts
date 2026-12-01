@@ -4,7 +4,6 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import net from "node:net";
 import path from "node:path";
 import {
-  DraftCardSchema,
   McpToolNameSchema,
   PendingDecisionSchema,
   RECEIPT_KINDS,
@@ -67,8 +66,8 @@ import {
   resolveCardLimits,
   supersedePendingDecisionForRework,
 } from "./pending-decisions.js";
+import { upsertDraftFromAgentPatch } from "./draft-upsert.js";
 import {
-  alignDraftWorkspaceAndWorkflow,
   validateCommitContract,
   validateCommitWorkflow,
   validateCommitWorkspace,
@@ -900,72 +899,14 @@ export class McpRpcServer {
             message: `Role "${claims.role}" is not allowed to call wb_plan(${input.mode})`,
           });
         }
-        assertSafeSegment(input.draft_id, "draft_id");
-        if (input.space !== undefined) {
-          assertSafeSegment(input.space, "space");
-        }
-        const existing = this.store.readDraft(input.draft_id);
-        const rosterCfg = this.store.readEffectiveRosterConfig();
-        const hostStagedRoleIds = new Set(
-          Object.entries(rosterCfg.roster)
-            .filter(([, entry]) => entry.perm === "host_staged")
-            .map(([id]) => id),
-        );
-        const mergedContract = {
-          ...(existing?.contract ?? {}),
-          ...(input.contract ?? {}),
-        };
-        const aligned = alignDraftWorkspaceAndWorkflow({
-          ...(existing?.space !== undefined ? { existingSpace: existing.space } : {}),
-          ...(input.space !== undefined ? { inputSpace: input.space } : {}),
-          ...(existing?.workspace_mode !== undefined
-            ? { existingWorkspaceMode: existing.workspace_mode }
-            : {}),
-          ...(input.workspace_mode !== undefined
-            ? { inputWorkspaceMode: input.workspace_mode }
-            : {}),
-          ...((input.workflow ?? existing?.workflow) !== undefined
-            ? { workflow: input.workflow ?? existing?.workflow }
-            : {}),
-          hasDeliverCmd: mergedContract.deliver?.mode === "run_cmd",
-          hostStagedRoleIds,
-        });
-        const draft = DraftCardSchema.parse({
-          schema_version: 1,
-          id: input.draft_id,
-          title: input.title ?? existing?.title ?? "",
-          space: aligned.space,
-          priority: input.priority ?? existing?.priority ?? "P2",
-          track: input.track ?? existing?.track ?? "L2",
-          workspace_mode: aligned.workspaceMode,
-          depends_on: input.depends_on ?? existing?.depends_on ?? [],
-          ...((input.open_questions ?? existing?.open_questions) !== undefined
-            ? { open_questions: input.open_questions ?? existing?.open_questions }
-            : {}),
-          ...(aligned.workflow !== undefined ? { workflow: aligned.workflow } : {}),
-          // Preserve HTTP-managed draft attachments; ignore unvalidated attachments metadata from agent RPC.
-          ...(existing?.attachments !== undefined ? { attachments: existing.attachments } : {}),
-          contract: mergedContract,
-          session_ref: existing?.session_ref ?? null,
-          ...(existing?.intake_open !== undefined ? { intake_open: existing.intake_open } : {}),
-          created_at: existing?.created_at ?? now,
-          updated_at: now,
-        });
-        this.store.writeDraft(draft);
-        if (input.brief_markdown !== undefined) {
-          this.store.writeDraftBrief(input.draft_id, input.brief_markdown);
-        }
-        const storedBrief = this.store.readDraftBrief(input.draft_id);
-        this.sseHub.publish({
-          type: "intake.progress",
+        const { draft, storedBrief } = upsertDraftFromAgentPatch({
+          store: this.store,
+          sseHub: this.sseHub,
           draftId: input.draft_id,
-          kind: "draft_updated",
+          patch: input,
+          allowSpaceInput: true,
           toolName: "wb_plan",
-          text:
-            input.brief_markdown !== undefined && input.brief_markdown.trim().length > 0
-              ? "已同步《产品方案》与立项草稿"
-              : "已更新立项草稿字段",
-          at: now,
+          now,
         });
         return {
           ok: true,
