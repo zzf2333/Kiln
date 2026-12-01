@@ -325,3 +325,14 @@ fix = ["b28e81afb6d544dffda03b7a4b2392866632cdff"]
 risk = "high"
 files = ["packages/kernel/src/server/workflow-autoseed.ts"]
 defect = "maybeSeedDefaultWorkflowBindings 在多可用底座冷启动自动播种 workflows.yaml 时只为 stage_bindings.advisor 填充单个只读主绑定而将 stage_fallbacks.advisor 留空，导致 E2 双脑方案博弈（dualSynthesis）在首日默认配置下因找不到健康异构 Brain B 备选而静默退化为单脑。"
+
+[[cases]]
+id = "R40"
+intro = "376f4e1a03b6bc1a5627763b7d4fc819e00bcead"
+fix = ["4a3887af807ebc3a637608cdb4ed7426ebc3b971"]
+risk = "high"
+files = [
+  "packages/kernel/src/backend/acp/acp-backend.ts",
+  "packages/kernel/src/backend/claude-direct.ts",
+]
+defect = "AcpBackend.handlePermissionRequest 在只读会话中将已挂载的 kiln-mcp 白名单工具（如 wb_plan）连同普通写/执行工具一并拦截，且 ClaudeDirectBackend 在 -p --permission-mode plan 无头模式下注入 --mcp-config 时未传入 --allowedTools mcp__kiln__*，导致只读立项角色无法调用 wb_plan(upsert_draft) 将定稿自动写入 BRIEF.md。"
