@@ -8,6 +8,7 @@ import {
 import { fmtTime } from "../state/format";
 import type { IntakeProgressItem } from "../state/store";
 import { CornerUpLeftIcon } from "./Icons";
+import { ChatThinkingCard } from "./ChatThinkingCard";
 import { MarkdownContent } from "./MarkdownContent";
 import { OptionPickerCard } from "./OptionPickerCard";
 
@@ -520,43 +521,12 @@ export function ChatTimeline({
           })}
 
           {busy ? (
-            <div className="msg msg-thinking">
-              <div className="msg-head">
-                <div className="msg-head-l">
-                  <span className="msg-role-dot is-busy" aria-hidden="true" />
-                  <span className="msg-who">{roleLabel}</span>
-                </div>
-              </div>
-              <div className="worklog is-live">
-                <div className="worklog-live-head">
-                  <span>{busyLabel}</span>
-                  {progressLogs.length > 0 ? (
-                    <span className="worklog-toggle-r mono">{progressLogs.length} 步</span>
-                  ) : null}
-                </div>
-                {progressLogs.length > 0 ? (
-                  <ul className="worklog-rail" aria-label="立项探索进度" ref={liveRailRef}>
-                    {progressLogs.map((step, idx) => (
-                      <li
-                        key={`${step.at}-${idx}`}
-                        className={`worklog-item ${
-                          step.kind === "draft_updated" ? "is-ok" : "is-neutral"
-                        }`}
-                      >
-                        <span className="worklog-node" aria-hidden="true" />
-                        <div className="worklog-body">
-                          <div className="worklog-row">
-                            <span className="worklog-detail mono" title={step.text}>
-                              {step.text}
-                            </span>
-                          </div>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            </div>
+            <ChatThinkingCard
+              roleLabel={roleLabel}
+              busyLabel={busyLabel}
+              progressLogs={progressLogs}
+              liveRailRef={liveRailRef}
+            />
           ) : null}
         </div>
       </div>

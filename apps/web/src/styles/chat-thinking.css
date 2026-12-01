@@ -1,0 +1,205 @@
+@layer components {
+  .worklog.is-live {
+    position: relative;
+    border-color: rgba(200, 135, 90, 0.28);
+    overflow: hidden;
+    transition:
+      max-width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.2s var(--ease);
+  }
+
+  .worklog.is-live.is-hearth-compact {
+    max-width: min(420px, 100%);
+  }
+
+  .worklog.is-live.is-hearth-expanded {
+    max-width: 100%;
+  }
+
+  .worklog.is-live.is-hearth-compact .worklog-live-head {
+    border-bottom: none;
+  }
+
+  .worklog.is-live::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 1.5px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--ember-1) 25%,
+      var(--ember-3) 50%,
+      var(--ember-1) 75%,
+      transparent 100%
+    );
+    background-size: 200% 100%;
+    animation: kiln-hearth-sweep 2.4s linear infinite;
+    pointer-events: none;
+  }
+
+  .worklog-live-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .worklog-live-title {
+    color: var(--t1);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .worklog-live-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    font-size: 11.5px;
+    color: var(--t3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .worklog-live-timer {
+    color: var(--t3);
+  }
+
+  .kiln-hearth-svg {
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+    overflow: visible;
+  }
+
+  .kiln-hearth-arch {
+    stroke: var(--acc);
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    opacity: 0.88;
+  }
+
+  .kiln-hearth-flame-outer {
+    fill: var(--ember-2);
+    transform-origin: 12px 17px;
+    animation: kiln-flame-breathe 1.35s ease-in-out infinite alternate;
+  }
+
+  .kiln-hearth-flame-core {
+    fill: var(--ember-3);
+    transform-origin: 12px 17px;
+    animation: kiln-flame-core 0.9s ease-in-out infinite alternate;
+  }
+
+  .kiln-hearth-spark {
+    fill: var(--ember-3);
+    animation: kiln-spark-rise 1.7s ease-out infinite;
+  }
+
+  .worklog.is-live .worklog-item {
+    animation: kiln-step-in 0.18s ease-out;
+  }
+
+  .worklog.is-live .worklog-item.is-settled .worklog-detail {
+    color: var(--t3);
+  }
+
+  .worklog.is-live .worklog-item.is-active .worklog-detail {
+    color: var(--t1);
+  }
+
+  .worklog.is-live .worklog-item.is-active > .worklog-node {
+    background: var(--ember-3);
+    box-shadow: 0 0 0 3px rgba(200, 135, 90, 0.24);
+    animation: kiln-node-pulse 1.2s ease-in-out infinite alternate;
+  }
+
+  @keyframes kiln-hearth-sweep {
+    from {
+      background-position: 130% 0;
+    }
+    to {
+      background-position: -70% 0;
+    }
+  }
+
+  @keyframes kiln-flame-breathe {
+    0% {
+      transform: scale(0.92, 0.88) skewX(-2deg);
+      opacity: 0.84;
+    }
+    50% {
+      transform: scale(1.04, 1.1) skewX(2deg);
+      opacity: 1;
+    }
+    100% {
+      transform: scale(0.97, 1.03) skewX(-1deg);
+      opacity: 0.92;
+    }
+  }
+
+  @keyframes kiln-flame-core {
+    0% {
+      transform: scale(0.86, 0.84);
+      opacity: 0.8;
+    }
+    100% {
+      transform: scale(1.08, 1.14);
+      opacity: 1;
+    }
+  }
+
+  @keyframes kiln-spark-rise {
+    0% {
+      transform: translateY(0) scale(0.9);
+      opacity: 0;
+    }
+    25% {
+      opacity: 0.95;
+    }
+    100% {
+      transform: translateY(-6.5px) translateX(1.2px) scale(0.35);
+      opacity: 0;
+    }
+  }
+
+  @keyframes kiln-step-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes kiln-node-pulse {
+    from {
+      transform: scale(0.85);
+      box-shadow: 0 0 0 1px rgba(200, 135, 90, 0.16);
+    }
+    to {
+      transform: scale(1.15);
+      box-shadow: 0 0 0 4px rgba(200, 135, 90, 0.28);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .worklog.is-live::before,
+    .kiln-hearth-flame-outer,
+    .kiln-hearth-flame-core,
+    .kiln-hearth-spark,
+    .worklog.is-live .worklog-item,
+    .worklog.is-live .worklog-item.is-active > .worklog-node {
+      animation: none !important;
+    }
+    .kiln-hearth-spark {
+      opacity: 0;
+    }
+  }
+}
