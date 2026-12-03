@@ -2,6 +2,8 @@ import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
 import "./styles/layout.css";
 import "./styles/chat-thinking.css";
+import "./styles/detail-flow-rail.css";
+import "./styles/detail-ledger.css";
 import { App } from "./app";
 import { applyThemeToDocument, readStoredThemePreference } from "./state/theme";
 
