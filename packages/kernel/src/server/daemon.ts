@@ -66,7 +66,7 @@ import {
 
 export const DEFAULT_KILND_HOST = "127.0.0.1";
 export const DEFAULT_KILND_PORT = 4310;
-export const DEFAULT_SERVER_VERSION = "0.0.8";
+export const DEFAULT_SERVER_VERSION = "0.0.9";
 const HTTP_CLOSE_GRACE_MS = 350;
 
 export interface KilndServerOptions {

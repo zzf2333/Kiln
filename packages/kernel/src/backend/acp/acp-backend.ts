@@ -467,7 +467,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
               fs: { readTextFile: true, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "kiln", version: "0.0.8" },
+            clientInfo: { name: "kiln", version: "0.0.9" },
           },
           this.requestOpts(8_000),
         ),
@@ -735,7 +735,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
             fs: { readTextFile: true, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "kiln", version: "0.0.8" },
+          clientInfo: { name: "kiln", version: "0.0.9" },
         },
         this.requestOpts(this.rpcTimeoutMs),
       );

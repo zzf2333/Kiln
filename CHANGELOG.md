@@ -8,15 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+---
+
+## [0.0.9] - 2026-12-03
+
 ### Added
 
 - **Two-Tier Per-(Task, Stage) Persistent Session Continuity (`L1` + `L2`)**:
   - Upgraded `WarmSessionPool` to isolate sessions per `(taskId, stageSlot)` across `implement`, `verify` (`tester`), shared `plan↔advise`, and Round 2 `review` (`300s` TTL, `6` idle slots max, `< 10` consecutive reuses, `< 60%` context watermark), preserving warm sessions across `/pause` and `/decide(resume)` while evicting immediately on `/decide(cancel|finish|contract_update)`, `/complete`, `wb_plan`, `steer(interrupt)`, `workflow_patched`, and `subtasks_spawned`.
   - Added cross-restart **L2 native disk resume** (`session_resume_mode: "disk_resume"`) across `codex app-server` (`thread/resume` with `resumedBaselinePending` non-doubling delta calibration), `pi --mode rpc` (`--session-dir` + `--session`), `claude stream-json` (`--resume` handshake check), and `ACP` (`session/resume` / `session/load`), with fail-closed L3 cold rotation (`kilnSessionKey` rotation + `KILN_RUN_TOKEN` re-signing) on `SessionResumeUnavailableError`.
   - Enforced strict cold isolation on `accept` (`verifier`), `research`, `triage`, `implement(mode="test_first_lock")`, deadlock `advise`, Round 3+ `review`, consecutive identical failure streaks, `track_escalated`, and cumulative high-risk path changes (`REVIEW.md §2`), plus read-only worktree tamper persistence (`session_continuity: "cold"`) and Round 2 `## 全量变更面核查清单` cumulative diff checklists.
+- **Intake PM UX, Modular Task Detail & Acceptance Skills**:
+  - Added kiln-hearth SVG thinking/status animations, compact capsule stage readout, automatic `BRIEF.md` persistence on intake PM confirmation (eliminating manual entry fallback), and `verify-kiln` isolated real-entrypoint acceptance verification skill.
+  - Split `DetailView.tsx` into modular `components/detail/*` sections with isolated flow-rail and ledger fold styles plus ledger isolation unit tests.
 - **Regression & Quality Coverage**:
-  - Added `S1–S7` integration suites (`stage-session-continuity.test.ts`), bringing non-socket unit/integration tests to **64 files / 599 tests** alongside **5 socket suites / 12 tests**.
-  - Expanded `review-eval` regression dataset (`R26–R39`) and improved UI onboarding for dual-brain setup, recon linking, handoff bundle download, and `B18` fast-forward badges.
+  - Added `S1–S7` integration suites (`stage-session-continuity.test.ts`), detail-ledger isolation tests, and expanded `review-eval` regression dataset (`R26–R40`), bringing non-socket unit/integration tests to **71 files / 613 tests** alongside **5 socket suites / 12 tests** and **17 desktop tests**.
 
 ---
 
@@ -85,7 +91,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/zzf2333/Kiln/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/zzf2333/Kiln/compare/v0.0.9...HEAD
+[0.0.9]: https://github.com/zzf2333/Kiln/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/zzf2333/Kiln/compare/v0.0.5...v0.0.8
 [0.0.5]: https://github.com/zzf2333/Kiln/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/zzf2333/Kiln/compare/v0.0.3...v0.0.4

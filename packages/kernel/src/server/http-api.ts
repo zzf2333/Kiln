@@ -705,7 +705,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   const remoteAuth = deps.remoteAuth ?? new RemoteAuthManager({ store, sseHub });
   const remoteNotifier = deps.remoteNotifier ?? new RemoteNotifier({ store });
   const scriptRunner = deps.scriptRunner ?? new KilnScriptRunner({ store, sseHub });
-  const version = deps.version ?? "0.0.8";
+  const version = deps.version ?? "0.0.9";
   const instanceId = createHash("sha256")
     .update(path.resolve(store.paths.home))
     .digest("hex")

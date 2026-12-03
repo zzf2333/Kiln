@@ -8,10 +8,10 @@
 cask "kiln-app" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.0.8"
-  # SHA-256 digests matching v0.0.8 GitHub Release DMGs (unsigned pre-release; re-hash after Developer ID notarization).
-  sha256 arm:   "666b98c5aac4d28bbe3b43a95785ae8d1c8ff01730c2fe0f44be0f76159cf125",
-         intel: "fe47587ad581ce147ccfa22bd9be5c75360009cbafb44881a4cc76ddc7f9b618"
+  version "0.0.9"
+  # SHA-256 digests matching v0.0.9 GitHub Release DMGs (unsigned pre-release; re-hash after Developer ID notarization).
+  sha256 arm:   "f557300f1a33e4d6f5d68cf205d32e428664734a239207305a521c61cfef78ee",
+         intel: "6a62bb5ed0118bf3dd2c2998ab6d68b034e2e8a5268daf77ff5d59cdbc3d3c40"
 
   url "https://github.com/zzf2333/Kiln/releases/download/v#{version}/Kiln-v#{version}-darwin-#{arch}.dmg"
   name "Kiln"

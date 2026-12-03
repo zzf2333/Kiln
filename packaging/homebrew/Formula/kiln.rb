@@ -9,26 +9,26 @@
 class Kiln < Formula
   desc "Local-first autonomous developer workbench and kilnd CLI"
   homepage "https://github.com/zzf2333/Kiln"
-  version "0.0.8"
-  # SHA-256 digests matching v0.0.8 GitHub Release SHA256SUMS.
+  version "0.0.9"
+  # SHA-256 digests matching v0.0.9 GitHub Release SHA256SUMS.
   license "Apache-2.0"
 
   on_macos do
     on_arm do
       url "https://github.com/zzf2333/Kiln/releases/download/v#{version}/kiln-v#{version}-darwin-arm64"
-      sha256 "a9d46033b5357200131cd261f6e6bd8f7328fa7b66d5a547a241ccaf355694c8"
+      sha256 "f6c1ccbe361b75fc7a2a6c858b17a0c4116cbfec22a149ea4b5a7227d6322220"
     end
 
     on_intel do
       url "https://github.com/zzf2333/Kiln/releases/download/v#{version}/kiln-v#{version}-darwin-x64"
-      sha256 "dc6b1a02e68418c481378e50ea103567c262acbd91ea632108de29afe29d76fc"
+      sha256 "144df8ddb702e5883dcd61ad073d159d3baef9c6b4b0d853c59467cfcc7e74b8"
     end
   end
 
   on_linux do
     on_intel do
       url "https://github.com/zzf2333/Kiln/releases/download/v#{version}/kiln-v#{version}-linux-x64"
-      sha256 "aa6d96ce016b649445e0bada3eb8f067842117765cb948d3784183f78835dedb"
+      sha256 "46b22ded95c9de128c7af567e02bfbc53674527912bf9cd026e33b0c57e3c764"
     end
   end
 

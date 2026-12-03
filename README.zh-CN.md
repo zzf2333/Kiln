@@ -4,7 +4,7 @@
   <p><strong>Agents are fuel; the workflow is the engine.</strong></p>
   <p>面向多 Agent · 多订阅开发者的本地优先（Local-First）流程编排与看板自动推进工作台</p>
   <p>
-    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.8-C86D3B?style=flat-square" alt="Latest Release v0.0.8" /></a>
+    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.9-C86D3B?style=flat-square" alt="Latest Release v0.0.9" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2E7D6B?style=flat-square" alt="Apache-2.0 License" /></a>
     <a href="#安装方式"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-2F353D?style=flat-square" alt="Platforms" /></a>
     <a href="#1-多-cli-开放接入与-17-角色常备阵容池"><img src="https://img.shields.io/badge/protocols-ACP%20%2B%20MCP-2F353D?style=flat-square" alt="ACP + MCP" /></a>
@@ -96,7 +96,7 @@
 
 ## 安装方式
 
-> **版本状态说明**：**`v0.0.8`** 已在 [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest) **正式上线预发布安装包**，内含四端独立单文件 CLI（`darwin-arm64`、`darwin-x64`、`linux-x64`、`windows-x64.exe` + `SHA256SUMS`）与 macOS `arm64`/`x64` `.dmg` 桌面包（ad-hoc 封条、未公证），因此 `install.sh`、`install.ps1` 与 macOS `.dmg` 现已可直接安装使用。当前 `main` 分支亦已合入双层阶段级持久会话（`WarmSessionPool` + 原生磁盘恢复），Windows NSIS `.exe` 桌面安装器（由 `.github/workflows/release.yml` Windows 云端构建产出）及接通苹果/Windows 代码签名与公证的 **`0.1.0`** 正式版将在证书就绪后发布。
+> **版本状态说明**：**`v0.0.9`** 已在 [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest) **正式上线预发布安装包**，内含四端独立单文件 CLI（`darwin-arm64`、`darwin-x64`、`linux-x64`、`windows-x64.exe` + `SHA256SUMS`）、macOS `arm64`/`x64` `.dmg` 桌面包（ad-hoc 封条、未公证）、双层阶段级持久会话（`WarmSessionPool` + 原生磁盘恢复）、立项自动落盘 `BRIEF.md` 与模块化任务详情页，因此 `install.sh`、`install.ps1` 与 macOS `.dmg` 现已可直接安装使用。Windows NSIS `.exe` 桌面安装器（由 `.github/workflows/release.yml` Windows 云端构建产出）及接通苹果/Windows 代码签名与公证的 **`0.1.0`** 正式版将在证书就绪后发布。
 
 ### 方式 1：Electron 桌面应用（macOS `.dmg` / Windows NSIS `.exe`，零前置依赖）
 
@@ -136,7 +136,7 @@ pnpm install       # 安装 Monorepo 全部工作区依赖（零 C++ 原生编�
 pnpm check         # Oxfmt 格式检查 + Oxlint (typeAware/typeCheck) + tsrs 类型校验
 pnpm build         # 构建全部分包、Web 工作台与 Electron runtime/
 pnpm typecheck     # 全仓 TypeScript 7 类型检查
-pnpm test          # 运行全部 64 组（599 条）非 Socket 单元与集成测试
+pnpm test          # 运行全部 71 组（613 条）非 Socket 单元与集成测试
 pnpm test:socket   # 运行 5 组（12 条）真实 Socket / 双端口 / accept_entry 冒烟测试
 ```
 
@@ -193,7 +193,7 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 | `kiln doctor [--json]`                                                                                                                  | 巡检运行环境、Git/APFS、Agent 探测与服务状态                                                              |
 | `kiln service <install\|uninstall\|status>`                                                                                             | 显式安装或清理系统用户级开机自启（macOS `LaunchAgent` / Linux `systemd --user` / Windows `HKCU\...\Run`） |
 | `kiln uninstall [--purge-data]`                                                                                                         | 停止服务、清除自启并巡检工作树（默认保留 `~/.kiln` 数据，加 `--purge-data` 一并清理）                     |
-| `kiln -h, --help` / `kiln -v, --version`                                                                                                | 打印帮助或当前版本号（`0.0.8`）                                                                           |
+| `kiln -h, --help` / `kiln -v, --version`                                                                                                | 打印帮助或当前版本号（`0.0.9`）                                                                           |
 
 > 说明：上述全部子命令均支持 `--kiln-home <dir>`（也可前置为 `kiln --kiln-home <dir> <command>`），并在发现端口被其他实例占用时自动隔离防串台。
 
@@ -221,7 +221,7 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 
 ## 社区、安全与参与贡献
 
-- **版本更新日志**：查看 [CHANGELOG.md](CHANGELOG.md) 了解 `v0.0.1` 至 `v0.0.8` 及 `main` 分支最新能力演进。
+- **版本更新日志**：查看 [CHANGELOG.md](CHANGELOG.md) 了解 `v0.0.1` 至 `v0.0.9` 及 `main` 分支最新能力演进。
 - **参与贡献**：提交 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解 Monorepo 单向依赖铁律、本地调试与验证清单。
 - **讨论与交流**：欢迎在 [GitHub Discussions](https://github.com/zzf2333/Kiln/discussions) 分享多订阅编排经验、工作流模板或提出建议。
 - **安全漏洞上报**：如发现疑似安全漏洞，请按 [SECURITY.md](SECURITY.md) 指引私密报告，切勿直接公开创建 Issue。

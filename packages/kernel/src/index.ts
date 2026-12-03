@@ -1,4 +1,4 @@
-export const KERNEL_VERSION = "0.0.8";
+export const KERNEL_VERSION = "0.0.9";
 export * from "./backend/index.js";
 export * from "./gate/index.js";
 export * from "./scheduler/index.js";

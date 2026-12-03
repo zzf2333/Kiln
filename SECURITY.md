@@ -6,8 +6,8 @@ Kiln is currently in pre-`0.1.0` development. Security fixes are applied directl
 
 | Version / Branch  | Supported |
 | :---------------- | :-------- |
-| `main` / `v0.0.8` | Yes       |
-| `< 0.0.8`         | No        |
+| `main` / `v0.0.9` | Yes       |
+| `< 0.0.9`         | No        |
 
 ---
 
