@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { BackendModeDescriptor, BackendModelDescriptor, BackendRunSpec } from "./types.js";
 
 export const CLAUDE_MODES: readonly BackendModeDescriptor[] = [
@@ -80,4 +84,33 @@ export function buildClaudeCliArgs(
     args.push("--resume", resumeSessionId);
   }
   return args;
+}
+
+export function writeTempClaudeMcpConfig(runSpec: BackendRunSpec): string | null {
+  if (!runSpec.mcpServers || runSpec.mcpServers.length === 0) {
+    return null;
+  }
+  const mcpServers: Record<
+    string,
+    { command: string; args: string[]; env?: Record<string, string> }
+  > = {};
+  for (const s of runSpec.mcpServers) {
+    mcpServers[s.name] = {
+      command: s.command,
+      args: [...(s.args ?? [])],
+      ...(s.env ? { env: { ...s.env } } : {}),
+    };
+  }
+  const filePath = path.join(os.tmpdir(), `kiln-claude-mcp-${randomUUID()}.json`);
+  fs.writeFileSync(filePath, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
+  return filePath;
+}
+
+export function removeTempClaudeMcpConfig(filePath: string | null): void {
+  if (!filePath) return;
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Ignore cleanup errors.
+  }
 }

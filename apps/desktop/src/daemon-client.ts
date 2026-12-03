@@ -56,7 +56,7 @@ export interface CliInstallOutcome {
   inPath: boolean;
 }
 
-export function resolveDesktopVersion(fallback = "0.0.9"): string {
+export function resolveDesktopVersion(fallback = "0.0.10"): string {
   for (const rel of ["../package.json", "../../package.json"]) {
     try {
       const candidate = path.resolve(import.meta.dirname, rel);
@@ -67,7 +67,7 @@ export function resolveDesktopVersion(fallback = "0.0.9"): string {
         }
       }
     } catch {
-      // Fall back safely
+      // Fallback
     }
   }
   return fallback;

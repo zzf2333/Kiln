@@ -5872,7 +5872,7 @@ describe("@kiln/web M2-S3 MVP Workbench", () => {
     });
 
     fireEvent.keyDown(document, { key: "k", metaKey: true });
-    const paletteInput = (await screen.findByPlaceholderText("搜索任务或跳转")) as HTMLInputElement;
+    const paletteInput = (await screen.findByPlaceholderText(/搜索任务/)) as HTMLInputElement;
 
     fireEvent.change(paletteInput, { target: { value: "设置" } });
     const list = document.getElementById("paletteList")!;

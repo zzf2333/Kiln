@@ -4,6 +4,7 @@ import type { ExecutionBackend } from "../backend/index.js";
 import { realpathCanonical } from "../store/fs-atomic.js";
 
 export const DEFAULT_WARM_CACHE_TTL_MS = 300_000;
+export const WAITING_WARM_CACHE_TTL_MS = 900_000;
 export const DEFAULT_MAX_IDLE_WARM_SESSIONS = 6;
 export const WARM_CONTEXT_PERCENT_LIMIT = 60;
 export const WARM_MAX_CONSECUTIVE_REUSES = 10;
@@ -59,6 +60,7 @@ export interface WarmSessionMatchQuery {
 interface StoredWarmEntry extends WarmSessionEntry {
   stageSlot: string;
   poolKey: string;
+  grantedTtlMs: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -136,6 +138,7 @@ export class WarmSessionPool {
       ...entry,
       stageSlot,
       poolKey,
+      grantedTtlMs: boundedTtl,
       cwd: this.normalizeWarmCwd(entry.cwd),
       idleTimer: null,
     };
@@ -188,7 +191,7 @@ export class WarmSessionPool {
       if (!poolKey.startsWith(taskPrefix)) {
         continue;
       }
-      if (nowMs - entry.lastUsedAtMs > ttlMs) {
+      if (nowMs - entry.lastUsedAtMs > Math.max(ttlMs, entry.grantedTtlMs)) {
         this.entries.delete(poolKey);
         this.closeEntryQuietly(entry);
         continue;
@@ -221,7 +224,7 @@ export class WarmSessionPool {
     this.entries.delete(poolKey);
     this.clearTimer(entry);
 
-    const expired = nowMs - entry.lastUsedAtMs > ttlMs;
+    const expired = nowMs - entry.lastUsedAtMs > Math.max(ttlMs, entry.grantedTtlMs);
     const isPlanAdviseSlot = stageSlot === "plan_advise";
     const mismatch =
       entry.backendId !== query.backendId ||
@@ -244,7 +247,12 @@ export class WarmSessionPool {
       return null;
     }
 
-    const { idleTimer: _omittedTimer, poolKey: _omittedKey, ...plain } = entry;
+    const {
+      idleTimer: _omittedTimer,
+      poolKey: _omittedKey,
+      grantedTtlMs: _omittedTtl,
+      ...plain
+    } = entry;
     return plain;
   }
 

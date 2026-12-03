@@ -30,6 +30,9 @@ export const WORKSPACE_MODES = [
 ] as const;
 export type WorkspaceMode = (typeof WORKSPACE_MODES)[number];
 
+export const AUTONOMY_MODES = ["copilot", "cruise", "overnight"] as const;
+export type AutonomyMode = (typeof AUTONOMY_MODES)[number];
+
 export const STAGE_IDS = [
   "intake",
   "plan",
@@ -141,7 +144,6 @@ export const PROVIDER_ADAPTER_KINDS = [
   "codex_app_server",
   "pi_rpc",
   "claude_direct",
-  "paseo",
 ] as const;
 export type ProviderAdapterKind = (typeof PROVIDER_ADAPTER_KINDS)[number];
 

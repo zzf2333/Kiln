@@ -169,7 +169,7 @@ jobs:
           cp "${BIN}" "${TMP_HOME}/kiln"
           chmod +x "${TMP_HOME}/kiln"
           env -i PATH=/usr/bin:/bin HOME="${TMP_HOME}/home" KILN_HOME="${TMP_HOME}/kiln-home" "${TMP_HOME}/kiln" --version
-          env -i PATH=/usr/bin:/bin HOME="${TMP_HOME}/home" KILN_HOME="${TMP_HOME}/kiln-home" "${TMP_HOME}/kiln" up --port 14319 --no-paseo
+          env -i PATH=/usr/bin:/bin HOME="${TMP_HOME}/home" KILN_HOME="${TMP_HOME}/kiln-home" "${TMP_HOME}/kiln" up --port 14319
           curl -fsS http://127.0.0.1:14319/api/health
           curl -fsS http://127.0.0.1:14319/ | grep -qi "<!doctype html"
           env -i PATH=/usr/bin:/bin HOME="${TMP_HOME}/home" KILN_HOME="${TMP_HOME}/kiln-home" "${TMP_HOME}/kiln" down
@@ -190,7 +190,7 @@ jobs:
             $env:KILN_HOME = $kilnHome
             & $copied --version
             if ($LASTEXITCODE -ne 0) { throw "kiln.exe --version failed with exit code $LASTEXITCODE" }
-            & $copied up --port 14319 --no-paseo
+            & $copied up --port 14319
             if ($LASTEXITCODE -ne 0) { throw "kiln.exe up failed with exit code $LASTEXITCODE" }
             $health = Invoke-WebRequest -Uri "http://127.0.0.1:14319/api/health" -UseBasicParsing
             if ($health.StatusCode -ne 200) { throw "Unexpected health status: $($health.StatusCode)" }

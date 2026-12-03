@@ -87,7 +87,7 @@ function hasControlChars(value: string): boolean {
 
 /**
  * Resolves a validated, shell-free argv descriptor for launching an agent's native interactive TUI.
- * Uses strict allowlists so internal Paseo UUIDs are never blindly passed to external CLIs.
+ * Uses strict allowlists so internal UUIDs are never blindly passed to external CLIs.
  */
 export function resolveNativeTuiCommand(
   input: ResolveNativeTuiCommandInput,

@@ -9,7 +9,7 @@ import type {
   TaskRunDetail,
 } from "../../api/types";
 import { FileTextIcon, ShieldIcon } from "../Icons";
-import { formatAcceptanceModeSummary, isSafeHttpOrPaseoUrl } from "../../state/format";
+import { formatAcceptanceModeSummary, isSafeHttpUrl } from "../../state/format";
 import { isGatePassed, type NormalizedRun } from "./detailHelpers";
 
 export interface AntiDriftGateBadge {
@@ -271,7 +271,7 @@ export function DetailAcceptBarSection({
                       ? "已清理"
                       : svc.status}
                 </span>
-                {liveEnv && authMode === "local" && isSafeHttpOrPaseoUrl(svc.url) ? (
+                {liveEnv && authMode === "local" && isSafeHttpUrl(svc.url) ? (
                   <a href={svc.url} target="_blank" rel="noopener noreferrer" className="link mono">
                     打开
                   </a>

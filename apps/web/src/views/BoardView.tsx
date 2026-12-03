@@ -7,6 +7,12 @@ import { PrioritySelect } from "../components/PrioritySelect";
 import { ProviderAvatar } from "../components/ProviderAvatar";
 import { ViewFrame } from "../components/ViewFrame";
 import {
+  DoneCardDigestRow,
+  PERIOD_OPTIONS,
+  isInPeriod,
+  waitingCategoryLabel,
+} from "../components/boardDigest";
+import {
   TRACK_LABEL,
   fmtDateShort,
   fmtRelativeSince,
@@ -17,59 +23,7 @@ import {
 } from "../state/format";
 import { computeTaskCostUsd } from "../state/pricing";
 import { diagnoseDispatchErrorCard, summarizeProviderReadiness } from "../state/readiness";
-import { getProjectSpaces, useKilnStore, type PeriodFilter } from "../state/store";
-
-const PERIOD_OPTIONS: ReadonlyArray<[PeriodFilter, string]> = [
-  ["week", "本周"],
-  ["month", "本月"],
-  ["year", "今年"],
-  ["all", "全部"],
-];
-
-function isInPeriod(iso: string, period: PeriodFilter): boolean {
-  if (period === "all") return true;
-  const ts = new Date(iso).getTime();
-  if (!Number.isFinite(ts)) return true;
-  const diffDays = (Date.now() - ts) / 86_400_000;
-  if (period === "week") return diffDays <= 7;
-  if (period === "month") return diffDays <= 31;
-  return diffDays <= 366;
-}
-
-function waitingCategoryLabel(categoryOrReason: string | undefined): string {
-  switch (categoryOrReason) {
-    case "budget_exceeded":
-      return "预算熔断";
-    case "deliver_merge_conflict":
-    case "merge_conflict":
-      return "合并冲突";
-    case "deliver_merge_blocked":
-    case "main_repo_not_ready_for_merge":
-    case "worktree_dirty_before_merge":
-    case "refinery_accept_failed":
-      return "合并受阻";
-    case "host_scoped_apply":
-    case "host_scoped_apply_error":
-    case "host_scoped_restore":
-      return "本机写盘审批";
-    case "deliver_approval":
-    case "external_deliver_pr":
-    case "external_deliver_cmd":
-      return "交付审批";
-    case "review_escalation":
-    case "gate_failure_escalation":
-    case "stage_failure_escalation":
-    case "frozen_test_escalation":
-      return "异常升级";
-    case "read_only_guardrail_escalation":
-      return "只读拦截";
-    case "accept_command_error":
-    case "accept_env_startup_failed":
-      return "验收异常";
-    default:
-      return "等待决定";
-  }
-}
+import { getProjectSpaces, useKilnStore } from "../state/store";
 
 export function BoardView() {
   const { store, state } = useKilnStore();
@@ -548,6 +502,7 @@ export function BoardView() {
     return (
       <article key={t.id} className="card card-done" onClick={() => store.openTask(t.id)}>
         <h3 className="card-title">{t.title}</h3>
+        <DoneCardDigestRow digest={t.done_digest} />
         <div className="card-foot">
           <span className="mono" title={t.delivered_ref ?? undefined}>
             {t.delivered_ref ??
@@ -646,7 +601,7 @@ export function BoardView() {
                         .join(
                           "、",
                         )} 待登录认证；请先在终端完成登录并在设置测试连通，即可自动分配默认工作流。`
-                    : "尚未检测到已安装并就绪的本机 Agent CLI（已内置 7 个订阅模板，当前均未启用）。先接入一个可用底座，即可开始自动立项与交付。"}
+                    : "尚未检测到已安装并就绪的本机 Agent CLI（已内置 6 个订阅模板，当前均未启用）。先接入一个可用底座，即可开始自动立项与交付。"}
                 </span>
               </div>
               <div className="board-setup-actions">

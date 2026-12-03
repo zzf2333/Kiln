@@ -28,7 +28,7 @@ import {
   fmtTime,
   fmtUsd,
   getPipelineStages,
-  isSafeHttpOrPaseoUrl,
+  isSafeHttpUrl,
   stageMeta,
 } from "../state/format";
 import { computeGrandSavedUsd, computeTurnsCostUsd } from "../state/pricing";
@@ -488,9 +488,9 @@ export function DetailView() {
               从备份恢复
             </button>
           ) : null}
-          {isSafeHttpOrPaseoUrl(detail.liveViewUrl) ? (
+          {isSafeHttpUrl(detail.liveViewUrl) ? (
             <a className="btn" href={detail.liveViewUrl} target="_blank" rel="noopener noreferrer">
-              在 Paseo 中打开
+              打开实时视图
             </a>
           ) : null}
           {card.workspace_mode === "git_worktree" ? (

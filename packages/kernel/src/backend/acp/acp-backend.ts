@@ -11,7 +11,6 @@ import {
   RequestError,
   type ClientConnection,
   type ClientContext,
-  type ContentBlock,
   type PermissionOption,
   type PromptResponse,
   type RequestPermissionOutcome,
@@ -19,7 +18,6 @@ import {
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
 import {
-  MAX_ATTACHMENT_BYTES,
   type BackendCapabilities,
   type ProviderEntry,
   type RunEvent,
@@ -37,6 +35,7 @@ import {
   type ProbeCliBinaryOptions,
   type SpawnProcessFn,
 } from "../stdio-rpc.js";
+import { DEFAULT_INTERRUPT_TURN_TIMEOUT_MS, waitForQueueFinishWithin } from "../turn-interrupt.js";
 import {
   SessionResumeUnavailableError,
   assertRoleAgentEligible,
@@ -47,18 +46,19 @@ import {
   type BackendModeDescriptor,
   type BackendModelDescriptor,
   type BackendRunSpec,
+  type InterruptTurnResult,
   type ProviderProbeSnapshot,
   type ProviderTelemetryBackend,
   type RunAttachmentInput,
   type SessionProbeResult,
 } from "../types.js";
 import {
-  createContextWindowEvent,
   createProviderUsageNormalizerState,
   normalizeProviderTurnUsage,
   resolveProviderUsageRule,
   type ProviderUsageNormalizerState,
 } from "../usage-normalizer.js";
+import { buildAcpPromptBlocks, pushAcpSessionNotification } from "./acp-turn-helpers.js";
 import {
   classifyAcpPermissionToolCall,
   getDefaultAcpArgs,
@@ -260,12 +260,12 @@ export class AcpBackend implements ProviderTelemetryBackend {
     try {
       connection?.close();
     } catch {
-      // Ignore connection close errors during teardown.
+      // Ignore teardown close errors.
     }
     try {
       child.stdin?.end();
     } catch {
-      // Ignore stdin close errors.
+      // Ignore stdin close errors
     }
     await terminateProcessTree(child.pid).catch(() => false);
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -467,7 +467,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
               fs: { readTextFile: true, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "kiln", version: "0.0.9" },
+            clientInfo: { name: "kiln", version: "0.0.10" },
           },
           this.requestOpts(8_000),
         ),
@@ -735,7 +735,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
             fs: { readTextFile: true, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "kiln", version: "0.0.9" },
+          clientInfo: { name: "kiln", version: "0.0.10" },
         },
         this.requestOpts(this.rpcTimeoutMs),
       );
@@ -954,6 +954,44 @@ export class AcpBackend implements ProviderTelemetryBackend {
     }
   }
 
+  async interruptTurn(
+    sessionRef: SessionRef,
+    options?: { timeoutMs?: number },
+  ): Promise<InterruptTurnResult> {
+    const session = this.requireSession(sessionRef);
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_INTERRUPT_TURN_TIMEOUT_MS;
+    if (session.status === "closed" || session.exited) {
+      return { interrupted: false, sessionReusable: false };
+    }
+    const turn = session.currentTurn;
+    if (!turn || turn.queue.isFinished()) {
+      session.status = "idle";
+      return { interrupted: false, sessionReusable: true };
+    }
+
+    turn.cancelling = true;
+    this.clearPendingApprovalsForSession(session.sessionId, true);
+    if (session.providerSessionId) {
+      void session.agentCtx
+        .notify("session/cancel", { sessionId: session.providerSessionId })
+        .catch(() => {});
+    }
+
+    const finishedCleanly = await waitForQueueFinishWithin(turn.queue, timeoutMs);
+    if (finishedCleanly && !session.exited) {
+      session.status = "idle";
+      return { interrupted: true, sessionReusable: true };
+    }
+
+    await this.closeChild(session.child, session.connection).catch(() => {});
+    if (!turn.queue.isFinished()) {
+      turn.queue.emitExit("cancelled", "Cancelled (ACP interruptTurn timeout)");
+    }
+    session.status = "closed";
+    session.exited = true;
+    return { interrupted: true, sessionReusable: false };
+  }
+
   async probe(sessionRef: SessionRef): Promise<SessionProbeResult> {
     const session = this.requireSession(sessionRef);
     const activeTurnId =
@@ -1013,41 +1051,17 @@ export class AcpBackend implements ProviderTelemetryBackend {
     return turn;
   }
 
-  private buildPromptBlocks(
-    promptText: string,
-    attachments?: readonly RunAttachmentInput[],
-  ): ContentBlock[] {
-    const blocks: ContentBlock[] = [{ type: "text", text: promptText }];
-    if (!attachments || attachments.length === 0 || !this.cachedCapabilities.imageInput) {
-      return blocks;
-    }
-
-    for (const att of attachments) {
-      try {
-        const st = fs.statSync(att.path);
-        if (!st.isFile() || st.size <= 0 || st.size > MAX_ATTACHMENT_BYTES) {
-          continue;
-        }
-        const data = fs.readFileSync(att.path).toString("base64");
-        blocks.push({
-          type: "image",
-          mimeType: att.mimeType,
-          data,
-        });
-      } catch {
-        // Ignore unreadable attachment files so text execution still proceeds.
-      }
-    }
-    return blocks;
-  }
-
   private dispatchPromptTurn(
     session: AcpSessionState,
     turn: AcpTurnState,
     promptText: string,
     attachments?: readonly RunAttachmentInput[],
   ): void {
-    const prompt = this.buildPromptBlocks(promptText, attachments);
+    const prompt = buildAcpPromptBlocks(
+      promptText,
+      Boolean(this.cachedCapabilities.imageInput),
+      attachments,
+    );
     void session.agentCtx
       .request("session/prompt", {
         sessionId: session.providerSessionId,
@@ -1138,68 +1152,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
     if (!turn || turn.queue.isFinished()) {
       return;
     }
-
-    const update = notification.update as unknown as Record<string, unknown> | undefined;
-    if (!update) {
-      return;
-    }
-    const kind = String(update.sessionUpdate ?? "");
-    const at = new Date().toISOString();
-
-    switch (kind) {
-      case "agent_message_chunk": {
-        const content = update.content as { type?: unknown; text?: unknown } | undefined;
-        if (
-          content?.type === "text" &&
-          typeof content.text === "string" &&
-          content.text.length > 0
-        ) {
-          turn.queue.push({ kind: "message", at, text: content.text, delta: true });
-        }
-        break;
-      }
-      case "agent_thought_chunk": {
-        const content = update.content as { type?: unknown; text?: unknown } | undefined;
-        const chars = typeof content?.text === "string" ? content.text.length : 0;
-        turn.queue.push(chars > 0 ? { kind: "thinking", at, chars } : { kind: "thinking", at });
-        break;
-      }
-      case "tool_call":
-      case "tool_call_update": {
-        const title = typeof update.title === "string" ? update.title : undefined;
-        const name = typeof update.name === "string" ? update.name : (title ?? "tool");
-        const locations = Array.isArray(update.locations) ? update.locations : [];
-        const firstPath =
-          locations[0] && typeof (locations[0] as { path?: unknown }).path === "string"
-            ? (locations[0] as { path: string }).path
-            : undefined;
-        if (kind === "tool_call") {
-          turn.queue.push({
-            kind: "tool",
-            at,
-            name,
-            ...(firstPath ? { target: firstPath } : {}),
-          });
-        }
-        const toolKind = typeof update.kind === "string" ? update.kind.toLowerCase() : "";
-        const status = typeof update.status === "string" ? update.status.toLowerCase() : "";
-        if ((toolKind === "edit" || toolKind === "write") && status === "completed" && firstPath) {
-          turn.queue.push({ kind: "file_write", at, path: firstPath });
-        }
-        break;
-      }
-      case "usage_update": {
-        // P3 invariant: live usage_update ONLY emits context_window occupancy, NEVER usage_turns billing.
-        const used = typeof update.used === "number" ? update.used : undefined;
-        const size = typeof update.size === "number" ? update.size : undefined;
-        if (used !== undefined && size !== undefined && size > 0) {
-          turn.queue.push(createContextWindowEvent(used, size, at));
-        }
-        break;
-      }
-      default:
-        break;
-    }
+    pushAcpSessionNotification(turn.queue, notification);
   }
 
   private async handlePermissionRequest(

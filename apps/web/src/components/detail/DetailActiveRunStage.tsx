@@ -99,14 +99,14 @@ export function DetailActiveRunStage({
     ? (rosterNames[selectedRun.raw.meta.roster_role]?.name ?? selectedRun.raw.meta.roster_role)
     : selectedRun.raw.meta?.role;
 
-  const submitQuickSteer = async (): Promise<void> => {
+  const submitQuickSteer = async (interrupt = false): Promise<void> => {
     if (quickSteerBusy || quickSteerText.trim().length === 0) return;
     const reqCardId = card.id;
     const seq = ++steerSeqRef.current;
     const isCurrent = () =>
       mountedRef.current && activeCardIdRef.current === reqCardId && steerSeqRef.current === seq;
     setQuickSteerBusy(true);
-    const ok = await onQuickSteer(quickSteerText, false);
+    const ok = await onQuickSteer(quickSteerText, interrupt);
     if (!isCurrent()) return;
     setQuickSteerBusy(false);
     if (ok) setQuickSteerText("");
@@ -230,7 +230,7 @@ export function DetailActiveRunStage({
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      void submitQuickSteer();
+                      void submitQuickSteer(e.metaKey || e.ctrlKey);
                     }
                   }}
                 />
@@ -238,9 +238,19 @@ export function DetailActiveRunStage({
                   type="button"
                   className="btn btn-sm btn-light"
                   disabled={quickSteerBusy || quickSteerText.trim().length === 0}
-                  onClick={() => void submitQuickSteer()}
+                  onClick={() => void submitQuickSteer(false)}
                 >
                   发送纠偏
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-quick-steer-interrupt="true"
+                  title="温和打断当前回合（保留会话热缓存）并立即注入新指令 (⌘/Ctrl+Enter)"
+                  disabled={quickSteerBusy || quickSteerText.trim().length === 0}
+                  onClick={() => void submitQuickSteer(true)}
+                >
+                  即时切入
                 </button>
               </div>
             </div>

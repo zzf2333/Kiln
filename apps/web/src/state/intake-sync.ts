@@ -199,6 +199,7 @@ export function applyServerDraftToIntakeForm(params: {
     if (draft.title) nextForm.title = draft.title;
     if (draft.priority) nextForm.priority = draft.priority;
     if (draft.track && draft.track !== "L3") nextForm.track = draft.track;
+    if (draft.autonomy) nextForm.autonomy = draft.autonomy;
     if (draft.workflow) {
       const wfToggles = extractWorkflowToggles(draft.workflow);
       const hasDeliverCmd =
@@ -246,4 +247,24 @@ export function applyServerDraftToIntakeForm(params: {
   }
 
   return nextForm;
+}
+
+export function generateNextTaskId(tasks: ReadonlyArray<{ id: string }>): string {
+  let maxNum = 100;
+  for (const t of tasks) {
+    const m = t.id.match(/^t-(\d+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  let candidate = `t-${maxNum + 1}`;
+  const existing = new Set(tasks.map((t) => t.id));
+  while (existing.has(candidate)) {
+    maxNum += 1;
+    candidate = `t-${maxNum}`;
+  }
+  return candidate;
 }

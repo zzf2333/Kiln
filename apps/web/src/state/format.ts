@@ -300,18 +300,6 @@ export function isSafeHttpUrl(url: string | null | undefined): url is string {
   }
 }
 
-export function isSafeHttpOrPaseoUrl(url: string | null | undefined): url is string {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "paseo:"
-    );
-  } catch {
-    return false;
-  }
-}
-
 function fmtLocalMonthDayTime(date: Date): string {
   const mo = String(date.getMonth() + 1).padStart(2, "0");
   const da = String(date.getDate()).padStart(2, "0");

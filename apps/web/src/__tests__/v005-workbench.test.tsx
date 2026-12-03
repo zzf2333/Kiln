@@ -432,15 +432,6 @@ describe("Slice 6a: WorkflowView, Providers, Space Pin/Scripts, Usage V2, Status
             native_quota: null,
             local_window_cost_usd: 0,
           },
-          {
-            provider_id: "paseo",
-            label: "Paseo (Legacy Bridge)",
-            adapter: "paseo",
-            status: "unavailable",
-            detail: "Paseo 历史兼容桥接已关闭",
-            native_quota: null,
-            local_window_cost_usd: 0,
-          },
         ],
         settings: base.settings
           ? {
@@ -457,15 +448,6 @@ describe("Slice 6a: WorkflowView, Providers, Space Pin/Scripts, Usage V2, Status
                         enabled: false,
                         command: "gemini",
                         args: ["--experimental-acp"],
-                        env: {},
-                        custom_models: [],
-                      },
-                      {
-                        id: "paseo",
-                        label: "Paseo (Legacy Bridge)",
-                        adapter: "paseo",
-                        enabled: false,
-                        args: [],
                         env: {},
                         custom_models: [],
                       },
@@ -499,7 +481,7 @@ describe("Slice 6a: WorkflowView, Providers, Space Pin/Scripts, Usage V2, Status
     });
 
     // Pool tiles: Codex native_quota (42%), Claude cooldown (.limited), Agy no official quota;
-    // disabled/unavailable gemini & paseo are hidden from pool & provider selects.
+    // disabled/unavailable gemini is hidden from pool & provider selects.
     const codexTile = container.querySelector('[data-provider-tile="codex"]')!;
     const claudeTile = container.querySelector('[data-provider-tile="claude"]')!;
     const agyTile = container.querySelector('[data-provider-tile="agy"]')!;
@@ -508,7 +490,6 @@ describe("Slice 6a: WorkflowView, Providers, Space Pin/Scripts, Usage V2, Status
     expect(claudeTile.textContent).toContain("429 冷却至 18:45");
     expect(agyTile.textContent).toContain("无官方余额接口");
     expect(container.querySelector('[data-provider-tile="gemini"]')).toBeNull();
-    expect(container.querySelector('[data-provider-tile="paseo"]')).toBeNull();
 
     const readComboboxValues = async (label: string, scope?: HTMLElement): Promise<string[]> => {
       const q = scope ? within(scope) : screen;
@@ -541,9 +522,7 @@ describe("Slice 6a: WorkflowView, Providers, Space Pin/Scripts, Usage V2, Status
     const primaryVals = await readComboboxValues("主订阅 Provider");
     const fbVals = await readComboboxValues("备选 Provider");
     expect(primaryVals).not.toContain("gemini");
-    expect(primaryVals).not.toContain("paseo");
     expect(fbVals).not.toContain("gemini");
-    expect(fbVals).not.toContain("paseo");
 
     // Hetero review collides initially (implement & review both codex/gpt-5.4 with no fallback on review)
     expect(screen.getByText("审查与实施撞模型")).toBeTruthy();

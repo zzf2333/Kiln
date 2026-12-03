@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { fetchTaskPrFeedback, triggerPrFeedbackRework } from "../../api/client";
 import type { GithubPrFeedbackSnapshot, TaskDetailResponse } from "../../api/types";
 import { GitPrIcon } from "../Icons";
-import { isSafeHttpOrPaseoUrl } from "../../state/format";
+import { isSafeHttpUrl } from "../../state/format";
 import type { KilnWebStore } from "../../state/store";
 
 export interface DetailPrFeedbackSectionProps {
@@ -165,7 +165,7 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
             className="row"
             style={{ gap: "8px", flexWrap: "wrap", alignItems: "center", fontSize: "12.5px" }}
           >
-            {isSafeHttpOrPaseoUrl(prFeedback.url) ? (
+            {isSafeHttpUrl(prFeedback.url) ? (
               <a href={prFeedback.url} target="_blank" rel="noreferrer" className="mono">
                 {prFeedback.title}
               </a>
@@ -200,7 +200,7 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
                     />
                     <span className="mono">{chk.name}</span>
                     <span className="chip">{verdict}</span>
-                    {chk.details_url && isSafeHttpOrPaseoUrl(chk.details_url) ? (
+                    {chk.details_url && isSafeHttpUrl(chk.details_url) ? (
                       <a href={chk.details_url} target="_blank" rel="noreferrer">
                         详情
                       </a>

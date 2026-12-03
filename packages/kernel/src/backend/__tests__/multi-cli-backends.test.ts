@@ -869,47 +869,45 @@ function makeProvidersConfig(): ProvidersConfig {
   const base = createDefaultProvidersConfig();
   return {
     schema_version: 1,
-    providers: base.providers
-      .filter((p) => p.adapter !== "paseo")
-      .map((p) => {
-        if (p.id === "codex") {
-          return {
-            ...p,
-            command: process.execPath,
-            args: [codexScript],
-            env: { OPENAI_API_KEY: "sk-test-codex-key" },
-          };
-        }
-        if (p.id === "pi") {
-          return {
-            ...p,
-            command: process.execPath,
-            args: [piScript, "--mode", "rpc"],
-          };
-        }
-        if (p.id === "agy") {
-          return {
-            ...p,
-            command: process.execPath,
-            args: [acpScript],
-          };
-        }
-        if (p.id === "claude") {
-          return {
-            ...p,
-            command: process.execPath,
-            args: [
-              claudeScript,
-              "-p",
-              "--output-format",
-              "stream-json",
-              "--input-format",
-              "stream-json",
-            ],
-          };
-        }
-        return { ...p, enabled: false };
-      }),
+    providers: base.providers.map((p) => {
+      if (p.id === "codex") {
+        return {
+          ...p,
+          command: process.execPath,
+          args: [codexScript],
+          env: { OPENAI_API_KEY: "sk-test-codex-key" },
+        };
+      }
+      if (p.id === "pi") {
+        return {
+          ...p,
+          command: process.execPath,
+          args: [piScript, "--mode", "rpc"],
+        };
+      }
+      if (p.id === "agy") {
+        return {
+          ...p,
+          command: process.execPath,
+          args: [acpScript],
+        };
+      }
+      if (p.id === "claude") {
+        return {
+          ...p,
+          command: process.execPath,
+          args: [
+            claudeScript,
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+          ],
+        };
+      }
+      return { ...p, enabled: false };
+    }),
   };
 }
 

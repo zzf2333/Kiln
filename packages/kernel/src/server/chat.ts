@@ -1232,9 +1232,7 @@ export class KilnChatEngine {
       };
     }
 
-    const enabledProviders = providersCfg.providers.filter(
-      (p) => p.enabled && p.adapter !== "paseo",
-    );
+    const enabledProviders = providersCfg.providers.filter((p) => p.enabled);
     const allEnabledMissingCli =
       enabledProviders.length > 0 &&
       enabledProviders.every((p) => {

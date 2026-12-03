@@ -35,7 +35,7 @@ git -C "$TMP_ROOT/fixture-repo" add package.json
 git -C "$TMP_ROOT/fixture-repo" commit -m "chore: init fixture" -q
 
 echo "[1/5] 启动隔离 kilnd (127.0.0.1:$PORT, KILN_HOME=$KILN_HOME) ..."
-node "$KILN_BIN" up --kiln-home "$KILN_HOME" --port "$PORT" --no-paseo
+node "$KILN_BIN" up --kiln-home "$KILN_HOME" --port "$PORT"
 
 SOCK_PERM="$(stat -f '%Lp' "$KILN_HOME/run/kilnd.sock")"
 [[ "$SOCK_PERM" == "600" ]] || { echo "FAIL: kilnd.sock 权限异常 ($SOCK_PERM != 600)" >&2; exit 1; }
@@ -51,7 +51,10 @@ echo "[3/5] 校验本地端口反代头 Fail-Closed 拦截 (预期 403) ..."
 PROXY_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 203.0.113.9' "http://127.0.0.1:$PORT/api/bootstrap")"
 [[ "$PROXY_CODE" == "403" ]] || { echo "FAIL: 反代头未拦截 (status=$PROXY_CODE)" >&2; exit 1; }
 
-echo "[4/5] 校验空间注册、草稿创建与 doctor 诊断 ..."
+echo "[4/5] 校验空间注册、草稿创建、极速命令帮助与 doctor 诊断 ..."
+node "$KILN_BIN" run --help >/dev/null
+node "$KILN_BIN" dispatch --help >/dev/null
+node "$KILN_BIN" watch --help >/dev/null
 node "$KILN_BIN" space add "$TMP_ROOT/fixture-repo" --id smoke --accept-cmd "npm test" --kiln-home "$KILN_HOME" --port "$PORT" --json >/dev/null
 DRAFT_OUT="$(node "$KILN_BIN" draft "Smoke test task" --space smoke --priority P1 --track L1 --kiln-home "$KILN_HOME" --port "$PORT")"
 echo "  $DRAFT_OUT"

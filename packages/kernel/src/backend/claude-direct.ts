@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import {
   type BackendCapabilities,
   type ProviderEntry,
@@ -20,6 +17,7 @@ import {
   type ProbeCliBinaryOptions,
   type SpawnProcessFn,
 } from "./stdio-rpc.js";
+import { DEFAULT_INTERRUPT_TURN_TIMEOUT_MS } from "./turn-interrupt.js";
 import {
   SessionResumeUnavailableError,
   assertRoleAgentEligible,
@@ -28,6 +26,7 @@ import {
   type BackendAgentDescriptor,
   type BackendModelDescriptor,
   type BackendRunSpec,
+  type InterruptTurnResult,
   type ProviderProbeSnapshot,
   type ProviderTelemetryBackend,
   type SessionProbeResult,
@@ -45,6 +44,8 @@ import {
   DEFAULT_CLAUDE_MODELS,
   buildClaudeCliArgs,
   mergeClaudeCustomModels,
+  removeTempClaudeMcpConfig,
+  writeTempClaudeMcpConfig,
 } from "./claude-direct-args.js";
 
 const DEFAULT_CANCEL_TIMEOUT_MS = 3_000;
@@ -75,6 +76,7 @@ interface ClaudeTurnState {
   turnId: string;
   queue: TurnEventQueue;
   cancelling: boolean;
+  softInterrupting?: boolean;
   cancelTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -211,32 +213,11 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
   }
 
   private writeTempMcpConfig(runSpec: BackendRunSpec): string | null {
-    if (!runSpec.mcpServers || runSpec.mcpServers.length === 0) {
-      return null;
-    }
-    const mcpServers: Record<
-      string,
-      { command: string; args: string[]; env?: Record<string, string> }
-    > = {};
-    for (const s of runSpec.mcpServers) {
-      mcpServers[s.name] = {
-        command: s.command,
-        args: [...(s.args ?? [])],
-        ...(s.env ? { env: { ...s.env } } : {}),
-      };
-    }
-    const filePath = path.join(os.tmpdir(), `kiln-claude-mcp-${randomUUID()}.json`);
-    fs.writeFileSync(filePath, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
-    return filePath;
+    return writeTempClaudeMcpConfig(runSpec);
   }
 
   private removeTempMcpConfig(filePath: string | null): void {
-    if (!filePath) return;
-    try {
-      fs.rmSync(filePath, { force: true });
-    } catch {
-      // Ignore cleanup errors.
-    }
+    removeTempClaudeMcpConfig(filePath);
   }
 
   private buildArgs(
@@ -277,6 +258,11 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
             turn.cancelTimer = null;
           }
           if (turn.cancelling) {
+            if (turn.softInterrupting && session.providerSessionId) {
+              session.status = "idle";
+              turn.queue.emitExit("cancelled", "Turn interrupted");
+              return;
+            }
             session.status = "closed";
             this.removeTempMcpConfig(session.mcpConfigPath);
             session.mcpConfigPath = null;
@@ -500,6 +486,41 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
       turn.queue.emitExit("cancelled", "Cancelled");
     }
     session.status = "closed";
+  }
+
+  async interruptTurn(
+    sessionRef: SessionRef,
+    options?: { timeoutMs?: number },
+  ): Promise<InterruptTurnResult> {
+    const session = this.requireSession(sessionRef);
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_INTERRUPT_TURN_TIMEOUT_MS;
+    if (session.status === "closed") {
+      return { interrupted: false, sessionReusable: false };
+    }
+    const turn = session.currentTurn;
+    const canResume = Boolean(session.providerSessionId);
+    if (!turn || turn.queue.isFinished()) {
+      session.status = canResume ? "idle" : "closed";
+      return { interrupted: false, sessionReusable: canResume };
+    }
+
+    turn.cancelling = true;
+    turn.softInterrupting = canResume;
+    await session.proc.close(timeoutMs);
+    if (canResume) {
+      if (!turn.queue.isFinished()) {
+        turn.queue.emitExit("cancelled", "Turn interrupted");
+      }
+      session.status = "idle";
+      return { interrupted: true, sessionReusable: true };
+    }
+    this.removeTempMcpConfig(session.mcpConfigPath);
+    session.mcpConfigPath = null;
+    if (!turn.queue.isFinished()) {
+      turn.queue.emitExit("cancelled", "Cancelled");
+    }
+    session.status = "closed";
+    return { interrupted: true, sessionReusable: false };
   }
 
   async probe(sessionRef: SessionRef): Promise<SessionProbeResult> {

@@ -8,7 +8,6 @@ const AVATAR_META: Record<string, { label: string; cls: string }> = {
   antigravity: { label: "AG", cls: "av-agy" },
   gemini: { label: "GM", cls: "av-gemini" },
   opencode: { label: "OC", cls: "av-opencode" },
-  paseo: { label: "PS", cls: "av-paseo" },
   kernel: { label: "KN", cls: "av-kernel" },
   pm: { label: "PM", cls: "av-pm" },
 };
@@ -41,7 +40,6 @@ const ADAPTER_LABELS: Record<ProviderAdapterKind, string> = {
   codex_app_server: "Codex App Server",
   pi_rpc: "Pi RPC",
   claude_direct: "Claude Stream-JSON",
-  paseo: "Paseo Bridge",
 };
 
 export function formatAdapterLabel(adapter: ProviderAdapterKind | (string & {})): string {

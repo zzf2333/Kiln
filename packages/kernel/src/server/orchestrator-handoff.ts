@@ -1079,38 +1079,4 @@ export function extractDecisionFromNeedDecisionReceipt(
   });
 }
 
-const HIGH_RISK_REVIEW_PATH_PREFIXES = [
-  "packages/kernel/src/state/",
-  "packages/kernel/src/store/",
-  "packages/kernel/src/gate/",
-  "packages/kernel/src/backend/",
-  "packages/kernel/src/server/",
-  "packages/mcp/",
-  "packages/cli/",
-  "apps/desktop/",
-  "scripts/install.",
-  "scripts/build-binary.mjs",
-  ".github/workflows/release.yml",
-] as const;
-
-/**
- * Returns true if any modified relative path touches a `high` risk path defined in `REVIEW.md` §2.
- */
-export function touchesHighRiskReviewPaths(changedPaths: readonly string[]): boolean {
-  for (const rawPath of changedPaths) {
-    const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-    if (!normalized) {
-      continue;
-    }
-    if (
-      HIGH_RISK_REVIEW_PATH_PREFIXES.some((prefix) =>
-        prefix.endsWith("/") || prefix.endsWith(".")
-          ? normalized.startsWith(prefix)
-          : normalized === prefix,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
+export { touchesHighRiskReviewPaths } from "./autonomy-policy.js";

@@ -9,4 +9,3 @@ export * from "./pi-rpc.js";
 export * from "./claude-direct.js";
 export * from "./acp/index.js";
 export * from "./composite-backend.js";
-export * from "./paseo/index.js";

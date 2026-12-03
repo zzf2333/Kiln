@@ -34,15 +34,7 @@ const WORKFLOW_STAGE_LABELS: Record<string, string> = {
   advisor: "顾问破局",
 };
 
-const BUILTIN_PROVIDER_IDS = new Set([
-  "codex",
-  "pi",
-  "agy",
-  "claude",
-  "gemini",
-  "opencode",
-  "paseo",
-]);
+const BUILTIN_PROVIDER_IDS = new Set(["codex", "pi", "agy", "claude", "gemini", "opencode"]);
 
 function cloneProvidersConfig(cfg: ProvidersConfig | null): ProvidersConfig {
   if (!cfg) {
@@ -365,9 +357,6 @@ export function SettingsView() {
           ...(p.command && p.command.trim().length > 0 ? { command: p.command.trim() } : {}),
           ...(p.usage_rule ? { usage_rule: p.usage_rule } : {}),
           ...(hasQuota && nextQuota ? { quota: nextQuota } : {}),
-          ...(p.paseo_url && p.paseo_url.trim().length > 0
-            ? { paseo_url: p.paseo_url.trim() }
-            : {}),
         };
         return entry;
       }),
@@ -758,106 +747,84 @@ export function SettingsView() {
                       </div>
                     ) : null}
 
-                    {p.adapter !== "paseo" ? (
-                      <>
-                        <div className="g-row2">
-                          <div className="lbl">
-                            <b>计费口径</b>
-                            <p>用于 USD 预算熔断判断（包月订阅 CLI 可在限额页设置不计入硬熔断）</p>
-                          </div>
-                          <div className="seg" role="group" aria-label={`${p.label} 计费口径`}>
-                            {(
-                              [
-                                ["api", "按量 API"],
-                                ["subscription", "包月订阅"],
-                              ] as const
-                            ).map(([modeKey, modeLabel]) => {
-                              const active = (p.billing_mode ?? "api") === modeKey;
-                              return (
-                                <button
-                                  key={modeKey}
-                                  type="button"
-                                  className={active ? "on" : ""}
-                                  onClick={() =>
-                                    updateProviderDraft(p.id, {
-                                      billing_mode: modeKey,
-                                    })
-                                  }
-                                >
-                                  {modeLabel}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="g-row2">
-                          <div className="lbl">
-                            <b>可执行命令</b>
-                            <p>二进制名称或绝对路径，留空按 Provider ID 查找</p>
-                          </div>
-                          <input
-                            className="input mono input-sm"
-                            aria-label={`${p.label} 命令`}
-                            placeholder={p.id}
-                            value={p.command ?? ""}
-                            onChange={(e) =>
-                              updateProviderDraft(p.id, {
-                                command: (e.currentTarget as HTMLInputElement).value,
-                              })
-                            }
-                          />
-                        </div>
-
-                        <div className="g-row2">
-                          <div className="lbl">
-                            <b>启动参数</b>
-                            <p>空格分隔，如 acp --stdio</p>
-                          </div>
-                          <input
-                            className="input mono input-sm"
-                            aria-label={`${p.label} 参数`}
-                            value={argsRawByProvider[p.id] ?? p.args.join(" ")}
-                            onChange={(e) => {
-                              const raw = (e.currentTarget as HTMLInputElement).value;
-                              setArgsRawByProvider((prev) => ({ ...prev, [p.id]: raw }));
-                              if (raw !== p.args.join(" ")) {
-                                setProvidersDirty(true);
-                              }
-                            }}
-                            onBlur={() => {
-                              const raw = argsRawByProvider[p.id];
-                              if (raw === undefined) return;
-                              const nextArgs = splitArgsString(raw);
-                              if (
-                                nextArgs.length !== p.args.length ||
-                                nextArgs.some((v, i) => v !== p.args[i])
-                              ) {
-                                updateProviderDraft(p.id, { args: nextArgs });
-                              }
-                            }}
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <div className="g-row2">
-                        <div className="lbl">
-                          <b>Paseo URL</b>
-                          <p>仅作历史兼容桥接，推荐优先使用自建 ACP 与 CLI 直连</p>
-                        </div>
-                        <input
-                          className="input mono input-sm"
-                          aria-label={`${p.label} URL`}
-                          placeholder="http://127.0.0.1:..."
-                          value={p.paseo_url ?? ""}
-                          onChange={(e) =>
-                            updateProviderDraft(p.id, {
-                              paseo_url: (e.currentTarget as HTMLInputElement).value,
-                            })
-                          }
-                        />
+                    <div className="g-row2">
+                      <div className="lbl">
+                        <b>计费口径</b>
+                        <p>用于 USD 预算熔断判断（包月订阅 CLI 可在限额页设置不计入硬熔断）</p>
                       </div>
-                    )}
+                      <div className="seg" role="group" aria-label={`${p.label} 计费口径`}>
+                        {(
+                          [
+                            ["api", "按量 API"],
+                            ["subscription", "包月订阅"],
+                          ] as const
+                        ).map(([modeKey, modeLabel]) => {
+                          const active = (p.billing_mode ?? "api") === modeKey;
+                          return (
+                            <button
+                              key={modeKey}
+                              type="button"
+                              className={active ? "on" : ""}
+                              onClick={() =>
+                                updateProviderDraft(p.id, {
+                                  billing_mode: modeKey,
+                                })
+                              }
+                            >
+                              {modeLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="g-row2">
+                      <div className="lbl">
+                        <b>可执行命令</b>
+                        <p>二进制名称或绝对路径，留空按 Provider ID 查找</p>
+                      </div>
+                      <input
+                        className="input mono input-sm"
+                        aria-label={`${p.label} 命令`}
+                        placeholder={p.id}
+                        value={p.command ?? ""}
+                        onChange={(e) =>
+                          updateProviderDraft(p.id, {
+                            command: (e.currentTarget as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="g-row2">
+                      <div className="lbl">
+                        <b>启动参数</b>
+                        <p>空格分隔，如 acp --stdio</p>
+                      </div>
+                      <input
+                        className="input mono input-sm"
+                        aria-label={`${p.label} 参数`}
+                        value={argsRawByProvider[p.id] ?? p.args.join(" ")}
+                        onChange={(e) => {
+                          const raw = (e.currentTarget as HTMLInputElement).value;
+                          setArgsRawByProvider((prev) => ({ ...prev, [p.id]: raw }));
+                          if (raw !== p.args.join(" ")) {
+                            setProvidersDirty(true);
+                          }
+                        }}
+                        onBlur={() => {
+                          const raw = argsRawByProvider[p.id];
+                          if (raw === undefined) return;
+                          const nextArgs = splitArgsString(raw);
+                          if (
+                            nextArgs.length !== p.args.length ||
+                            nextArgs.some((v, i) => v !== p.args[i])
+                          ) {
+                            updateProviderDraft(p.id, { args: nextArgs });
+                          }
+                        }}
+                      />
+                    </div>
 
                     <div className="g-row2">
                       <div className="lbl">
@@ -1968,7 +1935,7 @@ export function SettingsView() {
         ) : (
           <div className="setting-row">
             <div>
-              <span>Paseo daemon（V1 自动执行底座）</span>
+              <span>ExecutionBackend（多 CLI / ACP 隔离底座）</span>
               <p>当前未上报独立底座健康快照；所有派发经自有 ExecutionBackend 接口隔离</p>
             </div>
             <span className="chip" style={{ justifySelf: "end" }}>

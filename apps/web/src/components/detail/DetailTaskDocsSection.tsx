@@ -1,6 +1,6 @@
 import type { TaskAttachment, TaskDetailResponse } from "../../api/types";
 import { MarkdownContent } from "../MarkdownContent";
-import { fmtTime, isSafeHttpOrPaseoUrl, stageMeta } from "../../state/format";
+import { fmtTime, isSafeHttpUrl, stageMeta } from "../../state/format";
 import { LedgerFold } from "./LedgerFold";
 
 export interface DetailTaskDocsSectionProps {
@@ -153,8 +153,7 @@ export function DetailTaskDocsSection({
                 <dt>GitHub 关联</dt>
                 <dd className="row" style={{ gap: "8px", flexWrap: "wrap" }}>
                   {card.external_ref.issue_number ? (
-                    card.external_ref.issue_url &&
-                    isSafeHttpOrPaseoUrl(card.external_ref.issue_url) ? (
+                    card.external_ref.issue_url && isSafeHttpUrl(card.external_ref.issue_url) ? (
                       <a
                         href={card.external_ref.issue_url}
                         target="_blank"
@@ -168,7 +167,7 @@ export function DetailTaskDocsSection({
                     )
                   ) : null}
                   {card.external_ref.pr_number ? (
-                    card.external_ref.pr_url && isSafeHttpOrPaseoUrl(card.external_ref.pr_url) ? (
+                    card.external_ref.pr_url && isSafeHttpUrl(card.external_ref.pr_url) ? (
                       <a
                         href={card.external_ref.pr_url}
                         target="_blank"

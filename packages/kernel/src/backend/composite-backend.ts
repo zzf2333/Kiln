@@ -13,15 +13,16 @@ import type { UsageTurnRow } from "../store/sqlite.js";
 import { AcpBackend } from "./acp/index.js";
 import { ClaudeDirectBackend } from "./claude-direct.js";
 import { CodexAppServerBackend } from "./codex-app-server.js";
-import { PaseoBackend } from "./paseo/index.js";
 import { PiRpcBackend } from "./pi-rpc.js";
 import { ProviderHealthTracker } from "./provider-health.js";
 import { buildAgentCliEnv, probeCliBinary, type ProbeCliBinaryOptions } from "./stdio-rpc.js";
+import { stableProviderConfigKey, withTimeout } from "./turn-interrupt.js";
 import type {
   ApprovalHandler,
   BackendAgentDescriptor,
   BackendModelDescriptor,
   BackendRunSpec,
+  InterruptTurnResult,
   ProviderProbeSnapshot,
   ProviderTelemetryBackend,
   SessionProbeResult,
@@ -65,45 +66,6 @@ interface WrappedSessionRecord {
   childRef: SessionRef;
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  if (timeoutMs <= 0) {
-    return await promise;
-  }
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer !== null) {
-      clearTimeout(timer);
-    }
-  }
-}
-
-function stableProviderConfigKey(entry: ProviderEntry): string {
-  const sortedEnv = Object.entries(entry.env).sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify({
-    id: entry.id,
-    label: entry.label,
-    adapter: entry.adapter,
-    enabled: entry.enabled,
-    command: entry.command ?? null,
-    args: entry.args,
-    env: sortedEnv,
-    custom_models: entry.custom_models,
-    usage_rule: entry.usage_rule ?? null,
-    quota: entry.quota ?? null,
-    paseo_url: entry.paseo_url ?? null,
-  });
-}
-
 export interface DetectProvidersOptions {
   healthTracker?: ProviderHealthTracker;
   probeFn?: (command: string, options?: ProbeCliBinaryOptions) => ReturnType<typeof probeCliBinary>;
@@ -111,7 +73,7 @@ export interface DetectProvidersOptions {
 }
 
 /**
- * Probes host availability for all configured non-Paseo providers and returns an updated
+ * Probes host availability for all configured providers and returns an updated
  * `ProvidersConfig` with `enabled` synced to whether each CLI is installed on the host.
  */
 export async function detectProvidersConfigOnHost(
@@ -122,21 +84,6 @@ export async function detectProvidersConfigOnHost(
   const tracker = options.healthTracker;
   const nextProviders = await Promise.all(
     config.providers.map(async (entry) => {
-      if (entry.adapter === "paseo") {
-        if (!entry.enabled) {
-          tracker?.setAvailability(entry.id, {
-            available: false,
-            detail: "Paseo 历史兼容桥接已关闭",
-          });
-        }
-        return {
-          ...entry,
-          args: [...entry.args],
-          env: { ...entry.env },
-          custom_models: [...entry.custom_models],
-        };
-      }
-
       const cmd = entry.command?.trim() || entry.id;
       const env = buildAgentCliEnv(entry.env, undefined, options.env);
       const probed = await probeFn(cmd, { env });
@@ -194,18 +141,13 @@ function createDefaultAdapter(
       });
     case "claude_direct":
       return new ClaudeDirectBackend({ provider: entry, healthTracker });
-    case "paseo":
-      return new PaseoBackend({
-        backendId: entry.id,
-        ...(entry.paseo_url ? { url: entry.paseo_url } : {}),
-      });
   }
 }
 
 /**
  * Multi-CLI / ACP orchestrating backend that routes agent runs to per-provider
- * adapters (`AcpBackend`, `CodexAppServerBackend`, `PiRpcBackend`, `ClaudeDirectBackend`,
- * or optional `PaseoBackend`) and aggregates approvals, cooldowns, and honest telemetry.
+ * adapters (`AcpBackend`, `CodexAppServerBackend`, `PiRpcBackend`, `ClaudeDirectBackend`)
+ * and aggregates approvals, cooldowns, and honest telemetry.
  */
 export class CompositeBackend implements ProviderTelemetryBackend {
   readonly backendId: string;
@@ -479,6 +421,18 @@ export class CompositeBackend implements ProviderTelemetryBackend {
   async cancel(sessionRef: SessionRef): Promise<void> {
     const resolved = this.resolveChildSession(sessionRef);
     await resolved.adapter.cancel(resolved.childRef);
+  }
+
+  async interruptTurn(
+    sessionRef: SessionRef,
+    options?: { timeoutMs?: number },
+  ): Promise<InterruptTurnResult> {
+    const resolved = this.resolveChildSession(sessionRef);
+    if (typeof resolved.adapter.interruptTurn === "function") {
+      return await resolved.adapter.interruptTurn(resolved.childRef, options);
+    }
+    await resolved.adapter.cancel(resolved.childRef);
+    return { interrupted: true, sessionReusable: false };
   }
 
   async probe(sessionRef: SessionRef): Promise<SessionProbeResult> {

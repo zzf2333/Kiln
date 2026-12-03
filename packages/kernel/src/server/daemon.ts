@@ -66,7 +66,7 @@ import {
 
 export const DEFAULT_KILND_HOST = "127.0.0.1";
 export const DEFAULT_KILND_PORT = 4310;
-export const DEFAULT_SERVER_VERSION = "0.0.9";
+export const DEFAULT_SERVER_VERSION = "0.0.10";
 const HTTP_CLOSE_GRACE_MS = 350;
 
 export interface KilndServerOptions {
@@ -81,7 +81,7 @@ export interface KilndServerOptions {
   remoteNotifier?: RemoteNotifier;
   host?: string;
   port?: number;
-  /** Optional override for the remote HTTP listener port (e.g., `0` for ephemeral port in tests). */
+  /** Optional remote HTTP listener port (`0` for ephemeral port in tests). */
   remotePort?: number;
   socketPath?: string;
   ipcTransportMode?: IpcTransportMode;
@@ -995,12 +995,6 @@ export class KilndServer {
           available: false,
           detail: "Provider is disabled",
         });
-      } else if (entry.adapter === "paseo") {
-        const connected = this.backendRegistry.has(entry.id) || this.backendRegistry.has("paseo");
-        this.providerHealth.setAvailability(entry.id, {
-          available: connected,
-          ...(connected ? {} : { detail: "Paseo bridge backend not connected" }),
-        });
       } else {
         const command = entry.command?.trim() || entry.id;
         const probed = await probeCliBinary(command, {
@@ -1048,7 +1042,7 @@ export class KilndServer {
   }
 
   /**
-   * Probes all configured non-Paseo CLIs on the host (`POST /api/providers/detect`),
+   * Probes all configured CLIs on the host (`POST /api/providers/detect`),
    * automatically sets `enabled` to match host availability, persists `config/providers.yaml`,
    * syncs `CompositeBackend`, and emits `provider.status` SSE updates.
    */

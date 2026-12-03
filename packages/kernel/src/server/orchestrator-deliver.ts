@@ -3,9 +3,9 @@ import fs from "node:fs";
 import {
   PendingDecisionSchema,
   getDeliverCommandPolicy,
+  type AutonomyMode,
   type PendingDecision,
   type StageId,
-  type StateEvent,
   type TaskCard,
   type TaskStatus,
 } from "@kiln/protocol";
@@ -18,8 +18,15 @@ import {
 } from "../gate/index.js";
 import type { DispatchPlan } from "../scheduler/index.js";
 import { deriveTaskStatus, type KilnStore } from "../store/index.js";
+import {
+  buildOvernightMergeHoldDecision,
+  formatDeliverCommandOutputExcerpt,
+  hasApprovedDeliverDecision,
+} from "./autonomy-policy.js";
 import { MAX_REFINERY_AUTO_REWORKS, countRefineryAutoReworks } from "./merge-queue.js";
 import { runGitCommand } from "./orchestrator-git.js";
+
+export { hasApprovedDeliverDecision };
 
 export interface DeliverRunGuard {
   runId: string;
@@ -88,54 +95,7 @@ export interface DeliverExecutionContext {
   ) => Promise<void>;
   dispatchAgentStageRun: (plan: DispatchPlan) => Promise<void>;
   wake: () => Promise<void>;
-}
-
-function formatDeliverCommandOutputExcerpt(
-  result: { stdout: string; stderr: string },
-  maxChars = 500,
-): string {
-  const raw = result.stderr.trim() || result.stdout.trim();
-  if (!raw) {
-    return "";
-  }
-  const normalized = raw
-    .replace(/[`\r\n\t]+/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-  if (!normalized) {
-    return "";
-  }
-  return normalized.length > maxChars ? `${normalized.slice(0, maxChars - 1)}…` : normalized;
-}
-
-export function hasApprovedDeliverDecision(
-  events: readonly StateEvent[],
-  waitingReason: string,
-): boolean {
-  let lastWaitingIdx = -1;
-  let lastImplIdx = -1;
-  for (let i = events.length - 1; i >= 0; i--) {
-    const ev = events[i]!;
-    if (lastWaitingIdx === -1 && ev.type === "waiting" && ev.reason === waitingReason) {
-      lastWaitingIdx = i;
-    }
-    if (lastImplIdx === -1 && ev.type === "running" && ev.stage === "implement") {
-      lastImplIdx = i;
-    }
-    if (lastWaitingIdx !== -1 && lastImplIdx !== -1) {
-      break;
-    }
-  }
-  if (lastWaitingIdx === -1 || lastWaitingIdx < lastImplIdx) {
-    return false;
-  }
-  for (let i = lastWaitingIdx + 1; i < events.length; i++) {
-    const ev = events[i]!;
-    if (ev.type === "decided" && ev.action === "resume" && ev.target_stage === "deliver") {
-      return true;
-    }
-  }
-  return false;
+  getEffectiveAutonomy?: (card: TaskCard) => AutonomyMode;
 }
 
 /**
@@ -183,6 +143,7 @@ export async function executeDeliverStage(
 
     const card = ctx.store.readTaskCard(plan.taskId);
     const deliverPolicy = getDeliverCommandPolicy(card);
+    const autonomy = ctx.getEffectiveAutonomy?.(card) ?? "cruise";
     const worktreePath =
       card.workspace_mode === "git_worktree" ? ctx.getGitWorktreeDir(plan.taskId) : null;
     let deliverRef = worktreePath ?? ctx.store.paths.workspaceDir(plan.taskId);
@@ -424,15 +385,14 @@ export async function executeDeliverStage(
     }
 
     if (
-      !ctx.deliverHandler &&
       card.workspace_mode !== "host_scoped" &&
-      deliverPolicy.requiresDeliverApproval
+      (autonomy === "copilot" || (!ctx.deliverHandler && deliverPolicy.requiresDeliverApproval))
     ) {
       const isOpenPrAsk =
         card.workspace_mode === "git_worktree" &&
         card.contract.deliver.mode === "open_pr" &&
         card.contract.external_actions === "ask";
-      if (!isOpenPrAsk) {
+      if (!isOpenPrAsk || autonomy === "copilot") {
         const events = ctx.store.readStateEvents(plan.taskId);
         const alreadyApproved =
           hasApprovedDeliverDecision(events, "deliver_approval") ||
@@ -476,6 +436,26 @@ export async function executeDeliverStage(
           ctx.transitionTaskToWaiting(plan.taskId, decision, deliverGuard);
           return;
         }
+      }
+    }
+
+    if (
+      autonomy === "overnight" &&
+      card.workspace_mode === "git_worktree" &&
+      card.contract.deliver.mode === "merge_main" &&
+      card.parent === null
+    ) {
+      const events = ctx.store.readStateEvents(plan.taskId);
+      const alreadyApproved =
+        hasApprovedDeliverDecision(events, "deliver_overnight_hold") ||
+        hasApprovedDeliverDecision(events, "deliver_approval");
+      if (!alreadyApproved) {
+        ctx.transitionTaskToWaiting(
+          plan.taskId,
+          buildOvernightMergeHoldDecision(card),
+          deliverGuard,
+        );
+        return;
       }
     }
 

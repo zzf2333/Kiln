@@ -5,13 +5,17 @@ import {
   flattenWorkflowSteps,
   validateBlueprintAgainstRoster,
   type DraftCard,
-  type Priority,
-  type Track,
   type WorkflowAgentNode,
-  type WorkflowPreset,
   type WorkspaceMode,
 } from "@kiln/protocol/web";
 import type { TaskAttachment } from "../api/types";
+import {
+  AutonomyModeCapsule,
+  INTAKE_LOOP_ROUNDS_OPTIONS,
+  INTAKE_PRESET_TABS,
+  INTAKE_PRIORITY_TABS,
+  INTAKE_TRACK_TABS,
+} from "../components/AutonomyModeCapsule";
 import { AttachmentLightbox } from "../components/AttachmentLightbox";
 import { importGithubIssue } from "../api/client";
 import { ChatComposer, type ComposerQuickPrompt } from "../components/ChatComposer";
@@ -42,26 +46,10 @@ import {
   type IntakeFormState,
 } from "../state/store";
 
-const PRIORITY_TABS: Array<[Priority, string]> = [
-  ["P0", "P0 紧急"],
-  ["P1", "P1 重要"],
-  ["P2", "P2 普通"],
-  ["P3", "P3 有空"],
-];
-
-const TRACK_TABS: Array<[Exclude<Track, "L3">, string]> = [
-  ["L1", "L1 快车道"],
-  ["L2", "L2 标准交付"],
-];
-
-const WORKFLOW_PRESET_TABS: Array<[Exclude<WorkflowPreset, "custom">, string]> = [
-  ["quick", WORKFLOW_PRESET_LABEL.quick],
-  ["host_op", WORKFLOW_PRESET_LABEL.host_op],
-  ["standard_dev", WORKFLOW_PRESET_LABEL.standard_dev],
-  ["full_delivery", WORKFLOW_PRESET_LABEL.full_delivery],
-];
-
-const LOOP_ROUNDS_OPTIONS = [1, 2, 3, 5] as const;
+const PRIORITY_TABS = INTAKE_PRIORITY_TABS;
+const TRACK_TABS = INTAKE_TRACK_TABS;
+const WORKFLOW_PRESET_TABS = INTAKE_PRESET_TABS;
+const LOOP_ROUNDS_OPTIONS = INTAKE_LOOP_ROUNDS_OPTIONS;
 
 export function IntakeView() {
   const { store, state } = useKilnStore();
@@ -1002,6 +990,21 @@ export function IntakeView() {
                     <span className="field-mark">
                       {requiredChecks[3]![1] ? <CheckIcon /> : null}
                     </span>
+                  </div>
+
+                  <div className="field">
+                    <div>
+                      <dt>巡航档位</dt>
+                      <dd>
+                        <AutonomyModeCapsule
+                          value={
+                            intakeForm.autonomy ?? state.workflows.default_autonomy ?? "cruise"
+                          }
+                          onChange={(autonomy) => store.updateIntakeForm({ autonomy })}
+                        />
+                      </dd>
+                    </div>
+                    <span className="field-mark" />
                   </div>
 
                   <div className="field">

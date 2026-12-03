@@ -126,6 +126,11 @@ export interface SessionProbeResult {
   detail?: string;
 }
 
+export interface InterruptTurnResult {
+  interrupted: boolean;
+  sessionReusable: boolean;
+}
+
 /**
  * Execution backend abstraction isolating Kiln kernel from underlying agent runners.
  */
@@ -141,6 +146,10 @@ export interface ExecutionBackend {
   onApproval(handler: ApprovalHandler): () => void;
   answer(approvalId: string, allow: boolean, message?: string): Promise<void>;
   cancel(sessionRef: SessionRef): Promise<void>;
+  interruptTurn?(
+    sessionRef: SessionRef,
+    options?: { timeoutMs?: number },
+  ): Promise<InterruptTurnResult>;
   probe(sessionRef: SessionRef): Promise<SessionProbeResult>;
   liveViewUrl(sessionRef: SessionRef): Promise<string | null>;
   dispose?(): Promise<void>;

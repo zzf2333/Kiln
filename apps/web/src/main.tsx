@@ -4,6 +4,7 @@ import "./styles/layout.css";
 import "./styles/chat-thinking.css";
 import "./styles/detail-flow-rail.css";
 import "./styles/detail-ledger.css";
+import "./styles/v010-orchestration.css";
 import { App } from "./app";
 import { applyThemeToDocument, readStoredThemePreference } from "./state/theme";
 

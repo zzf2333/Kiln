@@ -1,6 +1,9 @@
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { AutonomyMode } from "@kiln/protocol/web";
+import { submitExpressTask } from "../api/express-client";
 import { useKilnStore, type MvpView, type SettingsTab } from "../state/store";
+import { AutonomyModeCapsule } from "./AutonomyModeCapsule";
 
 interface PaletteAction {
   label: string;
@@ -13,6 +16,10 @@ export function CommandPalette() {
   const { store, state } = useKilnStore();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [expressAutonomy, setExpressAutonomy] = useState<AutonomyMode>(
+    () => state.workflows.default_autonomy ?? "cruise",
+  );
+  const [expressBusy, setExpressBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -20,9 +27,11 @@ export function CommandPalette() {
     if (state.paletteOpen) {
       setQuery("");
       setActiveIndex(0);
+      setExpressAutonomy(state.workflows.default_autonomy ?? "cruise");
+      setExpressBusy(false);
       setTimeout(() => inputRef.current?.focus(), 0);
     }
-  }, [state.paletteOpen]);
+  }, [state.paletteOpen, state.workflows.default_autonomy]);
 
   useEffect(() => {
     if (!state.paletteOpen) {
@@ -199,7 +208,49 @@ export function CommandPalette() {
   const activeItem = resolvedActiveIndex >= 0 ? items[resolvedActiveIndex] : undefined;
   itemRefs.current.length = items.length;
 
+  const trimmedQuery = query.trim();
+
+  const handleExpressLaunch = async (): Promise<void> => {
+    if (expressBusy || trimmedQuery.length === 0) return;
+    setExpressBusy(true);
+    const spaceOverride = state.spaceFilter !== "all" ? state.spaceFilter : undefined;
+    const res = await submitExpressTask({
+      prompt: trimmedQuery,
+      preset: "quick",
+      autonomy: expressAutonomy,
+      ...(spaceOverride ? { space: spaceOverride } : {}),
+    });
+    setExpressBusy(false);
+    if (res.kind === "created") {
+      store.setPaletteOpen(false);
+      store.go("board");
+      store.showToast(`已极速直发任务 ${res.response.card.id}`);
+      void store.bootstrap();
+      return;
+    }
+    if (res.kind === "clarify") {
+      store.setIntakeComposerText(trimmedQuery);
+      store.setPaletteOpen(false);
+      store.go("intake");
+      store.showToast(res.error.message || "信息不完整，已转入立项澄清");
+      return;
+    }
+    store.showToast(res.message);
+  };
+
+  const handleHandoffToIntake = (): void => {
+    if (trimmedQuery.length === 0) return;
+    store.setIntakeComposerText(trimmedQuery);
+    store.setPaletteOpen(false);
+    store.go("intake");
+  };
+
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && trimmedQuery.length > 0) {
+      e.preventDefault();
+      void handleExpressLaunch();
+      return;
+    }
     if (items.length === 0) {
       return;
     }
@@ -267,7 +318,7 @@ export function CommandPalette() {
             <input
               ref={inputRef}
               id="paletteInput"
-              placeholder="搜索任务或跳转"
+              placeholder="搜索任务、跳转或输入一句话按 ⌘↵ 极速直发"
               aria-activedescendant={activeItem?.id}
               value={query}
               onChange={(e) => {
@@ -276,6 +327,35 @@ export function CommandPalette() {
               }}
               onKeyDown={handleInputKeyDown}
             />
+            {trimmedQuery.length > 0 ? (
+              <div className="palette-express-bar" data-palette-express="true">
+                <AutonomyModeCapsule
+                  compact
+                  value={expressAutonomy}
+                  onChange={setExpressAutonomy}
+                  ariaLabel="极速直发巡航档位"
+                  disabled={expressBusy}
+                />
+                <div className="palette-express-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-light"
+                    disabled={expressBusy}
+                    onClick={() => void handleExpressLaunch()}
+                  >
+                    {expressBusy ? "派发中…" : "作为极速任务直发 (⌘↵)"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={expressBusy}
+                    onClick={handleHandoffToIntake}
+                  >
+                    转交 PM 澄清
+                  </button>
+                </div>
+              </div>
+            ) : null}
             <div className="palette-list" id="paletteList" role="listbox" aria-label="命令与任务">
               {items.map((item, idx) => {
                 const isActive = idx === resolvedActiveIndex;

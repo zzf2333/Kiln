@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   AcceptVerificationReportSchema,
   AdvisorRequestSchema,
@@ -73,7 +71,6 @@ import {
   type SessionProbeResult,
 } from "../backend/index.js";
 import {
-  buildSanitizedEnv,
   checkScope,
   cleanupTaskCheckpoints,
   computeFrozenSnapshot,
@@ -150,11 +147,31 @@ import type {
   TechnicalDecisionAdvisorRouteResult,
 } from "./mcp-rpc.js";
 import {
+  DEFAULT_OVERNIGHT_DECISION_TIMEOUT_MS,
+  buildCopilotPlanReviewDecision,
+  hasApprovedPlanReviewDecision,
+  resolveEffectiveTaskAutonomy,
+  sweepOvernightWaitingDecisions,
+} from "./autonomy-policy.js";
+import {
   executeDeliverStage,
   type DeliverContext,
   type DeliverHandler,
   type DeliverOutcome,
 } from "./orchestrator-deliver.js";
+import {
+  STAGE_LABEL_ZH,
+  buildAssistantTurnTexts,
+  detectShellSyntaxIssue,
+  formatStageFailureQuestion,
+  isModelOrAuthConfigErrorMessage,
+  isShellLaunchOrSyntaxFailure,
+  isWriteToolName,
+  parkWaitingRunSessionIfEligible,
+  stripOuterMarkdownFence,
+  interruptActiveRunForSteer,
+  unwrapShellCommandInvocation,
+} from "./orchestrator-soft-steer.js";
 import {
   collectRelativeFiles,
   commitVerifiedWorktreeChanges,
@@ -213,146 +230,10 @@ import { z } from "zod";
 const RATE_LIMIT_MESSAGE_RE = /\b429\b|rate[_ -]?limit|too many requests|quota exceeded/i;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 15_000;
 const MAX_IN_RUN_RECEIPT_CONTINUATIONS = 2;
-const execFileAsync = promisify(execFile);
-
-function unwrapShellCommandInvocation(raw: string): string {
-  let text = raw.trim();
-  const wrapper = /^\/bin\/(?:ba|z)?sh\s+-[a-z]*c\s+([\s\S]+)$/i.exec(text);
-  if (wrapper?.[1]) {
-    text = wrapper[1].trim();
-    if (
-      (text.startsWith("'") && text.endsWith("'")) ||
-      (text.startsWith('"') && text.endsWith('"'))
-    ) {
-      text = text.slice(1, -1).replace(/'\\''/g, "'");
-    }
-  }
-  return text;
-}
 
 export const MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS = 8;
 export const MAX_READONLY_SAME_TOOL_TARGET_CALLS = 3;
 export const MAX_READONLY_TURN_TOOL_CALLS = 24;
-
-function isModelOrAuthConfigErrorMessage(msg: string): boolean {
-  return (
-    /Model\s+["']?[^"'\r\n]+["']?\s+(?:not found|does not exist|is not available|is invalid)/i.test(
-      msg,
-    ) ||
-    /\b(?:model_not_found|unknown model|invalid model)\b|Use --list-models to see available models/i.test(
-      msg,
-    ) ||
-    /\brequiresOpenaiAuth\b|authentication required|not logged in|API key (?:not found|missing|invalid)/i.test(
-      msg,
-    )
-  );
-}
-
-function isWriteToolName(name: string): boolean {
-  return /^(?:edit|write|edit_file|write_file|create_file|apply_patch|replace|multi_edit|str_replace_editor)$/i.test(
-    name,
-  );
-}
-
-function isShellLaunchOrSyntaxFailure(exitCode: number | null | undefined, text: string): boolean {
-  if (exitCode === 126 || exitCode === 127) {
-    return true;
-  }
-  // Strictly match shell parser/launcher failures rather than arbitrary application ENOENT/EACCES from missing deliverables.
-  return /(?:\/bin\/(?:ba|z)?sh|sh|zsh|bash)[^\r\n]*?(?:syntax error|unterminated|unexpected EOF|unmatched|not found|permission denied|cannot execute)|syntax error:\s*unterminated|unexpected EOF while looking for matching|unmatched\s+["'`]|command not found/i.test(
-    text,
-  );
-}
-
-async function detectShellSyntaxIssue(rawCmd: string): Promise<string | null> {
-  const cmd = unwrapShellCommandInvocation(rawCmd);
-  if (!cmd) {
-    return null;
-  }
-  if (process.platform === "win32") {
-    return null;
-  }
-  const shells =
-    process.platform === "darwin" && fs.existsSync("/bin/zsh") ? ["/bin/zsh", "sh"] : ["sh"];
-  for (const shellBin of shells) {
-    try {
-      await execFileAsync(shellBin, ["-n", "-c", cmd], {
-        env: buildSanitizedEnv(),
-        encoding: "utf8",
-        timeout: 2_000,
-      });
-    } catch (err) {
-      const stderr =
-        err && typeof err === "object" && "stderr" in err && typeof err.stderr === "string"
-          ? err.stderr.trim()
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      return stderr || `${shellBin} syntax error`;
-    }
-  }
-  return null;
-}
-
-const STAGE_LABEL_ZH: Readonly<Record<StageId, string>> = {
-  intake: "立项",
-  plan: "技术方案",
-  advise: "技术顾问",
-  research: "调研",
-  implement: "实施",
-  verify: "门禁验证",
-  review: "独立审查",
-  accept: "真实验收",
-  triage: "故障诊断",
-  deliver: "交付合入",
-};
-
-function formatStageFailureQuestion(
-  title: string,
-  stage: StageId,
-  reason: string,
-  receiptBlocked: boolean,
-): string {
-  const stageLabel = STAGE_LABEL_ZH[stage] ?? stage;
-  if (receiptBlocked) {
-    return `任务 "${title}" 在「${stageLabel}」阶段多次未产出合规回执（${reason}）。当前绑定底座可能与只读/回执协议不兼容，建议先前往「工作流」切换阶段底座后再恢复推进（也可取消任务）。`;
-  }
-  return `任务 "${title}" 在「${stageLabel}」阶段多次失败待人工处理（${reason}），请选择后续处理方式。`;
-}
-
-function stripOuterMarkdownFence(raw: string): string {
-  const trimmed = raw.trim();
-  const match = /^```(?:markdown|md|yaml)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(trimmed);
-  return match?.[1] ? match[1].trim() : trimmed;
-}
-
-function buildAssistantTurnTexts(events: readonly RunEvent[]): string[] {
-  const texts: string[] = [];
-  let deltaBuf = "";
-  const flushDelta = () => {
-    if (deltaBuf.trim().length > 0) {
-      texts.push(deltaBuf);
-    }
-    deltaBuf = "";
-  };
-
-  for (const ev of events) {
-    if (ev.kind === "message") {
-      if (ev.delta) {
-        deltaBuf += ev.text;
-      } else {
-        flushDelta();
-        if (ev.text.trim().length > 0) {
-          texts.push(ev.text);
-        }
-      }
-    } else if (ev.kind === "tool" || ev.kind === "exit") {
-      flushDelta();
-    }
-  }
-  flushDelta();
-  return texts;
-}
 
 function extractCandidateReceiptMarkdowns(turnText: string): string[] {
   const cleaned = stripOuterMarkdownFence(turnText).replace(
@@ -455,6 +336,7 @@ export interface KilnOrchestratorOptions {
   remoteNotifier?: RemoteNotifier;
   acceptEnvStarter?: AcceptEnvStarterFn;
   stallCheckIntervalMs?: number;
+  overnightDecisionTimeoutMs?: number;
   nowMs?: () => number;
 }
 
@@ -713,6 +595,7 @@ export class KilnOrchestrator {
     { stepIndex: number | null; stepLabel?: string; customInstructions?: string }
   >();
   private readonly stallCheckIntervalMs: number;
+  private readonly overnightDecisionTimeoutMs: number;
   private readonly nowMs: () => number;
 
   private startingBackendCount = 0;
@@ -743,6 +626,8 @@ export class KilnOrchestrator {
       20,
       options.stallCheckIntervalMs ?? DEFAULT_STALL_CHECK_INTERVAL_MS,
     );
+    this.overnightDecisionTimeoutMs =
+      options.overnightDecisionTimeoutMs ?? DEFAULT_OVERNIGHT_DECISION_TIMEOUT_MS;
     this.nowMs = options.nowMs ?? (() => Date.now());
 
     this.scheduler = new KilnScheduler({
@@ -1015,7 +900,7 @@ export class KilnOrchestrator {
 
   async abortActiveRun(
     taskId: string,
-    options?: { preserveWarmSessions?: boolean },
+    options?: { preserveWarmSessions?: boolean; preserveReadOnlySignature?: boolean },
   ): Promise<void> {
     const safeTaskId = assertSafeSegment(taskId, "taskId");
     const handle = this.activeRuns.get(safeTaskId);
@@ -1034,6 +919,10 @@ export class KilnOrchestrator {
       this.latestContextPercentByRunId.delete(handle.runId);
       this.sessionKeyByRunId.delete(handle.runId);
       this.reuseCountByRunId.delete(handle.runId);
+      this.warmStepMetaByRunId.delete(handle.runId);
+      if (!options?.preserveReadOnlySignature) {
+        this.advisorPreRunDirtySignatures.delete(handle.runId);
+      }
       if (this.activeRuns.get(safeTaskId)?.runId === handle.runId) {
         this.activeRuns.delete(safeTaskId);
       }
@@ -1051,6 +940,9 @@ export class KilnOrchestrator {
       await op.promise.catch(() => {});
       if (this.inFlightOperations.get(safeTaskId)?.runId === op.runId) {
         this.inFlightOperations.delete(safeTaskId);
+      }
+      if (!options?.preserveReadOnlySignature) {
+        this.advisorPreRunDirtySignatures.delete(op.runId);
       }
     }
   }
@@ -1210,9 +1102,26 @@ export class KilnOrchestrator {
           await aux.backend.cancel(aux.sessionRef).catch(() => {});
         }
       }
+      this.sweepOvernightWaitingDecisionsNow();
     } finally {
       this.stallSweepInFlight = false;
     }
+  }
+
+  sweepOvernightWaitingDecisionsNow(): string[] {
+    if (this.stopped) {
+      return [];
+    }
+    return sweepOvernightWaitingDecisions({
+      store: this.store,
+      stateMachine: this.stateMachine,
+      pendingDecisions: this.pendingDecisions,
+      nowMs: this.nowMs(),
+      timeoutMs: this.overnightDecisionTimeoutMs,
+      publishTaskUpdated: (taskId, patch) => this.publishTaskUpdated(taskId, patch),
+      syncCaffeinate: () => this.syncCaffeinate(),
+      wake: () => this.wake(),
+    });
   }
 
   private countPriorAbortedStallsInWindow(
@@ -1449,27 +1358,35 @@ export class KilnOrchestrator {
 
     let interrupted = false;
     if (wantsInterrupt) {
-      this.abortingBeforeDispatch.add(safeTaskId);
-      try {
-        await this.abortActiveRun(safeTaskId);
-        this.store.sqlite.expireActiveLeaseByTask(safeTaskId, new Date().toISOString(), "expired");
-        const latestCard = this.store.readTaskCard(safeTaskId);
-        const currentDerived = deriveTaskStatus(latestCard, this.store.readStateEvents(safeTaskId));
-        if (currentDerived.status === "running") {
-          const targetStage = currentDerived.stage ?? before.stage ?? "implement";
-          const targetStepIndex =
-            currentDerived.stepIndex !== null ? currentDerived.stepIndex : before.stepIndex;
-          nextState = this.store.appendStateEvent(safeTaskId, {
-            type: "resumed",
-            at: new Date().toISOString(),
-            stage: targetStage,
-            ...(targetStepIndex !== null ? { step_index: targetStepIndex } : {}),
-          });
-          interrupted = true;
-        }
-      } finally {
-        this.abortingBeforeDispatch.delete(safeTaskId);
-      }
+      const steerRes = await interruptActiveRunForSteer({
+        store: this.store,
+        warmPool: this.warmPool,
+        agentCapabilitiesMap: this.agentCapabilitiesMap,
+        sessionKeyByRunId: this.sessionKeyByRunId,
+        reuseCountByRunId: this.reuseCountByRunId,
+        warmStepMetaByRunId: this.warmStepMetaByRunId,
+        latestContextPercentByRunId: this.latestContextPercentByRunId,
+        getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
+        getWarmCacheTtlMs: () => this.getWarmCacheTtlMs(),
+        taskId: safeTaskId,
+        beforeState: before,
+        handle: this.activeRuns.get(safeTaskId),
+        inFlightRunId: this.inFlightOperations.get(safeTaskId)?.runId,
+        hasActiveAcceptEnv: this.activeAcceptEnvs.has(safeTaskId),
+        addAbortingBeforeDispatch: (id) => this.abortingBeforeDispatch.add(id),
+        removeAbortingBeforeDispatch: (id) => this.abortingBeforeDispatch.delete(id),
+        clearRateTracker: (id) => this.rateTracker.clearTask(id),
+        clearActiveRunIfMatching: (id, rid) => {
+          if (this.activeRuns.get(id)?.runId === rid) this.activeRuns.delete(id);
+        },
+        checkReadOnlyWorkspaceMutated: (c, rid) => this.detectAdvisorWorkspaceMutation(c, rid),
+        abortActiveRun: (id, o) => this.abortActiveRun(id, o),
+        expireActiveLease: (id) =>
+          this.store.sqlite.expireActiveLeaseByTask(id, new Date().toISOString(), "expired"),
+        transitionTaskToWaiting: (id, dec) => this.transitionTaskToWaiting(id, dec),
+      });
+      nextState = steerRes.nextState ?? nextState;
+      interrupted = steerRes.interrupted;
     }
 
     this.syncCaffeinate();
@@ -3713,9 +3630,7 @@ export class KilnOrchestrator {
       }
     }
 
-    // Snapshot worktree dirtiness before both L1 warm reuse and L2/L3 cold start for read-only roles.
-    // Production kilnd always leaves approvalHandler undefined (guarding every backend including Paseo);
-    // test harnesses using approvalHandler opt in explicitly via caps.readOnlySandbox === false.
+    // Snapshot pre-run worktree dirtiness for read-only stages.
     if (
       (plan.stage === "plan" ||
         plan.stage === "advise" ||
@@ -4742,7 +4657,7 @@ export class KilnOrchestrator {
         }
 
         const latestCard = this.store.readTaskCard(plan.taskId);
-        const workspaceMutated = await this.detectAdvisorWorkspaceMutation(latestCard, runId);
+        const workspaceMutated = await this.detectAdvisorWorkspaceMutation(latestCard, runId, true);
         if (workspaceMutated) {
           this.escalateAdvisorWorkspaceMutation({
             taskId: plan.taskId,
@@ -5189,6 +5104,9 @@ export class KilnOrchestrator {
         }
         if (this.inFlightOperations.get(plan.taskId)?.runId === runId) {
           this.inFlightOperations.delete(plan.taskId);
+        }
+        if (!signal.aborted) {
+          this.advisorPreRunDirtySignatures.delete(runId);
         }
       }
     })();
@@ -5851,6 +5769,24 @@ export class KilnOrchestrator {
 
     // Guard 2: already moved to waiting via wb_ask_decision during this turn.
     if (derived.status === "waiting" && this.pendingDecisions.get(taskId) !== null) {
+      const latestRunMeta =
+        readYamlOptional(this.store.paths.runYaml(taskId, runDirName), RunMetaSchema) ?? runMeta;
+      await parkWaitingRunSessionIfEligible({
+        store: this.store,
+        warmPool: this.warmPool,
+        agentCapabilitiesMap: this.agentCapabilitiesMap,
+        sessionKeyByRunId: this.sessionKeyByRunId,
+        reuseCountByRunId: this.reuseCountByRunId,
+        warmStepMetaByRunId: this.warmStepMetaByRunId,
+        latestContextPercentByRunId: this.latestContextPercentByRunId,
+        getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
+        getWarmCacheTtlMs: () => this.getWarmCacheTtlMs(),
+        taskId,
+        card,
+        runMeta: latestRunMeta,
+        exitEvent,
+        backend: this.backendRegistry.get(latestRunMeta.backend_id),
+      });
       this.syncCaffeinate();
       return;
     }
@@ -6187,14 +6123,20 @@ export class KilnOrchestrator {
     return await computeWorktreeDirtySignature(worktreePath);
   }
 
-  private async detectAdvisorWorkspaceMutation(card: TaskCard, runId: string): Promise<boolean> {
+  private async detectAdvisorWorkspaceMutation(
+    card: TaskCard,
+    runId: string,
+    keepBaseline = false,
+  ): Promise<boolean> {
     const preSig = this.advisorPreRunDirtySignatures.get(runId);
-    this.advisorPreRunDirtySignatures.delete(runId);
-    if (preSig === undefined || card.workspace_mode !== "git_worktree") {
-      return false;
-    }
+    if (!keepBaseline) this.advisorPreRunDirtySignatures.delete(runId);
+    if (preSig === undefined || card.workspace_mode !== "git_worktree") return false;
     const postSig = await this.computeWorktreeDirtySignature(this.getGitWorktreeDir(card.id));
-    return postSig !== preSig;
+    if (postSig !== preSig) {
+      this.advisorPreRunDirtySignatures.delete(runId);
+      return true;
+    }
+    return false;
   }
 
   private markRunSessionColdOnDisk(
@@ -9165,12 +9107,24 @@ export class KilnOrchestrator {
         stage,
         derived.track,
       );
-      await this.advanceToNextStage(
-        taskId,
-        nextStep?.stage ?? "implement",
-        guard,
-        nextStep?.stepIndex ?? null,
-      );
+      const nextStage = nextStep?.stage ?? "implement";
+      if (
+        stage === "plan" &&
+        resolveEffectiveTaskAutonomy(card, this.store.readConfig("workflows")) === "copilot" &&
+        !hasApprovedPlanReviewDecision(this.store.readStateEvents(taskId), card.contract_version)
+      ) {
+        const decision = buildCopilotPlanReviewDecision({
+          taskId,
+          runId: runMeta.run_id,
+          contractVersion: card.contract_version,
+          title: card.title,
+          nextStage,
+          nextStageLabel: STAGE_LABEL_ZH[nextStage] ?? nextStage,
+        });
+        this.transitionTaskToWaiting(taskId, decision, guard);
+        return;
+      }
+      await this.advanceToNextStage(taskId, nextStage, guard, nextStep?.stepIndex ?? null);
       return;
     }
 
@@ -10266,6 +10220,8 @@ export class KilnOrchestrator {
         },
         dispatchAgentStageRun: (p) => this.dispatchAgentStageRun(p),
         wake: () => this.wake(),
+        getEffectiveAutonomy: (card) =>
+          resolveEffectiveTaskAutonomy(card, this.store.readConfig("workflows")),
       },
       plan,
     );

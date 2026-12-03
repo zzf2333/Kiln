@@ -30,7 +30,7 @@ describe("@kiln/cli OS local IPC graceful shutdown smoke suite", () => {
       resolveServer = resolve;
     });
 
-    const fgPromise = runCli(["up", "--foreground", "--port", "0", "--no-paseo"], {
+    const fgPromise = runCli(["up", "--foreground", "--port", "0"], {
       kilnHome,
       isDaemonRunning: () => false,
       foregroundSignal: fgAc.signal,

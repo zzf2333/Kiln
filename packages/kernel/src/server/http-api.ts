@@ -5,6 +5,7 @@ import { Hono, type Context } from "hono";
 import { z, ZodError } from "zod";
 import {
   AcceptVerificationReportSchema,
+  AutonomyModeSchema,
   CardContractSchema,
   CardLimitsSchema,
   CommitPrActionRequestSchema,
@@ -117,13 +118,14 @@ import {
 } from "../store/index.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import {
-  MAX_ATTACHMENT_UPLOAD_BODY_BYTES,
   copyDraftAttachmentsToTask,
   deleteDraftAttachment,
   resolveReadableAttachmentFile,
   saveDraftAttachment,
   validateCommitAttachments,
 } from "./attachments.js";
+import { readAttachmentUploadPayload } from "./attachment-upload.js";
+import { computeDoneCardDigest, createExpressTask, dispatchBatchTasks } from "./express-task.js";
 import {
   ChatMessageRecordSchema,
   getBuiltinChatCommands,
@@ -315,6 +317,7 @@ const UpsertDraftRequestSchema = z.object({
   depends_on: z.array(z.string().min(1)).optional(),
   open_questions: z.array(z.string().min(1)).optional(),
   workflow: WorkflowBlueprintSchema.optional(),
+  autonomy: AutonomyModeSchema.optional(),
   contract: CardContractSchema.partial().optional(),
   brief_markdown: z.string().optional(),
   session_ref: SessionRefSchema.nullable().optional(),
@@ -331,6 +334,7 @@ const CommitDraftRequestSchema = z.object({
   parent: z.string().min(1).nullable().optional(),
   depends_on: z.array(z.string().min(1)).optional(),
   workflow: WorkflowBlueprintSchema.optional(),
+  autonomy: AutonomyModeSchema.optional(),
   contract: CardContractSchema.partial().optional(),
   limits: CardLimitsSchema.optional(),
   brief_markdown: z.string().optional(),
@@ -371,81 +375,6 @@ const DecideExtensionsSchema = z.object({
 const CommitSplitDraftRequestSchema = z.object({
   cards: z.array(SplitCardPlanItemSchema).min(2).max(12),
 });
-
-const AttachmentJsonUploadSchema = z.object({
-  filename: z.string().trim().min(1),
-  mime_type: z.string().trim().min(1),
-  data_base64: z.string().min(1),
-});
-
-async function readAttachmentUploadPayload(
-  c: Context,
-): Promise<{ filename: string; mimeType: string; bytes: Buffer }> {
-  const rawLen = c.req.header("content-length");
-  if (rawLen && /^\d+$/.test(rawLen.trim())) {
-    const contentLen = Number.parseInt(rawLen.trim(), 10);
-    if (contentLen > MAX_ATTACHMENT_UPLOAD_BODY_BYTES) {
-      throw new ServerHttpError(413, {
-        error: "payload_too_large",
-        message: `Attachment upload exceeds ${MAX_ATTACHMENT_UPLOAD_BODY_BYTES} bytes`,
-      });
-    }
-  }
-
-  const contentType = (c.req.header("content-type") ?? "").toLowerCase();
-  if (contentType.includes("multipart/form-data")) {
-    const form = await c.req.raw.formData();
-    const fileEntry = form.get("file");
-    if (!fileEntry || typeof fileEntry === "string") {
-      throw new ServerHttpError(400, {
-        error: "invalid_request",
-        message: 'Multipart form upload requires a binary "file" field',
-      });
-    }
-    if (fileEntry.size > MAX_ATTACHMENT_UPLOAD_BODY_BYTES) {
-      throw new ServerHttpError(413, {
-        error: "attachment_too_large",
-        message: `Uploaded file exceeds ${MAX_ATTACHMENT_UPLOAD_BODY_BYTES} bytes`,
-      });
-    }
-    const buf = Buffer.from(await fileEntry.arrayBuffer());
-    return {
-      filename: fileEntry.name || "screenshot.png",
-      mimeType: fileEntry.type || "application/octet-stream",
-      bytes: buf,
-    };
-  }
-
-  const rawText = await c.req.text();
-  if (Buffer.byteLength(rawText, "utf8") > MAX_ATTACHMENT_UPLOAD_BODY_BYTES) {
-    throw new ServerHttpError(413, {
-      error: "payload_too_large",
-      message: `Attachment upload exceeds ${MAX_ATTACHMENT_UPLOAD_BODY_BYTES} bytes`,
-    });
-  }
-  let rawJson: unknown;
-  try {
-    rawJson = JSON.parse(rawText) as unknown;
-  } catch {
-    throw new ServerHttpError(400, {
-      error: "invalid_json",
-      message: "Request body must be valid JSON",
-    });
-  }
-  const parsed = AttachmentJsonUploadSchema.parse(rawJson);
-  const cleanedB64 = parsed.data_base64.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleanedB64) || cleanedB64.length % 4 !== 0) {
-    throw new ServerHttpError(400, {
-      error: "invalid_request",
-      message: "data_base64 must be valid base64",
-    });
-  }
-  return {
-    filename: parsed.filename,
-    mimeType: parsed.mime_type,
-    bytes: Buffer.from(cleanedB64, "base64"),
-  };
-}
 
 const ChatMessageBodySchema = z.object({
   message: z.string().trim().min(1),
@@ -705,7 +634,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   const remoteAuth = deps.remoteAuth ?? new RemoteAuthManager({ store, sseHub });
   const remoteNotifier = deps.remoteNotifier ?? new RemoteNotifier({ store });
   const scriptRunner = deps.scriptRunner ?? new KilnScriptRunner({ store, sseHub });
-  const version = deps.version ?? "0.0.9";
+  const version = deps.version ?? "0.0.10";
   const instanceId = createHash("sha256")
     .update(path.resolve(store.paths.home))
     .digest("hex")
@@ -739,7 +668,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         }
       }
     } catch {
-      // Non-fatal: omit ui_build_id if index.html is unavailable
+      // Omit ui_build_id if index.html is missing
     }
     return null;
   })();
@@ -1253,14 +1182,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         available: false,
         detail: "Provider is disabled",
       });
-    } else if (entry.adapter === "paseo") {
-      const connected =
-        backendRegistry !== undefined &&
-        (backendRegistry.has(entry.id) || backendRegistry.has("paseo"));
-      providerHealth.setAvailability(entry.id, {
-        available: connected,
-        ...(connected ? {} : { detail: "Paseo bridge backend not connected" }),
-      });
     } else {
       const command = entry.command?.trim() || entry.id;
       const probed = await probeCliBinary(command, {
@@ -1751,6 +1672,13 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
           : {}),
         ...(latestDone?.type === "done" && latestDone.deliver_ref !== undefined
           ? { delivered_ref: latestDone.deliver_ref }
+          : {}),
+        ...(card.autonomy !== undefined ? { autonomy: card.autonomy } : {}),
+        ...(row.status === "done"
+          ? (() => {
+              const digest = computeDoneCardDigest(store, row.id, taskUsage);
+              return digest ? { done_digest: digest } : {};
+            })()
           : {}),
       };
     });
@@ -2335,6 +2263,9 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       ...((input.workflow ?? existing?.workflow) !== undefined
         ? { workflow: input.workflow ?? existing?.workflow }
         : {}),
+      ...((input.autonomy ?? existing?.autonomy) !== undefined
+        ? { autonomy: input.autonomy ?? existing?.autonomy }
+        : {}),
       ...(existing?.attachments !== undefined ? { attachments: existing.attachments } : {}),
       contract: {
         ...(existing?.contract ?? {}),
@@ -2424,6 +2355,9 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         parent: input.parent ?? null,
         depends_on: input.depends_on ?? existingDraft.depends_on,
         ...(nextWorkflow !== undefined ? { workflow: nextWorkflow } : {}),
+        ...((input.autonomy ?? existingDraft.autonomy) !== undefined
+          ? { autonomy: input.autonomy ?? existingDraft.autonomy }
+          : {}),
         ...(copiedAttachments.length > 0 ? { attachments: copiedAttachments } : {}),
         ...(existingDraft.external_ref !== undefined
           ? { external_ref: existingDraft.external_ref }
@@ -2696,6 +2630,38 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       taskId,
       messages: readTaskChatFallback(taskId),
     });
+  });
+
+  app.post("/api/tasks/express", async (c) => {
+    const rawBody = await readJsonBodyStrict(c);
+    const res = await createExpressTask(
+      {
+        store,
+        stateMachine,
+        pendingDecisions,
+        sseHub,
+        caffeinate,
+        ...(onTaskQueued !== undefined ? { onTaskQueued } : {}),
+      },
+      rawBody,
+    );
+    return c.json(res, 201);
+  });
+
+  app.post("/api/tasks/dispatch", async (c) => {
+    const rawBody = await readJsonBodyStrict(c);
+    const res = await dispatchBatchTasks(
+      {
+        store,
+        stateMachine,
+        pendingDecisions,
+        sseHub,
+        caffeinate,
+        ...(onTaskQueued !== undefined ? { onTaskQueued } : {}),
+      },
+      rawBody,
+    );
+    return c.json(res, 201);
   });
 
   app.post("/api/tasks/:id/chat", async (c) => {

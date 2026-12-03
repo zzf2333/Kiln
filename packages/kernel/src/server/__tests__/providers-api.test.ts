@@ -94,7 +94,7 @@ describe("Providers/Roster HTTP API, :4311 security isolation, SSE provider.stat
     for (const item of provJson.providers) {
       ProviderRuntimeStatusSchema.parse(item);
     }
-    expect(provJson.providers.find((p) => p.provider_id === "paseo")?.status).toBe("unavailable");
+    expect(provJson.providers.find((p) => p.provider_id === "paseo")).toBeUndefined();
     expect(JSON.stringify(provJson)).not.toContain("super-secret-env-key");
 
     // 2. Local GET /api/settings/providers and PUT /api/settings/roster (syncs roles.yaml)
@@ -254,12 +254,10 @@ describe("Providers/Roster HTTP API, :4311 security isolation, SSE provider.stat
     expect(detectJson.ok).toBe(true);
     expect(detectJson.data.providers.find((p) => p.id === "codex")?.enabled).toBe(true);
     expect(detectJson.data.providers.find((p) => p.id === "gemini")?.enabled).toBe(false);
-    expect(detectJson.data.providers.find((p) => p.id === "paseo")?.enabled).toBe(false);
     expect(detectJson.providers.find((p) => p.provider_id === "codex")?.status).toBe("ready");
     expect(detectJson.providers.find((p) => p.provider_id === "gemini")?.status).toBe(
       "unavailable",
     );
-    expect(detectJson.providers.find((p) => p.provider_id === "paseo")?.status).toBe("unavailable");
     const persisted = server.store.readEffectiveProvidersConfig();
     expect(persisted.providers.find((p) => p.id === "codex")?.enabled).toBe(true);
     expect(persisted.providers.find((p) => p.id === "gemini")?.enabled).toBe(false);

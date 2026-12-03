@@ -16,6 +16,7 @@ import {
   validateSplitCardsDag,
   validateWorkflowBlueprint,
   type AttachmentMimeType,
+  type AutonomyMode,
   type ComposableWorkflowOptions,
   type DetectedTuiTerminal,
   type DraftCard,
@@ -137,6 +138,7 @@ import {
   appendProgressLog,
   applyServerDraftToIntakeForm,
   computeIntakeProgressPatch,
+  generateNextTaskId,
   preserveWorkflowAssignments,
   resolveIntakeDraftTarget,
 } from "./intake-sync";
@@ -189,6 +191,7 @@ export interface IntakeFormState {
   space: string;
   track: Exclude<Track, "L3"> | "";
   workspace_mode: Exclude<WorkspaceMode, "external_only"> | "";
+  autonomy?: AutonomyMode;
   workflow?: WorkflowBlueprint;
   end: string;
   accept_cmd: string;
@@ -3999,6 +4002,7 @@ export class KilnWebStore {
         priority: (f.priority || "P2") as Priority,
         track: (f.track || "L2") as Track,
         workspace_mode: effectiveWorkspaceMode,
+        ...(f.autonomy ? { autonomy: f.autonomy } : {}),
         depends_on,
         open_questions: f.open_questions,
         workflow: effectiveWorkflow,
@@ -4033,26 +4037,6 @@ export class KilnWebStore {
       this.showToast(err instanceof Error ? err.message : "保存草稿失败");
       return null;
     }
-  }
-
-  private generateNextTaskId(): string {
-    let maxNum = 100;
-    for (const t of this.state.tasks) {
-      const m = t.id.match(/^t-(\d+)$/);
-      if (m) {
-        const n = Number(m[1]);
-        if (Number.isFinite(n) && n > maxNum) {
-          maxNum = n;
-        }
-      }
-    }
-    let candidate = `t-${maxNum + 1}`;
-    const existing = new Set(this.state.tasks.map((t) => t.id));
-    while (existing.has(candidate)) {
-      maxNum += 1;
-      candidate = `t-${maxNum}`;
-    }
-    return candidate;
   }
 
   async commitIntakeTask(): Promise<boolean> {
@@ -4098,6 +4082,7 @@ export class KilnWebStore {
           priority: f.priority,
           track: f.track,
           workspace_mode: effectiveWorkspaceMode,
+          ...(f.autonomy ? { autonomy: f.autonomy } : {}),
           depends_on,
           workflow: effectiveWorkflow,
           contract: {
@@ -4121,6 +4106,7 @@ export class KilnWebStore {
           priority: f.priority,
           track: f.track,
           workspace_mode: effectiveWorkspaceMode,
+          ...(f.autonomy ? { autonomy: f.autonomy } : {}),
           depends_on,
           workflow: effectiveWorkflow,
           contract: {
@@ -4136,7 +4122,7 @@ export class KilnWebStore {
         });
       }
 
-      const taskId = this.generateNextTaskId();
+      const taskId = generateNextTaskId(this.state.tasks);
       const deliverConfig = deliverCmdTrimmed
         ? { mode: "run_cmd" as const, cmd: deliverCmdTrimmed }
         : {
@@ -4157,6 +4143,7 @@ export class KilnWebStore {
         priority: f.priority,
         track: f.track,
         workspace_mode: effectiveWorkspaceMode,
+        ...(f.autonomy ? { autonomy: f.autonomy } : {}),
         depends_on,
         workflow: effectiveWorkflow,
         contract: {
@@ -4182,6 +4169,7 @@ export class KilnWebStore {
         priority: f.priority,
         track: f.track,
         workspace_mode: effectiveWorkspaceMode,
+        ...(f.autonomy ? { autonomy: f.autonomy } : {}),
         depends_on,
         workflow: effectiveWorkflow,
         summary: f.title.trim(),
@@ -4312,6 +4300,7 @@ export class KilnWebStore {
         priority: (f.priority || "P2") as Priority,
         track: (f.track || "L2") as Track,
         workspace_mode: effectiveWorkspaceMode,
+        ...(f.autonomy ? { autonomy: f.autonomy } : {}),
         depends_on,
         open_questions: f.open_questions,
         workflow: resolveFormEffectiveWorkflow(f),

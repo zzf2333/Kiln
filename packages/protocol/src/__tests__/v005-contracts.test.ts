@@ -72,8 +72,7 @@ describe("v0.0.5 protocol contracts", () => {
     const defaults = createDefaultProvidersConfig();
     expect(defaults.schema_version).toBe(1);
     const ids = defaults.providers.map((p) => p.id);
-    expect(ids).toEqual(["codex", "pi", "agy", "claude", "gemini", "opencode", "paseo"]);
-    expect(defaults.providers.find((p) => p.id === "paseo")?.enabled).toBe(false);
+    expect(ids).toEqual(["codex", "pi", "agy", "claude", "gemini", "opencode"]);
     expect(defaults.providers.find((p) => p.id === "codex")?.usage_rule).toEqual({
       scope: "cumulative_thread",
       input_includes_cache: true,

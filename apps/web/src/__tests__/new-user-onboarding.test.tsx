@@ -86,15 +86,6 @@ function makeColdStartProvidersConfig(): ProvidersConfig {
         env: {},
         custom_models: [],
       },
-      {
-        id: "paseo",
-        label: "Paseo (Legacy Bridge)",
-        adapter: "paseo",
-        enabled: false,
-        args: [],
-        env: {},
-        custom_models: [],
-      },
     ],
   };
 }

@@ -36,7 +36,6 @@ import {
   KilnPaths,
   KilnStore,
   KilndServer,
-  PaseoBackend,
   PendingDecisionStore,
   ProviderHealthTracker,
   assertSafeSegment,
@@ -49,7 +48,6 @@ import {
   inspectGitSpacePath,
   isCompiledKilnBinary,
   isPricingSyncStale,
-  probeCliBinary,
   writeFileAtomic,
   type CompositeBackendOptions,
   type EmbeddedStaticAssets,
@@ -57,6 +55,14 @@ import {
   type UsageSnapshot,
 } from "@kiln/kernel";
 import { runStdioMcpServer, type RunStdioMcpServerOptions } from "@kiln/mcp";
+import {
+  DISPATCH_COMMAND_HELP,
+  checkDoctorProviders,
+  handleDispatch,
+  handleRun,
+  handleWatch,
+  type CliDispatchDeps,
+} from "./cli-dispatch.js";
 import { getEmbeddedPublicAssets } from "./embedded-public.js";
 import {
   getServiceStatus,
@@ -79,7 +85,7 @@ import {
 } from "./service.js";
 
 const execFileAsync = promisify(execFile);
-const CLI_VERSION = "0.0.9";
+const CLI_VERSION = "0.0.10";
 const HEALTH_TIMEOUT_MS = 1_500;
 const API_TIMEOUT_MS = 5_000;
 const DAEMON_START_TIMEOUT_MS = 5_000;
@@ -125,6 +131,7 @@ export interface CliRuntimeOptions {
   platform?: NodeJS.Platform;
   stdout?: CliOutputSink;
   stderr?: CliOutputSink;
+  stdin?: string;
   executeSystemControl?: SystemControlFn;
   signalProcess?: SignalProcessFn;
   execGit?: ExecGitFn;
@@ -133,12 +140,9 @@ export interface CliRuntimeOptions {
   now?: () => Date;
   foregroundSignal?: AbortSignal;
   onForegroundServer?: (server: KilndServer) => void;
-  paseoUrl?: string;
-  disablePaseo?: boolean;
   enableNativeBackends?: boolean;
   disableNativeBackends?: boolean;
   backendRegistry?: BackendRegistry;
-  createPaseoBackend?: (opts: { url?: string; password?: string }) => ExecutionBackend;
   createCompositeBackend?: (opts: CompositeBackendOptions) => ExecutionBackend;
   env?: NodeJS.ProcessEnv;
   mcpOptions?: RunStdioMcpServerOptions;
@@ -184,7 +188,7 @@ export interface CliStatusSummary {
 }
 
 export interface DoctorCheckResult {
-  id: "node" | "git" | "apfs_clone" | "kilnd" | "paseo" | "providers" | "service";
+  id: "node" | "git" | "apfs_clone" | "kilnd" | "providers" | "service";
   ok: boolean;
   required: boolean;
   status: "pass" | "warn" | "fail" | "skip";
@@ -216,10 +220,13 @@ const GLOBAL_HELP = [
   "",
   "Commands:",
   "  up [--port <port>] [--host <host>] [--foreground]  Start kilnd (idempotent)",
-  "        [--kiln-home <dir>] [--paseo-url <url>] [--no-paseo]",
+  "        [--kiln-home <dir>]",
   "  down [--kiln-home <dir>]                           Stop managed kilnd",
   "  open [--port <port>] [--host <host>]               Open Kiln web UI",
   "  status [--port <port>] [--host <host>] [--json]    Show tasks, pending decisions, usage",
+  '  run "<prompt>" [--space <id>] [--preset <p>]      Quickly dispatch a task from terminal',
+  "  dispatch [--file <path>] [--json]                 Batch dispatch task JSON/DAG via stdin or file",
+  "  watch <task-id...> [--json]                       Stream/wait until tasks complete or need decision",
   '  draft "<idea>" [--space <id>] [--priority <P0-P3>] Create a draft card',
   "        [--track <L1|L2>] [--mode <mode>] [--id <id>]",
   "  decide [task-id] [--option <id>] [--rationale <t>] List or submit pending decisions",
@@ -228,7 +235,7 @@ const GLOBAL_HELP = [
   "  space <list|add|rm> [args]                         Manage project spaces",
   "  remote <status|enable|disable|pair|devices|revoke|tailscale>",
   "                                                     Manage tunnel-agnostic remote mobile access",
-  "  doctor [--port <port>] [--host <host>] [--json]    Verify Node, Git, APFS, kilnd, Paseo, service",
+  "  doctor [--port <port>] [--host <host>] [--json]    Verify Node, Git, APFS, kilnd, providers, service",
   "  service <install|uninstall|status>                 Manage OS startup service",
   "  uninstall [--purge-data]                           Stop daemon, remove service, inspect worktrees",
   "",
@@ -239,7 +246,8 @@ const GLOBAL_HELP = [
 ].join("\n");
 
 const COMMAND_HELP: Record<string, string> = {
-  up: "Usage: kiln up [--port <port>] [--host <host>] [--kiln-home <dir>] [--foreground] [--paseo-url <url>] [--no-paseo]",
+  ...DISPATCH_COMMAND_HELP,
+  up: "Usage: kiln up [--port <port>] [--host <host>] [--kiln-home <dir>] [--foreground]",
   down: "Usage: kiln down [--kiln-home <dir>]",
   open: "Usage: kiln open [--port <port>] [--host <host>] [--kiln-home <dir>]",
   status: "Usage: kiln status [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
@@ -346,41 +354,10 @@ function buildBaseUrl(host: string, port: number): string {
   return `http://${host}:${port}`;
 }
 
-function parsePaseoUrlValue(rawUrl: string | undefined): string | undefined {
-  if (rawUrl === undefined) {
-    return undefined;
-  }
-  const trimmed = rawUrl.trim();
-  if (trimmed.length === 0) {
-    throw new CliUsageError(
-      'Invalid --paseo-url "": expected a non-empty ws:// or wss:// URL',
-      COMMAND_HELP.up,
-    );
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new CliUsageError(
-      `Invalid --paseo-url "${rawUrl}": expected a valid ws:// or wss:// URL`,
-      COMMAND_HELP.up,
-    );
-  }
-  if ((parsed.protocol !== "ws:" && parsed.protocol !== "wss:") || parsed.hostname.length === 0) {
-    throw new CliUsageError(
-      `Invalid --paseo-url "${rawUrl}": expected a ws:// or wss:// URL`,
-      COMMAND_HELP.up,
-    );
-  }
-  return trimmed;
-}
-
 export interface BuildDaemonForegroundArgsInput {
   entrypoint?: string;
   host: string;
   port: number;
-  paseoUrl?: string;
-  disablePaseo?: boolean;
 }
 
 /**
@@ -393,12 +370,6 @@ export function buildDaemonForegroundArgs(input: BuildDaemonForegroundArgsInput)
     args.push(input.entrypoint);
   }
   args.push("up", "--foreground", "--host", input.host, "--port", String(input.port));
-  if (input.paseoUrl !== undefined) {
-    args.push("--paseo-url", input.paseoUrl);
-  }
-  if (input.disablePaseo) {
-    args.push("--no-paseo");
-  }
   return args;
 }
 
@@ -578,7 +549,7 @@ async function readErrorMessage(res: Response): Promise<string> {
       return parsed.error;
     }
   } catch {
-    // Plain text fallback below.
+    // Plain text fallback.
   }
   return text.trim();
 }
@@ -869,8 +840,6 @@ async function handleUp(
       host: { type: "string" },
       "kiln-home": { type: "string" },
       foreground: { type: "boolean", short: "f", default: false },
-      "paseo-url": { type: "string" },
-      "no-paseo": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -895,15 +864,6 @@ async function handleUp(
     options.port ?? DEFAULT_KILND_PORT,
     allowZeroPort,
   );
-  const disablePaseo =
-    Boolean(parsed.values["no-paseo"]) ||
-    Boolean(options.disablePaseo) ||
-    process.env.KILN_DISABLE_PASEO === "1" ||
-    process.env.KILN_DISABLE_PASEO === "true";
-  const explicitCliOrOptionPaseoUrl = parsed.values["paseo-url"] ?? options.paseoUrl;
-  const rawPaseoUrl =
-    explicitCliOrOptionPaseoUrl ?? (disablePaseo ? undefined : process.env.PASEO_URL);
-  const paseoUrl = parsePaseoUrlValue(rawPaseoUrl);
 
   const baseUrl = buildBaseUrl(host, port);
   const pidFile = resolveKilnPidPath(kilnHome);
@@ -974,7 +934,6 @@ async function handleUp(
       const providerHealth = new ProviderHealthTracker();
       const shouldRegisterNativeComposite =
         ownsRegistry &&
-        options.createPaseoBackend === undefined &&
         !options.disableNativeBackends &&
         (!process.env.VITEST ||
           options.enableNativeBackends === true ||
@@ -1019,24 +978,6 @@ async function handleUp(
           ? options.createCompositeBackend(compositeOpts)
           : new CompositeBackend(compositeOpts);
         backendRegistry.register(compositeBackend);
-      }
-
-      if (
-        (ownsRegistry || options.createPaseoBackend !== undefined) &&
-        !disablePaseo &&
-        !backendRegistry.has("paseo") &&
-        (!shouldRegisterNativeComposite ||
-          options.createPaseoBackend !== undefined ||
-          explicitCliOrOptionPaseoUrl !== undefined)
-      ) {
-        const paseoOpts: { url?: string; password?: string } = {
-          ...(paseoUrl ? { url: paseoUrl } : {}),
-          ...(process.env.PASEO_PASSWORD ? { password: process.env.PASEO_PASSWORD } : {}),
-        };
-        const paseoBackend = options.createPaseoBackend
-          ? options.createPaseoBackend(paseoOpts)
-          : new PaseoBackend(paseoOpts);
-        backendRegistry.register(paseoBackend);
       }
 
       const embeddedPublicAssets =
@@ -1132,8 +1073,6 @@ async function handleUp(
       entrypoint,
       host,
       port,
-      ...(explicitCliOrOptionPaseoUrl !== undefined && paseoUrl !== undefined ? { paseoUrl } : {}),
-      disablePaseo: Boolean(parsed.values["no-paseo"]) || Boolean(options.disablePaseo),
     });
     const isElectronNode = Boolean((process.versions as { electron?: string }).electron);
     const child = spawn(process.execPath, spawnArgs, {
@@ -2707,250 +2646,19 @@ function parseNodeMajor(rawVersion: string): { valid: boolean; major: number; ra
   return { valid: true, major: Number(match[1]), raw: cleaned };
 }
 
-interface AgentsEndpointBackend {
-  backendId?: unknown;
-  id?: unknown;
-  connected?: unknown;
-  status?: unknown;
-  detail?: unknown;
-}
-
-interface AgentsEndpointAgent {
-  id?: unknown;
-  label?: unknown;
-  backendId?: unknown;
-}
-
-async function checkDoctorProviders(
-  fetchImpl: typeof fetch,
-  baseUrl: string,
-  kilndOnline: boolean,
-  kilnHome: string,
-): Promise<DoctorCheckResult> {
-  if (kilndOnline) {
-    try {
-      const res = await fetchWithTimeout(
-        fetchImpl,
-        `${baseUrl}/api/providers`,
-        { method: "GET" },
-        API_TIMEOUT_MS,
-      );
-      if (res.ok) {
-        const body = (await res.json()) as {
-          providers?: Array<{ provider_id?: string; status?: string; adapter?: string }>;
-        };
-        const list = Array.isArray(body.providers) ? body.providers : [];
-        const ready = list
-          .filter((p) => p.status === "ready" || p.status === "cooldown")
-          .map((p) => p.provider_id)
-          .filter((id): id is string => Boolean(id));
-        const unavail = list
-          .filter((p) => p.status !== "ready" && p.status !== "cooldown")
-          .map((p) => p.provider_id)
-          .filter((id): id is string => Boolean(id));
-        return {
-          id: "providers",
-          ok: ready.length > 0,
-          required: false,
-          status: ready.length > 0 ? "pass" : "warn",
-          detail:
-            ready.length > 0
-              ? `Ready: ${ready.join(", ")}${unavail.length > 0 ? ` | Unavailable: ${unavail.join(", ")}` : ""}`
-              : `No ready CLI/ACP providers configured${unavail.length > 0 ? ` (unavailable: ${unavail.join(", ")})` : ""}`,
-          meta: { providers: list },
-        };
-      }
-    } catch {
-      // Fallback to local binary probe below when /api/providers is unavailable
-    }
-  }
-
-  let enabledEntries: Array<{
-    id: string;
-    adapter: string;
-    command?: string;
-    env: Record<string, string>;
-  }> = [];
-  const tempStore = new KilnStore({ kilnHome });
-  try {
-    enabledEntries = tempStore
-      .readEffectiveProvidersConfig()
-      .providers.filter((p) => p.enabled && p.adapter !== "paseo");
-  } finally {
-    tempStore.close();
-  }
-
-  const ready: string[] = [];
-  const missing: string[] = [];
-  await Promise.all(
-    enabledEntries.map(async (entry) => {
-      const cmd = entry.command?.trim() || entry.id;
-      const probe = await probeCliBinary(cmd, {
-        env: { ...process.env, ...entry.env },
-      });
-      if (probe.available) {
-        ready.push(probe.version ? `${entry.id}(${probe.version})` : entry.id);
-      } else {
-        missing.push(entry.id);
-      }
-    }),
-  );
-
+function createDispatchDeps(): CliDispatchDeps {
   return {
-    id: "providers",
-    ok: ready.length > 0,
-    required: false,
-    status: ready.length > 0 ? "pass" : "warn",
-    detail:
-      ready.length > 0
-        ? `Available CLIs: ${ready.sort().join(", ")}${missing.length > 0 ? ` | Missing: ${missing.sort().join(", ")}` : ""}`
-        : `No supported Agent CLI binaries detected on PATH (${missing.sort().join(", ")})`,
-    meta: { ready: ready.sort(), missing: missing.sort() },
+    usageError: (msg, help) => new CliUsageError(msg, help),
+    applyCliKilnHomeOverride,
+    resolveCliKilnHome,
+    parseHostValue,
+    parsePortValue,
+    buildBaseUrl,
+    resolveTargetDaemonRunning,
+    fetchWithTimeout,
+    readErrorMessage,
+    formatPendingDecisionBlock,
   };
-}
-
-async function checkDoctorPaseo(
-  fetchImpl: typeof fetch,
-  baseUrl: string,
-  kilndOnline: boolean,
-): Promise<DoctorCheckResult> {
-  if (!kilndOnline) {
-    return {
-      id: "paseo",
-      ok: false,
-      required: false,
-      status: "skip",
-      detail: "Paseo check skipped because kilnd is offline",
-    };
-  }
-
-  try {
-    const res = await fetchWithTimeout(
-      fetchImpl,
-      `${baseUrl}/api/agents`,
-      { method: "GET" },
-      API_TIMEOUT_MS,
-    );
-    if (!res.ok) {
-      return {
-        id: "paseo",
-        ok: false,
-        required: false,
-        status: "warn",
-        detail: `Paseo backend status unavailable (GET /api/agents returned HTTP ${res.status}); check PASEO_URL or paseo daemon`,
-        meta: { connected: false, status: res.status },
-      };
-    }
-
-    const body = (await res.json()) as {
-      ok?: unknown;
-      backends?: unknown;
-      agents?: unknown;
-    };
-    if (body === null || typeof body !== "object" || body.ok === false) {
-      return {
-        id: "paseo",
-        ok: false,
-        required: false,
-        status: "warn",
-        detail:
-          "Paseo backend status unavailable (unexpected /api/agents payload); check PASEO_URL or paseo daemon",
-        meta: { connected: false },
-      };
-    }
-
-    const backends = Array.isArray(body.backends) ? (body.backends as AgentsEndpointBackend[]) : [];
-    const agents = Array.isArray(body.agents) ? (body.agents as AgentsEndpointAgent[]) : [];
-
-    const connectedBackends = backends.filter(
-      (backend) => backend !== null && typeof backend === "object" && backend.connected === true,
-    );
-
-    if (connectedBackends.length > 0) {
-      const backendLabels = connectedBackends.map((backend) =>
-        typeof backend.backendId === "string" && backend.backendId.length > 0
-          ? backend.backendId
-          : typeof backend.id === "string" && backend.id.length > 0
-            ? backend.id
-            : "unknown",
-      );
-      const agentIds = agents
-        .map((agent) =>
-          agent !== null &&
-          typeof agent === "object" &&
-          typeof agent.id === "string" &&
-          agent.id.length > 0
-            ? agent.id
-            : null,
-        )
-        .filter((id): id is string => id !== null);
-
-      const agentsSummary =
-        agentIds.length > 0 ? `agents: ${agentIds.join(", ")}` : "0 agents discovered";
-
-      return {
-        id: "paseo",
-        ok: true,
-        required: false,
-        status: "pass",
-        detail: `Connected (${backendLabels.join(", ")}); ${agentsSummary}`,
-        meta: {
-          connected: true,
-          backends,
-          agents,
-        },
-      };
-    }
-
-    const disconnectedDetails = backends
-      .map((backend) => {
-        if (!backend || typeof backend !== "object") return null;
-        const id =
-          typeof backend.backendId === "string"
-            ? backend.backendId
-            : typeof backend.id === "string"
-              ? backend.id
-              : null;
-        const detail =
-          typeof backend.detail === "string" && backend.detail.trim().length > 0
-            ? backend.detail.trim()
-            : null;
-        if (id && detail) return `${id}: ${detail}`;
-        return id ?? detail;
-      })
-      .filter((entry): entry is string => entry !== null);
-
-    const detailSuffix =
-      disconnectedDetails.length > 0
-        ? ` (${disconnectedDetails.join("; ")})`
-        : " (no connected backends)";
-
-    return {
-      id: "paseo",
-      ok: false,
-      required: false,
-      status: "warn",
-      detail: `Paseo is not connected${detailSuffix}; check PASEO_URL or paseo daemon`,
-      meta: {
-        connected: false,
-        backends,
-        agents,
-      },
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      id: "paseo",
-      ok: false,
-      required: false,
-      status: "warn",
-      detail: `Paseo backend check failed (${msg}); check PASEO_URL or paseo daemon`,
-      meta: {
-        connected: false,
-        error: msg,
-      },
-    };
-  }
 }
 
 async function handleDoctor(
@@ -3124,8 +2832,9 @@ async function handleDoctor(
     });
   }
 
-  checks.push(await checkDoctorPaseo(fetchImpl, baseUrl, kilndOnline));
-  checks.push(await checkDoctorProviders(fetchImpl, baseUrl, kilndOnline, kilnHome));
+  checks.push(
+    await checkDoctorProviders(fetchImpl, baseUrl, kilndOnline, kilnHome, fetchWithTimeout),
+  );
 
   if (platform === "darwin" || platform === "linux" || platform === "win32") {
     const svc = getServiceStatus(buildServiceOptions(overriddenOptions, platform));
@@ -3512,6 +3221,12 @@ export async function runCli(
         return await handleOpen(rest, effectiveOptions, io);
       case "status":
         return await handleStatus(rest, effectiveOptions, io);
+      case "run":
+        return await handleRun(rest, effectiveOptions, io, createDispatchDeps());
+      case "dispatch":
+        return await handleDispatch(rest, effectiveOptions, io, createDispatchDeps());
+      case "watch":
+        return await handleWatch(rest, effectiveOptions, io, createDispatchDeps());
       case "draft":
         return await handleDraft(rest, effectiveOptions, io);
       case "decide":
