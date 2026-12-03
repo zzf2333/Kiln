@@ -4,10 +4,10 @@
 
 Kiln is currently in pre-`0.1.0` development. Security fixes are applied directly to `main` and shipped in the next pre-release tag:
 
-| Version / Branch  | Supported |
-| :---------------- | :-------- |
-| `main` / `v0.0.9` | Yes       |
-| `< 0.0.9`         | No        |
+| Version / Branch   | Supported |
+| :----------------- | :-------- |
+| `main` / `v0.0.10` | Yes       |
+| `< 0.0.10`         | No        |
 
 ---
 

@@ -10,6 +10,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.0.10] - 2026-12-03
+
+### Added
+
+- **Express Zero-Step Launch (`⌘K` / `kiln run`) & Batch DAG Scheduling (`kiln dispatch` / `kiln watch`)**:
+  - Added `POST /api/tasks/express`, `POST /api/tasks/dispatch` (atomic 3-color DFS cycle detection + batch rollback), `CommandPalette` (`⌘K` + `⌘Enter`) inline Express bar with auto-fallback prefill into `IntakeView` on `409 express_requires_clarification`, CLI commands (`kiln run`, `kiln dispatch`, `kiln watch` exiting `0/2/1` on `done/waiting/cancelled`), and `.agents/skills/kiln-orchestrate/SKILL.md`.
+- **Workflow 3-Tier Quick Lineup (`WorkflowQuickTierBar`) & Paseo Adapter Retirement**:
+  - Retired the legacy `Paseo` bridge/adapter completely across `@kiln/protocol`, `@kiln/kernel`, `@kiln/cli`, `apps/web`, and `verify-kiln`, converging strictly on the 4 built-in adapters (`codex_app_server`, `acp`, `pi_rpc`, `claude_direct`).
+  - Added `WorkflowQuickTierBar` (`旗舰脑 / 主力手 / 快手`) atop `WorkflowView` while preserving the existing vertical step canvas and auxiliary panel.
+- **Zero-Kill Soft Steer (`ExecutionBackend.interruptTurn`) & `900s` Waiting Warm Pool**:
+  - Implemented `interruptTurn` across `CodexAppServerBackend` (`turn/interrupt`), `AcpBackend` (`session/cancel` with Fail-Closed timeout kill), `PiRpcBackend` (`abort`), `ClaudeDirectBackend` (`--resume` session preservation), `CompositeBackend`, and `FakeBackend`.
+  - Upgraded `steerTask({ interrupt: true })` to gently interrupt active turns on `persistent` stages and re-inject instructions via `WarmSessionPool` (`backend.send()`), paired with `"即时切入"` (`⌘/Ctrl+Enter`) in `DetailActiveRunStage`, while extending `WarmSessionPool` `grantedTtlMs` to `900s` for `wb_ask_decision` waiting tasks.
+- **Three-Tier Autonomy Guardrails (`copilot` / `cruise` / `overnight`) & `BoardView` Done Digest**:
+  - Added task/workflow `autonomy` modes (`领航 copilot` pausing after `PLAN.md` and before `deliver`; `巡航 cruise` default; `夜航 overnight` bounded conservative auto-adopt for allowlisted low-risk technical blockers with `[overnight_auto_adopted]` audit notes and mandatory `merge_main` hold before touching `main`), `AutonomyModeCapsule` controls, and `DoneCardDigestRow` summaries (`gate_passed`, `evidence_count`, `cache_saved_pct`) on completed Kanban cards.
+
+### Security & Regression Hardening
+
+- Enforced fail-closed `overnight` high-risk review path blocking across glob/parent `scope` patterns (`**`, `packages/**`, etc.) and live Git worktree / `GATE.yaml` / `RECEIPT.md` changes, `host_scoped` Express whitelist validation (`409 missing_host_scope`), `copilot` `opt-rework-plan` second `PLAN.md` confirmation gate, Soft Steer read-only worktree tamper detection across fallback cancel and `dual_synthesis` `inFlightOperations` with unresponsive-turn `consumePromise` deadlock protection, and atomic batch rollback `effective_priority` restoration (**77 test files / 604 tests**, **17 desktop tests**, **5 socket suites / 12 tests**).
+
+---
+
 ## [0.0.9] - 2026-12-03
 
 ### Added
@@ -91,7 +112,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/zzf2333/Kiln/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/zzf2333/Kiln/compare/v0.0.10...HEAD
+[0.0.10]: https://github.com/zzf2333/Kiln/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/zzf2333/Kiln/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/zzf2333/Kiln/compare/v0.0.5...v0.0.8
 [0.0.5]: https://github.com/zzf2333/Kiln/compare/v0.0.4...v0.0.5
