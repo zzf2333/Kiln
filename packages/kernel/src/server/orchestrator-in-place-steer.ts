@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import {
   TaskCardSchema,
   type BackendCapabilities,
   type PendingDecision,
-  type RunMeta,
   type StageId,
   type SteerNote,
   type SteerTaskRequest,
@@ -18,7 +18,11 @@ import {
   type KilnStore,
 } from "../store/index.js";
 import { ServerHttpError } from "./errors.js";
-import { extractActiveSteerNotes } from "./orchestrator-handoff.js";
+import {
+  buildInPlaceSteerPrompt,
+  extractActiveSteerNotes,
+  extractUnconsumedPostDispatchSteers,
+} from "./orchestrator-steer-notes.js";
 import {
   WARM_CONTEXT_PERCENT_LIMIT,
   WARM_MAX_CONSECUTIVE_REUSES,
@@ -35,6 +39,8 @@ import { probeSessionWithTimeout } from "./stall-watchdog.js";
 export type SteerMode = "interrupt_in_place" | "interrupt_rework" | "queued";
 
 export interface InPlaceSteerWaiterHandle extends SoftSteerHandleLike {
+  runDirName?: string;
+  streamAcceptingSteer: boolean;
   abortController: AbortController;
   stallRecovering: boolean;
   lastEventAtMs: number;
@@ -67,20 +73,26 @@ export interface ExecuteInterruptSteerContext extends WarmSessionMapsContext {
     decision: PendingDecision,
     expected?: { runId: string; contractVersion: number },
   ) => boolean;
+  persistSteered: (opts?: {
+    inPlaceRunId?: string;
+    absorbedSteerIds?: readonly string[];
+  }) => DerivedTaskState;
 }
 
-function buildInPlaceSteerPrompt(input: {
-  taskId: string;
-  runMeta: RunMeta;
-  message: string;
-  at: string;
-}): string {
-  return [
-    `[用户即时纠偏（同轮续跑 · ${input.at}）]`,
-    `当前阶段仍沿用运行 \`${input.runMeta.run_id}\`（contract_version: v${input.runMeta.contract_version}，任务 ${input.taskId}），未改契约边界与工作区租约。`,
-    `请立即吸收以下纠偏要求并在本回合继续推进至提交阶段回执：`,
-    input.message,
-  ].join("\n\n");
+function hasActiveUncompletedRunLease(store: KilnStore, handle: InPlaceSteerWaiterHandle): boolean {
+  const lease = store.getStageLease(handle.taskId);
+  if (
+    !lease ||
+    lease.state !== "active" ||
+    lease.run_id !== handle.runId ||
+    lease.contract_version !== handle.contractVersion
+  ) {
+    return false;
+  }
+  if (handle.runDirName && fs.existsSync(store.paths.receiptMd(handle.taskId, handle.runDirName))) {
+    return false;
+  }
+  return true;
 }
 
 function readLatestTaskDiskState(
@@ -104,10 +116,13 @@ async function isHandleEligibleForInPlaceSteer(ctx: {
   handle: InPlaceSteerWaiterHandle | undefined;
   hasActiveAcceptEnv: boolean;
   hasInFlightOperation: boolean;
+  isStopped: () => boolean;
 }): Promise<boolean> {
   const { handle, hasActiveAcceptEnv, hasInFlightOperation } = ctx;
   if (
+    ctx.isStopped() ||
     !handle ||
+    !handle.streamAcceptingSteer ||
     handle.cancelledByControl ||
     handle.abortController.signal.aborted ||
     handle.stallRecovering ||
@@ -115,7 +130,8 @@ async function isHandleEligibleForInPlaceSteer(ctx: {
     hasInFlightOperation ||
     handle.inPlaceSteerWaiter !== undefined ||
     typeof handle.backend.interruptTurn !== "function" ||
-    typeof handle.backend.send !== "function"
+    typeof handle.backend.send !== "function" ||
+    !hasActiveUncompletedRunLease(ctx.store, handle)
   ) {
     return false;
   }
@@ -129,6 +145,18 @@ async function isHandleEligibleForInPlaceSteer(ctx: {
   const caps =
     ctx.agentCapabilitiesMap.get(handle.runMeta.agent) ??
     (await handle.backend.capabilities(handle.runMeta.agent).catch(() => undefined));
+
+  if (
+    ctx.isStopped() ||
+    handle.cancelledByControl ||
+    handle.abortController.signal.aborted ||
+    handle.stallRecovering ||
+    !handle.streamAcceptingSteer ||
+    handle.inPlaceSteerWaiter !== undefined ||
+    !hasActiveUncompletedRunLease(ctx.store, handle)
+  ) {
+    return false;
+  }
 
   return (
     continuity === "persistent" &&
@@ -155,18 +183,27 @@ export async function executeInterruptSteer(
     handle,
     hasActiveAcceptEnv: ctx.hasActiveAcceptEnv,
     hasInFlightOperation: inFlightRunId !== undefined,
+    isStopped: ctx.isStopped,
   });
 
   if (!eligible || !handle || typeof handle.backend.interruptTurn !== "function") {
     if (ctx.isStopped() || handle?.abortController.signal.aborted) {
+      const persisted = ctx.persistSteered();
       const latest = readLatestTaskDiskState(ctx.store, taskId);
       return {
-        ...(latest.state ? { nextState: latest.state } : {}),
+        nextState: latest.state ?? persisted,
         interrupted: false,
         mode: "queued",
       };
     }
-    const fallback = await interruptActiveRunForSteer(ctx);
+    ctx.persistSteered();
+    const skipSoft = Boolean(
+      handle && (!handle.streamAcceptingSteer || !hasActiveUncompletedRunLease(ctx.store, handle)),
+    );
+    const fallback = await interruptActiveRunForSteer({
+      ...ctx,
+      ...(skipSoft ? { skipSoftInterrupt: true } : {}),
+    });
     return {
       ...fallback,
       mode: fallback.interrupted ? "interrupt_rework" : "queued",
@@ -220,24 +257,32 @@ export async function executeInterruptSteer(
 
     const afterInterrupt = checkStillActiveRunning();
     if (!afterInterrupt.active) {
+      ctx.persistSteered();
+      const latest = readLatestTaskDiskState(ctx.store, taskId);
       settleWaiter("fallback");
       return {
-        ...(afterInterrupt.state ? { nextState: afterInterrupt.state } : {}),
+        ...(latest.state ? { nextState: latest.state } : {}),
         interrupted: false,
         mode: "queued",
       };
     }
 
-    if (!intRes.interrupted || !intRes.sessionReusable) {
+    if (
+      !intRes.interrupted ||
+      !intRes.sessionReusable ||
+      !hasActiveUncompletedRunLease(ctx.store, handle)
+    ) {
       settleWaiter("fallback");
       fallbackNeeded = true;
     } else {
       const probe = await probeSessionWithTimeout(handle.backend, handle.sessionRef, 2_000);
       const afterProbe = checkStillActiveRunning();
       if (!afterProbe.active) {
+        ctx.persistSteered();
+        const latest = readLatestTaskDiskState(ctx.store, taskId);
         settleWaiter("fallback");
         return {
-          ...(afterProbe.state ? { nextState: afterProbe.state } : {}),
+          ...(latest.state ? { nextState: latest.state } : {}),
           interrupted: false,
           mode: "queued",
         };
@@ -261,9 +306,11 @@ export async function executeInterruptSteer(
           if (readOnlyMutated) {
             ctx.warmPool.evictTask(taskId);
           }
+          ctx.persistSteered();
+          const latest = readLatestTaskDiskState(ctx.store, taskId);
           settleWaiter("fallback");
           return {
-            ...(afterTamperCheck.state ? { nextState: afterTamperCheck.state } : {}),
+            ...(latest.state ? { nextState: latest.state } : {}),
             interrupted: false,
             mode: "queued",
           };
@@ -277,12 +324,15 @@ export async function executeInterruptSteer(
           await handle.consumePromise.catch(() => {});
           const afterCancel = checkStillActiveRunning();
           if (!afterCancel.active || !afterCancel.card) {
+            ctx.persistSteered();
+            const latest = readLatestTaskDiskState(ctx.store, taskId);
             return {
-              ...(afterCancel.state ? { nextState: afterCancel.state } : {}),
+              ...(latest.state ? { nextState: latest.state } : {}),
               interrupted: false,
               mode: "queued",
             };
           }
+          ctx.persistSteered();
           ctx.expireActiveLease(taskId);
           const pending = buildSteerReadOnlyMutationDecision(afterCancel.card, handle.runId);
           ctx.transitionTaskToWaiting(taskId, pending, {
@@ -297,36 +347,54 @@ export async function executeInterruptSteer(
           };
         }
 
-        const prompt = buildInPlaceSteerPrompt({
-          taskId,
-          runMeta: handle.runMeta,
-          message: ctx.message,
-          at: ctx.at,
-        });
-        try {
-          await handle.backend.send(handle.sessionRef, prompt);
-          const afterSend = checkStillActiveRunning();
-          if (!afterSend.active) {
-            await handle.backend.cancel(handle.sessionRef).catch(() => {});
-            settleWaiter("fallback");
-            const latestAfterCancel = readLatestTaskDiskState(ctx.store, taskId);
-            return {
-              ...(latestAfterCancel.state ? { nextState: latestAfterCancel.state } : {}),
-              interrupted: false,
-              mode: "queued",
-            };
-          }
-          handle.lastEventAtMs = ctx.nowMs();
-          handle.cancelledByControl = false;
-          settleWaiter("sent");
-          return {
-            nextState: afterSend.state!,
-            interrupted: true,
-            mode: "interrupt_in_place",
-          };
-        } catch {
+        if (!handle.streamAcceptingSteer || !hasActiveUncompletedRunLease(ctx.store, handle)) {
           settleWaiter("fallback");
-          fallbackNeeded = !ctx.isStopped() && !handle.abortController.signal.aborted;
+          fallbackNeeded = true;
+        } else {
+          const queuedSteers = extractUnconsumedPostDispatchSteers(
+            ctx.store.readStateEvents(taskId),
+            handle.runId,
+            handle.runMeta.started_at,
+            handle.contractVersion,
+          );
+          const absorbedSteerIds = queuedSteers.map((q) => q.steer_id);
+          const prompt = buildInPlaceSteerPrompt({
+            taskId,
+            runMeta: handle.runMeta,
+            queuedMessages: queuedSteers.map((q) => q.message),
+            message: ctx.message,
+            at: ctx.at,
+          });
+          try {
+            await handle.backend.send(handle.sessionRef, prompt);
+            const afterSend = checkStillActiveRunning();
+            if (!afterSend.active) {
+              await handle.backend.cancel(handle.sessionRef).catch(() => {});
+              ctx.persistSteered();
+              settleWaiter("fallback");
+              const latestAfterCancel = readLatestTaskDiskState(ctx.store, taskId);
+              return {
+                ...(latestAfterCancel.state ? { nextState: latestAfterCancel.state } : {}),
+                interrupted: false,
+                mode: "queued",
+              };
+            }
+            const persistedState = ctx.persistSteered({
+              inPlaceRunId: handle.runId,
+              absorbedSteerIds,
+            });
+            handle.lastEventAtMs = ctx.nowMs();
+            handle.cancelledByControl = false;
+            settleWaiter("sent");
+            return {
+              nextState: persistedState,
+              interrupted: true,
+              mode: "interrupt_in_place",
+            };
+          } catch {
+            settleWaiter("fallback");
+            fallbackNeeded = !ctx.isStopped() && !handle.abortController.signal.aborted;
+          }
         }
       }
     }
@@ -336,6 +404,7 @@ export async function executeInterruptSteer(
   }
 
   if (fallbackNeeded && checkStillActiveRunning().active) {
+    ctx.persistSteered();
     const fallback = await interruptActiveRunForSteer({
       ...ctx,
       skipSoftInterrupt: true,
@@ -346,6 +415,7 @@ export async function executeInterruptSteer(
     };
   }
 
+  ctx.persistSteered();
   const latest = readLatestTaskDiskState(ctx.store, taskId);
   return {
     ...(latest.state ? { nextState: latest.state } : {}),
@@ -361,7 +431,14 @@ export async function executeInterruptSteer(
 export async function performTaskSteer(
   ctx: Omit<
     ExecuteInterruptSteerContext,
-    "taskId" | "message" | "at" | "beforeState" | "handle" | "inFlightRunId" | "hasActiveAcceptEnv"
+    | "taskId"
+    | "message"
+    | "at"
+    | "beforeState"
+    | "handle"
+    | "inFlightRunId"
+    | "hasActiveAcceptEnv"
+    | "persistSteered"
   > & {
     taskId: string;
     input: SteerTaskRequest;
@@ -415,19 +492,49 @@ export async function performTaskSteer(
   const now = new Date().toISOString();
   const steerId = `steer-${randomUUID().slice(0, 8)}`;
   try {
-    let nextState = ctx.store.appendStateEvent(safeTaskId, {
-      type: "steered",
-      at: now,
-      steer_id: steerId,
-      message: ctx.input.message,
-      interrupt: wantsInterrupt,
-      contract_version: before.contractVersion,
-      ...(before.stage !== null ? { stage: before.stage } : {}),
-    });
+    let nextState = before;
+    let persisted = false;
+    const persistSteered = (opts?: {
+      inPlaceRunId?: string;
+      absorbedSteerIds?: readonly string[];
+    }): DerivedTaskState => {
+      if (persisted) return nextState;
+      persisted = true;
+      if (opts?.inPlaceRunId === undefined) {
+        const latest = readLatestTaskDiskState(ctx.store, safeTaskId);
+        if (
+          !latest.state ||
+          (latest.state.status !== "queued" &&
+            latest.state.status !== "running" &&
+            latest.state.status !== "paused")
+        ) {
+          nextState = latest.state ?? nextState;
+          return nextState;
+        }
+      }
+      nextState = ctx.store.appendStateEvent(safeTaskId, {
+        type: "steered",
+        at: now,
+        steer_id: steerId,
+        message: ctx.input.message,
+        interrupt: wantsInterrupt,
+        contract_version: before.contractVersion,
+        ...(before.stage !== null ? { stage: before.stage } : {}),
+        ...(opts?.inPlaceRunId !== undefined
+          ? {
+              in_place_run_id: opts.inPlaceRunId,
+              absorbed_steer_ids: [...(opts.absorbedSteerIds ?? [])],
+            }
+          : {}),
+      });
+      return nextState;
+    };
 
     let interrupted = false;
     let mode: SteerMode = "queued";
-    if (wantsInterrupt) {
+    if (!wantsInterrupt) {
+      persistSteered();
+    } else {
       const steerRes = await executeInterruptSteer({
         ...ctx,
         taskId: safeTaskId,
@@ -437,6 +544,7 @@ export async function performTaskSteer(
         handle: ctx.getHandle(safeTaskId),
         inFlightRunId: ctx.getInFlightRunId(safeTaskId),
         hasActiveAcceptEnv: ctx.hasActiveAcceptEnv(safeTaskId),
+        persistSteered,
       });
       interrupted = steerRes.interrupted;
       mode = steerRes.mode;

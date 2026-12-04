@@ -15,8 +15,6 @@ import {
   type PendingDecision,
   type RoleId,
   type StageId,
-  type StateEvent,
-  type SteerNote,
   type TaskCard,
   type VerifierCapability,
 } from "@kiln/protocol";
@@ -24,72 +22,18 @@ import { isReadOnlyRole } from "../backend/index.js";
 import type { KilnStore } from "../store/index.js";
 import { parseContextMapHeader } from "./context-map.js";
 import { selectActiveLedgerEntriesForHandoff } from "./improvements.js";
+import {
+  extractActiveSteerNotes,
+  extractUnconsumedPostDispatchSteers,
+  hasUnconsumedPostDispatchSteer,
+} from "./orchestrator-steer-notes.js";
 import { readOptionalText } from "./pending-decisions.js";
 
-/**
- * Projects durable `steered` events from `state.ndjson` into UI/handoff `SteerNote[]`.
- */
-export function extractActiveSteerNotes(
-  events: readonly StateEvent[],
-  contractVersion?: number,
-): SteerNote[] {
-  const notes: SteerNote[] = [];
-  for (const ev of events) {
-    if (ev.type !== "steered") {
-      continue;
-    }
-    if (contractVersion !== undefined && ev.contract_version !== contractVersion) {
-      continue;
-    }
-    notes.push({
-      id: ev.steer_id,
-      at: ev.at,
-      message: ev.message,
-      interrupt: ev.interrupt,
-      contract_version: ev.contract_version,
-      ...(ev.stage !== undefined ? { stage: ev.stage } : {}),
-    });
-  }
-  return notes;
-}
-
-/**
- * Returns true if a non-interrupt `steered` directive arrived after the current run started
- * so the worker could not have observed it in its initial dispatch prompt.
- */
-export function hasUnconsumedPostDispatchSteer(
-  events: readonly StateEvent[],
-  runId: string,
-  runStartedAt: string,
-  contractVersion: number,
-): boolean {
-  let runEventIdx = -1;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i]!;
-    if (ev.type === "running" && ev.run_id === runId) {
-      runEventIdx = i;
-      break;
-    }
-  }
-  if (runEventIdx >= 0) {
-    return events
-      .slice(runEventIdx + 1)
-      .some(
-        (ev) => ev.type === "steered" && !ev.interrupt && ev.contract_version === contractVersion,
-      );
-  }
-  const startedMs = Date.parse(runStartedAt);
-  if (!Number.isFinite(startedMs)) {
-    return false;
-  }
-  return events.some(
-    (ev) =>
-      ev.type === "steered" &&
-      !ev.interrupt &&
-      ev.contract_version === contractVersion &&
-      Date.parse(ev.at) > startedMs,
-  );
-}
+export {
+  extractActiveSteerNotes,
+  extractUnconsumedPostDispatchSteers,
+  hasUnconsumedPostDispatchSteer,
+};
 
 export function extractSection(markdownBody: string, heading: string): string {
   const pattern = new RegExp(`^#{1,3}[ \\t]+${heading}(?:[ \\t:(（][^\\r\\n]*)?(?=\\r?\\n|$)`, "m");

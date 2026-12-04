@@ -170,6 +170,7 @@ import {
   unwrapShellCommandInvocation,
 } from "./orchestrator-soft-steer.js";
 import { performTaskSteer, type SteerMode } from "./orchestrator-in-place-steer.js";
+import { buildInRunReceiptNudgePrompt } from "./orchestrator-steer-notes.js";
 import { routeOvernightWaitingToColdAdvisor } from "./overnight-advisor.js";
 import {
   collectRelativeFiles,
@@ -356,6 +357,7 @@ interface ActiveRunHandle {
   lastEventAtMs: number;
   stallWarnedAtMs: number | null;
   stallRecovering: boolean;
+  streamAcceptingSteer: boolean;
   inPlaceSteerWaiter?: Promise<"sent" | "fallback">;
 }
 
@@ -5144,33 +5146,6 @@ export class KilnOrchestrator {
     );
   }
 
-  private buildInRunReceiptNudgePrompt(params: {
-    taskId: string;
-    runDirName: string;
-    runMeta: RunMeta;
-    reason: string;
-    mcpEnabled: boolean;
-    attempt: number;
-    maxAttempts: number;
-  }): string {
-    const { taskId, runDirName, runMeta, reason, mcpEnabled, attempt, maxAttempts } = params;
-    const receiptPath = this.store.paths.receiptMd(taskId, runDirName);
-    const submitAction = mcpEnabled
-      ? `调用 \`wb_submit_receipt\` 提交合法回执（如确有阻塞请调用 \`wb_ask_decision\`）`
-      : isReadOnlyRole(runMeta.role)
-        ? `严禁再调用任何工具或尝试写文件！请立即在本次回复正文中直接原样输出完整合法回执（第一行必须是 \`---\`，不要包裹代码围栏）`
-        : runMeta.role === "verifier"
-          ? `严禁再重复执行检查命令或修改工作区文件！请立即将合法回执写入 \`${receiptPath}\`，或直接在本次回复正文中输出完整合法回执（第一行必须是 \`---\`，不要包裹代码围栏）`
-          : `将合法回执写入工作区外指定绝对路径 \`${receiptPath}\`（严禁在当前项目工作区内创建相对路径 \`RECEIPT.md\` 等越界文件）`;
-    return [
-      `### 单步单会话闭环提醒（第 ${attempt}/${maxAttempts} 次）`,
-      `你本轮虽然结束了输出，但当前阶段 \`${runMeta.stage}\` 尚未收到可结案的回执：${reason}`,
-      `请**就在当前会话内**直接补齐并${submitAction}（不要忽略该要求或重述计划）：`,
-      `- \`run_id\`: \`${runMeta.run_id}\``,
-      `- \`contract_version\`: \`${runMeta.contract_version}\``,
-    ].join("\n");
-  }
-
   private attachSessionConsumer(
     taskId: string,
     runDirName: string,
@@ -5197,6 +5172,7 @@ export class KilnOrchestrator {
       lastEventAtMs: startedAtMs,
       stallWarnedAtMs: null,
       stallRecovering: false,
+      streamAcceptingSteer: true,
     };
 
     handle.consumePromise = (async () => {
@@ -5226,6 +5202,7 @@ export class KilnOrchestrator {
             const sameTargetLimit =
               continuationCount === 0 ? MAX_READONLY_SAME_TOOL_TARGET_CALLS : 2;
             const totalToolLimit = continuationCount === 0 ? MAX_READONLY_TURN_TOOL_CALLS : 6;
+            handle.streamAcceptingSteer = true;
             for await (const ev of backend.events(handle.sessionRef)) {
               if (handle.stallRecovering) {
                 break;
@@ -5403,6 +5380,7 @@ export class KilnOrchestrator {
                 continue;
               }
             }
+            handle.streamAcceptingSteer = false;
 
             if (
               this.stopped ||
@@ -5468,9 +5446,8 @@ export class KilnOrchestrator {
               break;
             }
 
-            const nudgePrompt = this.buildInRunReceiptNudgePrompt({
-              taskId,
-              runDirName,
+            const nudgePrompt = buildInRunReceiptNudgePrompt({
+              receiptPath: this.store.paths.receiptMd(taskId, runDirName),
               runMeta,
               reason: nudgeReason,
               mcpEnabled: caps.mcpInjection === true,
@@ -5548,6 +5525,7 @@ export class KilnOrchestrator {
             };
           }
         } finally {
+          handle.streamAcceptingSteer = false;
           if (this.activeRuns.get(taskId)?.runId === runMeta.run_id) {
             this.rateTracker.clearTask(taskId);
           }
