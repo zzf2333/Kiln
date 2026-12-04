@@ -792,8 +792,26 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
         brief_markdown: "# Brief\nBuild server",
       },
     });
-    expect(commitRes.status).toBe(200);
-    const taskId = commitRes.json.card.id as string;
+    expect(commitRes.status).toBe(403);
+    expect(commitRes.json.error).toBe("human_confirmation_required");
+
+    const httpCommitRes = await requestHttp(server, "/api/drafts/d-mcp-1/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Committed via human confirmation",
+        space: "kiln",
+        priority: "P1",
+        track: "L2",
+        workspace_mode: "git_worktree",
+        parent: null,
+        depends_on: [],
+        contract: makeContract(),
+        brief_markdown: "# Brief\nBuild server",
+      }),
+    });
+    expect(httpCommitRes.status).toBe(201);
+    const taskId = ((await readJson(httpCommitRes)) as { card: { id: string } }).card.id;
     expect(taskId).toMatch(/^t-/);
 
     const listRes = await requestMcpRpc(server, {
@@ -2055,14 +2073,14 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
     expect(decideDownJson.unboundDependencyIds).toEqual(["t-up1", "t-up2"]);
     expect(server.store.getTaskIndex("t-paused-down")?.status).toBe("queued");
 
-    // 6. commit_card (MCP) and draft commit (HTTP) with cancelled dep auto-register upstream_cancelled pendingDecision
+    // 6. MCP commit_card is forbidden (403 human_confirmation_required); HTTP draft commit with cancelled dep auto-registers upstream_cancelled
     const intakeToken = server.issueRunToken({
       taskId: "draft-t-up1",
       runId: "run-intake-blocked",
       role: "intake",
       contractVersion: 1,
     });
-    const commitBlockedRes = await requestMcpRpc(server, {
+    const mcpCommitBlockedRes = await requestMcpRpc(server, {
       method: "POST",
       path: "/rpc/mcp/wb_plan",
       headers: { Authorization: `Bearer ${intakeToken}` },
@@ -2076,9 +2094,33 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
         brief_markdown: "# Blocked",
       },
     });
-    expect(commitBlockedRes.status).toBe(200);
-    const bornBlockedId = commitBlockedRes.json.card.id as string;
-    expect(commitBlockedRes.json.state.status).toBe("waiting");
+    expect(mcpCommitBlockedRes.status).toBe(403);
+    expect(mcpCommitBlockedRes.json.error).toBe("human_confirmation_required");
+
+    await requestHttp(server, "/api/drafts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "d-born-blocked",
+        title: "Born blocked by t-up1",
+        space: "kiln",
+        workspace_mode: "scratch_dir",
+        depends_on: ["t-up1"],
+        contract: makeContract({ scope: ["out.md"] }),
+      }),
+    });
+    const httpCommitBlockedRes = await requestHttp(server, "/api/drafts/d-born-blocked/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ brief_markdown: "# Blocked" }),
+    });
+    expect(httpCommitBlockedRes.status).toBe(201);
+    const httpBlockedJson = (await readJson(httpCommitBlockedRes)) as {
+      card: { id: string };
+      state: { status: string };
+    };
+    const bornBlockedId = httpBlockedJson.card.id;
+    expect(httpBlockedJson.state.status).toBe("waiting");
     expect(server.pendingDecisions.get(bornBlockedId)?.reason).toBe("upstream_cancelled");
 
     // 7. PendingDecisionStore.get() clears stale non-matching decision_id file
@@ -2606,8 +2648,8 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
         brief_markdown: "# Missing repo",
       },
     });
-    expect(mcpBadSpaceCommit.status).toBe(400);
-    expect(mcpBadSpaceCommit.json.error).toBe("space_repo_required");
+    expect(mcpBadSpaceCommit.status).toBe(403);
+    expect(mcpBadSpaceCommit.json.error).toBe("human_confirmation_required");
 
     // 5. Delete draft removes both draft directory and chat log; valid commit also deletes source draft
     writeFileAtomic(path.join(server.store.paths.draftsDir, "d-bad-local-chat.ndjson"), "{}\n");
@@ -3280,7 +3322,7 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
     expect((await readJson(badAcceptCommit)).error).toBe("invalid_contract_path");
     expect(server.store.readDraft(draftId)).not.toBeNull();
 
-    // wb_plan(commit_card) also rejects drafts/ references
+    // wb_plan(commit_card) is blocked with 403 human_confirmation_required
     server.stateMachine.createTask(makeTaskCard({ id: "t-intake-host" }), "# Intake host");
     const intakeToken = server.issueRunToken({
       taskId: "t-intake-host",
@@ -3302,18 +3344,11 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
         workspace_mode: "scratch_dir",
         depends_on: [],
         brief_markdown: "# Bad MCP",
-        contract: {
-          goal: "Goal",
-          end: `Generate inside ${server.store.paths.draftDir(draftId)}`,
-          accept_cmd: "echo ok",
-          accept_files_hash: "sha256:bad",
-          scope: ["out.txt"],
-          deliver: { mode: "manual", cmd: null },
-        },
+        contract: makeContract({ scope: ["out.txt"], end: "Goal" }),
       },
     });
-    expect(badMcpCommit.status).toBe(400);
-    expect(badMcpCommit.json.error).toBe("invalid_contract_path");
+    expect(badMcpCommit.status).toBe(403);
+    expect(badMcpCommit.json.error).toBe("human_confirmation_required");
     expect(server.store.readDraft(draftId)).not.toBeNull();
 
     // Normal relative repo path like docs/drafts/spec.md is allowed
@@ -3490,33 +3525,26 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
     expect(quickOnHostCommit.status).toBe(400);
     expect((await readJson(quickOnHostCommit)).error).toBe("invalid_workflow_workspace");
 
-    const badMcpWorkflow = await requestMcpRpc(server, {
+    const blockedMcpCommit = await requestMcpRpc(server, {
       method: "POST",
       path: "/rpc/mcp/wb_plan",
       headers: { Authorization: `Bearer ${intakeToken}` },
       body: {
         mode: "commit_card",
         draft_id: "d-bad-deliver-cmd",
-        title: "Bad MCP host_op on git_worktree",
+        title: "MCP commit blocked",
         space: "proj-wf-check",
         priority: "P2",
         track: "L1",
         workspace_mode: "git_worktree",
         depends_on: [],
         workflow: buildWorkflowPreset("host_op"),
-        brief_markdown: "# Bad MCP wf",
-        contract: {
-          goal: "Goal",
-          end: "End",
-          accept_cmd: "echo ok",
-          accept_files_hash: "sha256:bad-wf3",
-          scope: ["src/**"],
-          deliver: { mode: "merge_main", cmd: null },
-        },
+        brief_markdown: "# Blocked MCP commit",
+        contract: makeContract({ scope: ["src/**"] }),
       },
     });
-    expect(badMcpWorkflow.status).toBe(400);
-    expect(badMcpWorkflow.json.error).toBe("invalid_workflow_workspace");
+    expect(blockedMcpCommit.status).toBe(403);
+    expect(blockedMcpCommit.json.error).toBe("human_confirmation_required");
 
     unsubscribeSse();
   });

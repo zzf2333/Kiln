@@ -297,9 +297,6 @@ export class KilndServer {
           await this.orchestrator.wake();
         })();
       },
-      onTaskQueued: () => {
-        void this.orchestrator.wake();
-      },
       ...(options.mcpServerCommand !== undefined
         ? { mcpServerCommand: options.mcpServerCommand }
         : {}),
@@ -483,9 +480,6 @@ export class KilndServer {
       maxBodyBytes: options.maxRpcBodyBytes,
       shutdownToken: this.pinnedShutdownToken,
       onShutdownRequested: options.onShutdownRequested ?? (() => this.stop()),
-      onTaskQueued: () => {
-        void this.orchestrator.wake();
-      },
       onContractUpdated: (taskId) => {
         void (async () => {
           await this.orchestrator.abortActiveRun(taskId);

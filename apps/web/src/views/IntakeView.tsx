@@ -25,7 +25,6 @@ import { CheckIcon, CloseIcon, GitPrIcon } from "../components/Icons";
 import { KilnSelect } from "../components/KilnSelect";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { RosterRolePicker } from "../components/RosterRolePicker";
-import { SplitCardsPanel } from "../components/SplitCardsPanel";
 import { ViewFrame } from "../components/ViewFrame";
 import {
   WORKFLOW_PRESET_LABEL,
@@ -145,7 +144,6 @@ export function IntakeView() {
   const agentStepNodes = flattenWorkflowSteps(effectiveWorkflow).filter(
     (node): node is WorkflowAgentNode => node.kind === "agent",
   );
-  const isSplitMode = intakeForm.split_cards.length > 0;
   const draftAttachmentUrl = (att: TaskAttachment): string =>
     intakeDraftId
       ? `/api/drafts/${encodeURIComponent(intakeDraftId)}/attachments/${encodeURIComponent(att.id)}`
@@ -256,7 +254,6 @@ export function IntakeView() {
             { label: "按推荐走", text: "以上问题均按推荐方案走", autoSend: true },
             { label: "生成方案 /brief", text: "/brief", autoSend: true },
             { label: "补全契约 /fill", text: "/fill", autoSend: true },
-            { label: "评估拆分 /split", text: "/split", autoSend: true },
           ];
 
   return (
@@ -864,23 +861,8 @@ export function IntakeView() {
 
                 {effectiveWorkflow.pm_rationale ||
                 intakeForm.non_goals.length > 0 ||
-                intakeForm.attachments.length > 0 ||
-                isSplitMode ? (
+                intakeForm.attachments.length > 0 ? (
                   <div className="pm-assign" aria-label="立项约束摘要">
-                    {isSplitMode ? (
-                      <div className="contract-head">
-                        <span className="chip chip-live">
-                          已生成 {intakeForm.split_cards.length} 张拆卡方案
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-light"
-                          onClick={() => store.setIntakeRightTab("settings")}
-                        >
-                          查看拆卡 DAG
-                        </button>
-                      </div>
-                    ) : null}
                     {effectiveWorkflow.pm_rationale ? (
                       <div className="pm-rationale">
                         <b>PM 排兵：</b>
@@ -904,17 +886,6 @@ export function IntakeView() {
                   </div>
                 ) : null}
               </div>
-            ) : isSplitMode ? (
-              <SplitCardsPanel
-                cards={intakeForm.split_cards}
-                roster={state.roster}
-                busy={intakeBusy || state.attachmentUploadBusy}
-                onUpdateCard={(idx, patch) => store.updateSplitCard(idx, patch)}
-                onAddCard={() => store.addSplitCard()}
-                onRemoveCard={(idx) => store.removeSplitCard(idx)}
-                onCommit={() => void store.commitSplitIntakeTasks(intakeForm.split_cards)}
-                onCancel={() => store.clearSplitCards()}
-              />
             ) : (
               <div className="settings-panel" role="tabpanel" aria-label="立项设置">
                 <dl className="draft-fields">
@@ -1341,15 +1312,6 @@ export function IntakeView() {
                     <div className="contract-actions">
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        disabled={intakeBusy || projectBlocked}
-                        onClick={() => store.initSplitCardsFromDraft()}
-                      >
-                        <GitPrIcon />
-                        <span>拆分为多卡 DAG</span>
-                      </button>
-                      <button
-                        type="button"
                         className="btn btn-sm btn-light"
                         disabled={intakeBusy || projectBlocked}
                         onClick={() => void store.requestPmAutofill()}
@@ -1640,24 +1602,22 @@ export function IntakeView() {
                 </button>
               </div>
             ) : null}
-            {!isSplitMode ? (
-              <button
-                type="button"
-                className="btn btn-light"
-                id="btnCreateTask"
-                style={{ height: "36px", justifyContent: "center" }}
-                disabled={
-                  !ready ||
-                  !rosterValidation.ok ||
-                  intakeBusy ||
-                  state.attachmentUploadBusy ||
-                  projectBlocked
-                }
-                onClick={() => void store.commitIntakeTask()}
-              >
-                ＋ 创建新任务
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className="btn btn-light"
+              id="btnCreateTask"
+              style={{ height: "36px", justifyContent: "center" }}
+              disabled={
+                !ready ||
+                !rosterValidation.ok ||
+                intakeBusy ||
+                state.attachmentUploadBusy ||
+                projectBlocked
+              }
+              onClick={() => void store.commitIntakeTask()}
+            >
+              ＋ 创建新任务
+            </button>
             <button
               type="button"
               className="btn"
@@ -1678,15 +1638,13 @@ export function IntakeView() {
                 ? "请先添加或选择目标项目空间"
                 : !rosterValidation.ok
                   ? rosterValidation.errors[0]
-                  : isSplitMode
-                    ? "当前处于多卡拆片 DAG 模式，请核对上方拓扑依赖后点击「批量立项」"
-                    : ready
-                      ? openQuestions.length > 0
-                        ? `契约已齐，但仍有 ${openQuestions.length} 项待澄清；也可直接点击「＋ 创建新任务」`
-                        : hasBrief
-                          ? "《产品方案》与契约已就绪，确认后写入 card.yaml 和 BRIEF.md"
-                          : "确认后写入 card.yaml 和 BRIEF.md，进入队列调度"
-                      : `还差 ${8 - doneCount} 项，继续对话或点「让立项助手补全」`}
+                  : ready
+                    ? openQuestions.length > 0
+                      ? `契约已齐，但仍有 ${openQuestions.length} 项待澄清；也可直接点击「＋ 创建新任务」`
+                      : hasBrief
+                        ? "《产品方案》与契约已就绪，确认后写入 card.yaml 和 BRIEF.md"
+                        : "确认后写入 card.yaml 和 BRIEF.md，进入队列调度"
+                    : `还差 ${8 - doneCount} 项，继续对话或点「让立项助手补全」`}
             </span>
           </div>
         </aside>

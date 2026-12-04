@@ -610,37 +610,13 @@ describe("Full Real Audit UI & Store Fixes", () => {
     const acceptChip = screen.getByRole("button", { name: "独立验收" });
     expect(acceptChip.getAttribute("aria-pressed")).toBe("true");
 
-    // BUG-007a: send /split returning Markdown slice table -> auto-syncs DAG preview AND clicking 拆分为多卡 DAG syncs when cleared
-    await act(async () => {
-      await store.sendIntakeChat("/split");
-    });
+    // Single-task invariant: multi-card split quick action and split DAG panel are removed
+    expect(screen.queryByRole("button", { name: /评估拆分/ })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /立项设置/ }));
-    const autoSyncedDag = await screen.findByLabelText("多卡拆片 DAG 预览");
-    expect(
-      (within(autoSyncedDag).getByLabelText("切片 slice-1 标题") as HTMLInputElement).value,
-    ).toContain("README.md");
-    expect(
-      (within(autoSyncedDag).getByLabelText("切片 slice-2 标题") as HTMLInputElement).value,
-    ).toContain("src/math.mjs");
+    expect(screen.queryByRole("button", { name: /拆分为多卡 DAG/ })).toBeNull();
+    expect(screen.queryByLabelText("多卡拆片 DAG 预览")).toBeNull();
 
-    fireEvent.click(within(autoSyncedDag).getByRole("button", { name: "返回单卡" }));
-    fireEvent.click(screen.getByRole("button", { name: "拆分为多卡 DAG" }));
-    const dagPanel = await screen.findByLabelText("多卡拆片 DAG 预览");
-    expect(
-      (within(dagPanel).getByLabelText("切片 slice-1 标题") as HTMLInputElement).value,
-    ).toContain("README.md");
-    expect(
-      (within(dagPanel).getByLabelText("切片 slice-2 标题") as HTMLInputElement).value,
-    ).toContain("src/math.mjs");
-    expect(store.getState().intakeForm.split_cards[0]!.contract.scope).toEqual(["README.md"]);
-    expect(store.getState().intakeForm.split_cards[1]!.contract.scope).toEqual([
-      "src/math.mjs",
-      "test/math.test.mjs",
-    ]);
-    expect(store.getState().intakeForm.split_cards[1]!.depends_on_temp_ids).toEqual(["slice-1"]);
-
-    // Return to single card & commit standard_dev task -> verify workflow contains stage: accept
-    fireEvent.click(within(dagPanel).getByRole("button", { name: "返回单卡" }));
+    // Commit standard_dev task as single task -> verify workflow contains stage: accept
     act(() => {
       store.updateIntakeForm({
         title: "Std Dev Accept Task",

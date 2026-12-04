@@ -26,7 +26,6 @@ import type {
   ChatResponsePayload,
   CommitDraftPayload,
   CommitPrActionRequest,
-  CommitSplitCardsResponse,
   DeliverGitResponse,
   DiscoverSpacesResponse,
   DraftAttachmentUploadPayload,
@@ -65,7 +64,6 @@ import type {
   RunSpaceScriptResponse,
   SettingsSectionMap,
   SpaceFilesResponse,
-  SplitCardPlanItem,
   SubmitDecisionPayload,
   SyncPricingRequest,
   SyncPricingResponse,
@@ -913,19 +911,6 @@ export async function deleteDraftAttachment(
   }>(`/api/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(attachmentId)}`, {
     method: "DELETE",
   });
-}
-
-export async function commitSplitDraft(
-  draftId: string,
-  cards: SplitCardPlanItem[],
-): Promise<CommitSplitCardsResponse> {
-  return await requestJson<CommitSplitCardsResponse>(
-    `/api/drafts/${encodeURIComponent(draftId)}/commit-split`,
-    {
-      method: "POST",
-      body: JSON.stringify({ cards }),
-    },
-  );
 }
 
 export interface SseSubscriptionHandlers {

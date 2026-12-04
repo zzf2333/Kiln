@@ -6,7 +6,6 @@ import {
   DEFAULT_MAX_CARD_TOKENS,
   MAX_ATTACHMENT_BYTES,
   WORKFLOW_BINDING_KEYS,
-  WORKFLOW_PRESETS,
   buildCustomWorkflow,
   buildWorkflowPreset,
   createDefaultWorkflowTemplates,
@@ -14,8 +13,6 @@ import {
   extractWorkflowToggles,
   hasCompleteHostTwoPhaseWorkflow,
   normalizeWorkflowBlueprintSafety,
-  validateSplitCardsDag,
-  validateWorkflowBlueprint,
   type AttachmentMimeType,
   type AutonomyMode,
   type ComposableWorkflowOptions,
@@ -48,7 +45,6 @@ import {
   ApiError,
   cancelTask as apiCancelTask,
   commitDraft as apiCommitDraft,
-  commitSplitDraft as apiCommitSplitDraft,
   completeTask as apiCompleteTask,
   deleteDraft as apiDeleteDraft,
   deleteDraftAttachment as apiDeleteDraftAttachment,
@@ -121,7 +117,6 @@ import type {
   RosterConfig,
   SettingsSectionMap,
   SpaceScriptKey,
-  SplitCardPlanItem,
   SubmitDecisionPayload,
   SyncPricingRequest,
   TaskAttachment,
@@ -199,7 +194,6 @@ export interface IntakeFormState {
   scope: string;
   non_goals: string[];
   attachments: TaskAttachment[];
-  split_cards: SplitCardPlanItem[];
   depends_on: string;
   open_questions: string[];
   require_review?: boolean;
@@ -542,7 +536,6 @@ export function createDefaultIntakeForm(
       scope: "",
       non_goals: [],
       attachments: [],
-      split_cards: [],
       depends_on: "",
       open_questions: [],
       require_review: false,
@@ -580,7 +573,6 @@ export function createDefaultIntakeForm(
     scope: "",
     non_goals: [],
     attachments: [],
-    split_cards: [],
     depends_on: "",
     open_questions: [],
     require_review: false,
@@ -658,7 +650,6 @@ function normalizeIntakeForm(form: IntakeFormState): IntakeFormState {
     deliver_cmd: typeof form.deliver_cmd === "string" ? form.deliver_cmd : "",
     non_goals: Array.isArray(form.non_goals) ? form.non_goals : [],
     attachments: Array.isArray(form.attachments) ? form.attachments : [],
-    split_cards: Array.isArray(form.split_cards) ? form.split_cards : [],
     open_questions: Array.isArray(form.open_questions) ? form.open_questions : [],
     brief_markdown: typeof form.brief_markdown === "string" ? form.brief_markdown : "",
     research_markdown: typeof form.research_markdown === "string" ? form.research_markdown : "",
@@ -727,7 +718,6 @@ function draftToIntakeForm(draft: DraftCardWithBrief): IntakeFormState {
     scope: (draft.contract.scope ?? []).join("\n"),
     non_goals: Array.isArray(draft.contract.non_goals) ? [...draft.contract.non_goals] : [],
     attachments: Array.isArray(draft.attachments) ? [...draft.attachments] : [],
-    split_cards: [],
     depends_on: draft.depends_on.join(", "),
     open_questions: Array.isArray(draft.open_questions) ? draft.open_questions : [],
     require_review: Boolean(draft.contract.require_review),
@@ -761,102 +751,6 @@ async function fileToBase64(file: File): Promise<string> {
 
 function stripSplitCardsFence(text: string): string {
   return text.replace(/```kiln-split-cards[ \t]*\r?\n[\s\S]*?\r?\n```/gi, "").trim();
-}
-
-function extractRawSplitCardsFromReply(text: string): Array<Record<string, unknown>> | null {
-  const match = text.match(/```kiln-split-cards[ \t]*\r?\n([\s\S]*?)\r?\n```/i);
-  if (!match?.[1]) return null;
-  try {
-    const parsed = JSON.parse(match[1]) as unknown;
-    const rawCards = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === "object" && Array.isArray((parsed as { cards?: unknown }).cards)
-        ? (parsed as { cards: unknown[] }).cards
-        : null;
-    if (!rawCards || rawCards.length < 2 || rawCards.length > 12) return null;
-    const valid = rawCards.filter((item): item is Record<string, unknown> => {
-      if (!item || typeof item !== "object") return false;
-      const rec = item as Record<string, unknown>;
-      if (typeof rec.temp_id !== "string" || !rec.temp_id.trim()) return false;
-      if (typeof rec.title !== "string" || !rec.title.trim()) return false;
-      if (
-        rec.contract !== undefined &&
-        (rec.contract === null || typeof rec.contract !== "object")
-      ) {
-        return false;
-      }
-      return true;
-    });
-    return valid.length === rawCards.length ? valid : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractMarkdownSplitRows(text: string): Array<{
-  temp_id: string;
-  title: string;
-  scope: string[];
-  depText: string;
-  preset?: "quick" | "standard_dev" | "full_delivery";
-}> | null {
-  const rows: Array<{
-    temp_id: string;
-    title: string;
-    scope: string[];
-    depText: string;
-    preset?: "quick" | "standard_dev" | "full_delivery";
-  }> = [];
-  const seenIds = new Set<string>();
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith("|") || !line.endsWith("|")) continue;
-    const cells = line
-      .slice(1, -1)
-      .split("|")
-      .map((c) => c.trim());
-    if (cells.length < 2) continue;
-    if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
-
-    const firstCell = cells[0] ?? "";
-    const idMatch = /\b(slice-\d+|s\d+)\b/i.exec(firstCell) ?? /\bMVP\s*(\d+)\b/i.exec(firstCell);
-    if (!idMatch) continue;
-
-    const tempId = idMatch[0].toLowerCase().startsWith("mvp")
-      ? `slice-${idMatch[1]!}`
-      : idMatch[1]!.toLowerCase();
-    if (seenIds.has(tempId)) continue;
-    seenIds.add(tempId);
-
-    const deliverableCell = (cells[1] ?? "").replace(/`+/g, "").replace(/\s+/g, " ").trim();
-    const cleanedTitle = deliverableCell.slice(0, 64) || tempId;
-    const scopeMatches = Array.from(line.matchAll(/`([A-Za-z0-9_./*-]+)`/g))
-      .map((m) => m[1]!)
-      .filter((token) => (token.includes("/") || token.includes(".")) && !token.startsWith("http"));
-    const scope = Array.from(new Set(scopeMatches));
-    const depCell = cells[2] ?? "";
-    const lowerLine = line.toLowerCase();
-    const preset: "quick" | "standard_dev" | "full_delivery" | undefined = lowerLine.includes(
-      "full_delivery",
-    )
-      ? "full_delivery"
-      : lowerLine.includes("standard_dev")
-        ? "standard_dev"
-        : lowerLine.includes("`quick`") || /\bquick\b/.test(lowerLine)
-          ? "quick"
-          : undefined;
-
-    rows.push({
-      temp_id: tempId,
-      title: cleanedTitle,
-      scope,
-      depText: depCell,
-      ...(preset ? { preset } : {}),
-    });
-  }
-
-  return rows.length >= 2 && rows.length <= 12 ? rows : null;
 }
 
 function findSpaceByRepoPath(
@@ -3473,344 +3367,10 @@ export class KilnWebStore {
     }
   }
 
-  private buildSplitCardSkeleton(
-    tempId: string,
-    title: string,
-    dependsOnTempIds: string[],
-    formOverride?: IntakeFormState,
-  ): SplitCardPlanItem {
-    const f = formOverride ?? this.state.intakeForm;
-    const { scopeList } = this.buildDraftContractFromForm(f);
-    const effectiveSpace = f.mode === "local" ? "local" : f.space;
-    const effectiveWs: Exclude<WorkspaceMode, "external_only"> =
-      f.mode === "project"
-        ? "git_worktree"
-        : f.workspace_mode === "host_scoped"
-          ? "host_scoped"
-          : "scratch_dir";
-    const workflow = resolveFormEffectiveWorkflow(f);
-    const toggles = extractWorkflowToggles(workflow);
-    const deliver = f.deliver_cmd.trim()
-      ? { mode: "run_cmd" as const, cmd: f.deliver_cmd.trim() }
-      : {
-          mode: (effectiveWs === "git_worktree" ? "merge_main" : "manual") as
-            | "merge_main"
-            | "manual",
-          cmd: null,
-        };
-    return {
-      temp_id: tempId,
-      title,
-      space: effectiveSpace,
-      priority: (f.priority || "P2") as Priority,
-      track: (f.track || "L2") as Track,
-      workspace_mode: effectiveWs,
-      depends_on_temp_ids: dependsOnTempIds,
-      depends_on: [],
-      workflow,
-      contract: {
-        goal: title,
-        end: f.end.trim() || "合入 main，门禁通过",
-        accept_cmd: f.accept_cmd.trim() || "pnpm test",
-        accept_files_hash: "pending",
-        scope: scopeList.length > 0 ? scopeList : ["src/**"],
-        ...(f.non_goals.length > 0 ? { non_goals: [...f.non_goals] } : {}),
-        deliver,
-        human_accept: toggles.includeAccept && toggles.acceptMode === "approval",
-        external_actions: "ask",
-      },
-      brief_markdown: `# ${title}\n\n- 交付终点：${f.end.trim() || "合入 main"}\n- 验收命令：\`${f.accept_cmd.trim() || "pnpm test"}\``,
-    };
-  }
-
-  private normalizeSplitCardsFromReply(
-    text: string,
-    formOverride: IntakeFormState,
-  ): SplitCardPlanItem[] | null {
-    const rawCards = extractRawSplitCardsFromReply(text);
-    if (!rawCards) return null;
-    const toStringArray = (val: unknown): string[] =>
-      Array.isArray(val)
-        ? val
-            .filter((item): item is string => typeof item === "string")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-    return rawCards.map((raw) => {
-      const tempId = String(raw.temp_id).trim();
-      const title = String(raw.title).trim();
-      const deps = toStringArray(raw.depends_on_temp_ids);
-      const skeleton = this.buildSplitCardSkeleton(tempId, title, deps, formOverride);
-      const rawContract =
-        raw.contract && typeof raw.contract === "object"
-          ? (raw.contract as Record<string, unknown>)
-          : undefined;
-      const scopeArr = toStringArray(rawContract?.scope);
-      const nonGoalsArr = toStringArray(rawContract?.non_goals);
-      const rawDeliver =
-        rawContract?.deliver && typeof rawContract.deliver === "object"
-          ? (rawContract.deliver as { mode?: unknown; cmd?: unknown })
-          : undefined;
-      let normalizedDeliver: SplitCardPlanItem["contract"]["deliver"] | undefined;
-      if (rawDeliver?.mode === "merge_main") {
-        normalizedDeliver = { mode: "merge_main", cmd: null };
-      } else if (rawDeliver?.mode === "open_pr") {
-        normalizedDeliver = { mode: "open_pr", cmd: null };
-      } else if (rawDeliver?.mode === "manual") {
-        normalizedDeliver = { mode: "manual", cmd: null };
-      } else if (
-        rawDeliver?.mode === "run_cmd" &&
-        typeof rawDeliver.cmd === "string" &&
-        rawDeliver.cmd.trim().length > 0
-      ) {
-        normalizedDeliver = { mode: "run_cmd", cmd: rawDeliver.cmd.trim() };
-      }
-      let rawWf = skeleton.workflow;
-      if (raw.workflow && typeof raw.workflow === "object") {
-        const cand = raw.workflow as Partial<WorkflowBlueprint>;
-        if (
-          cand.schema_version === 1 &&
-          typeof cand.preset === "string" &&
-          (WORKFLOW_PRESETS as readonly string[]).includes(cand.preset) &&
-          Array.isArray(cand.steps)
-        ) {
-          try {
-            const checked = cand as WorkflowBlueprint;
-            if (validateWorkflowBlueprint(checked).ok) {
-              rawWf = checked;
-            }
-          } catch {
-            // Fall back to skeleton workflow if blueprint contains malformed nodes
-          }
-        }
-      }
-
-      return {
-        ...skeleton,
-        ...(typeof raw.space === "string" && raw.space.trim() ? { space: raw.space.trim() } : {}),
-        ...(raw.priority === "P0" ||
-        raw.priority === "P1" ||
-        raw.priority === "P2" ||
-        raw.priority === "P3"
-          ? { priority: raw.priority }
-          : {}),
-        ...(raw.track === "L1" || raw.track === "L2" || raw.track === "L3"
-          ? { track: raw.track }
-          : {}),
-        ...(raw.workspace_mode === "git_worktree" ||
-        raw.workspace_mode === "host_scoped" ||
-        raw.workspace_mode === "scratch_dir"
-          ? { workspace_mode: raw.workspace_mode }
-          : {}),
-        depends_on: toStringArray(raw.depends_on),
-        workflow: rawWf,
-        ...(typeof raw.brief_markdown === "string" && raw.brief_markdown.trim()
-          ? { brief_markdown: raw.brief_markdown }
-          : {}),
-        contract: {
-          ...skeleton.contract,
-          ...(typeof rawContract?.goal === "string" && rawContract.goal.trim()
-            ? { goal: rawContract.goal.trim() }
-            : {}),
-          ...(typeof rawContract?.end === "string" && rawContract.end.trim()
-            ? { end: rawContract.end.trim() }
-            : {}),
-          ...(typeof rawContract?.accept_cmd === "string" && rawContract.accept_cmd.trim()
-            ? { accept_cmd: rawContract.accept_cmd.trim() }
-            : {}),
-          ...(typeof rawContract?.accept_files_hash === "string" &&
-          rawContract.accept_files_hash.trim()
-            ? { accept_files_hash: rawContract.accept_files_hash.trim() }
-            : {}),
-          ...(scopeArr.length > 0 ? { scope: scopeArr } : {}),
-          ...(Array.isArray(rawContract?.non_goals) ? { non_goals: nonGoalsArr } : {}),
-          ...(normalizedDeliver ? { deliver: normalizedDeliver } : {}),
-          ...(typeof rawContract?.human_accept === "boolean"
-            ? { human_accept: rawContract.human_accept }
-            : {}),
-        },
-      };
-    });
-  }
-
-  private extractSplitCardsFromConversation(
-    messages: readonly ChatMessage[],
-    formOverride: IntakeFormState,
-  ): SplitCardPlanItem[] | null {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const msg = messages[i]!;
-      if (msg.who === "me" || !msg.text) continue;
-      const structured = this.normalizeSplitCardsFromReply(msg.text, formOverride);
-      if (structured) return structured;
-      const mdRows = extractMarkdownSplitRows(msg.text);
-      if (mdRows) {
-        const validIds = new Set(mdRows.map((r) => r.temp_id));
-        const cards = mdRows.map((row) => {
-          const deps = Array.from(validIds).filter((candidate) => {
-            if (candidate === row.temp_id) return false;
-            return new RegExp(`\\b${candidate}\\b`, "i").test(row.depText);
-          });
-          const hasDeliverCmd = formOverride.deliver_cmd.trim().length > 0;
-          const rowTrack: Track =
-            row.preset === "quick" ? "L1" : row.preset ? "L2" : formOverride.track || "L2";
-          const rowWorkflow =
-            row.preset === "standard_dev"
-              ? buildCustomWorkflow({
-                  preset: "standard_dev",
-                  includeResearch: false,
-                  includePlan: false,
-                  includeReview: true,
-                  includeAccept: true,
-                  acceptMode: "verifier",
-                  deliverApproval: false,
-                  hostTwoPhase: false,
-                  hasDeliverCmd,
-                  maxRounds: 3,
-                  stuckThreshold: 2,
-                })
-              : row.preset !== undefined
-                ? buildWorkflowPreset(row.preset, { hasDeliverCmd })
-                : undefined;
-          const skeleton = this.buildSplitCardSkeleton(row.temp_id, row.title, deps, formOverride);
-          return {
-            ...skeleton,
-            track: rowTrack,
-            ...(rowWorkflow ? { workflow: rowWorkflow } : {}),
-            contract: {
-              ...skeleton.contract,
-              ...(row.scope.length > 0 ? { scope: row.scope } : {}),
-            },
-          };
-        });
-        if (validateSplitCardsDag(cards).ok) {
-          return cards;
-        }
-      }
-    }
-    return null;
-  }
-
-  initSplitCardsFromDraft(): void {
-    const f = this.state.intakeForm;
-    if (f.split_cards.length >= 2) return;
-    const synced = this.extractSplitCardsFromConversation(this.state.intakeMessages, f);
-    if (synced) {
-      this.updateIntakeForm({ split_cards: synced });
-      return;
-    }
-    const baseTitle = f.title.trim() || "核心模块";
-    const cards: SplitCardPlanItem[] = [
-      this.buildSplitCardSkeleton("s1", `${baseTitle} · 切片 1（基础契约）`, []),
-      this.buildSplitCardSkeleton("s2", `${baseTitle} · 切片 2（主链路交付）`, ["s1"]),
-    ];
-    this.updateIntakeForm({ split_cards: cards });
-  }
-
-  setSplitCards(cards: SplitCardPlanItem[]): void {
-    this.updateIntakeForm({ split_cards: cards });
-  }
-
-  addSplitCard(): void {
-    const cur = this.state.intakeForm.split_cards;
-    if (cur.length >= 12) {
-      this.showToast("最多支持同时拆分为 12 张关联卡片");
-      return;
-    }
-    const existing = new Set(cur.map((c) => c.temp_id.trim()));
-    let num = cur.length + 1;
-    while (existing.has(`s${num}`)) {
-      num += 1;
-    }
-    const prevTempId = cur[cur.length - 1]?.temp_id.trim();
-    const nextCard = this.buildSplitCardSkeleton(
-      `s${num}`,
-      `切片 ${num}`,
-      prevTempId ? [prevTempId] : [],
-    );
-    this.updateIntakeForm({ split_cards: [...cur, nextCard] });
-  }
-
-  updateSplitCard(index: number, patch: Partial<SplitCardPlanItem>): void {
-    const cur = this.state.intakeForm.split_cards;
-    if (index < 0 || index >= cur.length) return;
-    const next = cur.map((card, i) => (i === index ? { ...card, ...patch } : card));
-    this.updateIntakeForm({ split_cards: next });
-  }
-
-  removeSplitCard(index: number): void {
-    const cur = this.state.intakeForm.split_cards;
-    if (cur.length <= 2 || index < 0 || index >= cur.length) return;
-    const removedId = cur[index]!.temp_id.trim();
-    const next = cur
-      .filter((_, i) => i !== index)
-      .map((c) => ({
-        ...c,
-        depends_on_temp_ids: c.depends_on_temp_ids.filter((tid) => tid.trim() !== removedId),
-      }));
-    this.updateIntakeForm({ split_cards: next });
-  }
-
-  clearSplitCards(): void {
-    this.updateIntakeForm({ split_cards: [] });
-  }
-
   private guardAttachmentUploadBusy(): boolean {
     if (!this.state.attachmentUploadBusy) return false;
     this.showToast("图片附件正在上传，请稍候");
     return true;
-  }
-
-  async commitSplitIntakeTasks(cards: SplitCardPlanItem[]): Promise<boolean> {
-    if (this.guardAttachmentUploadBusy()) return false;
-    if (cards.length < 2 || cards.length > 12) {
-      this.showToast("批量拆卡数量须在 2–12 张之间");
-      return false;
-    }
-    const dag = validateSplitCardsDag(cards);
-    if (!dag.ok) {
-      this.showToast(`DAG 校验未通过：${dag.errors[0]}`);
-      return false;
-    }
-
-    this.setState({ intakeBusy: true });
-    try {
-      const draftId = await this.ensureDraftForIntakeAction();
-      if (!draftId) {
-        this.setState({ intakeBusy: false });
-        return false;
-      }
-      const res = await apiCommitSplitDraft(draftId, cards);
-      const optimisticCards = (res.cards ?? []).map((card, idx) =>
-        buildOptimisticBootstrapTask(card, res.states?.[idx], {
-          id: card.id,
-          title: card.title,
-          space: card.space,
-          priority: card.priority,
-          track: card.track,
-          workspace_mode: card.workspace_mode,
-          depends_on: card.depends_on,
-          ...(card.workflow !== undefined ? { workflow: card.workflow } : {}),
-          summary: card.contract?.goal ?? card.title,
-        }),
-      );
-      const nextTasks = mergeOptimisticTasks(this.state.tasks, optimisticCards);
-      const nextDrafts = this.state.drafts.filter((d) => d.id !== draftId);
-      this.mutationEpoch += 1;
-      this.setState({
-        tasks: nextTasks,
-        drafts: nextDrafts,
-        runningCount: computeRunningLeafCount(nextTasks),
-        ...this.clearIntakePatch(),
-      });
-      this.go("board");
-      this.showToast(`已批量立项 ${res.cards.length} 张依赖任务卡`);
-      await this.bootstrap();
-      return true;
-    } catch (err) {
-      this.setState({ intakeBusy: false });
-      this.showToast(err instanceof Error ? err.message : "批量拆卡提交失败");
-      return false;
-    }
   }
 
   private intakeSessionEpoch = 0;
@@ -4287,25 +3847,12 @@ export class KilnWebStore {
         researchMarkdown: res.research_markdown,
         stripHostWorkflow: (wf, hasCmd) => stripHostTwoPhaseWorkflow(wf, hasCmd, hostStagedIds),
       });
-      const latestAgentText =
-        typeof res.reply === "string"
-          ? res.reply
-          : (res.reply?.text ?? nextMsgs[nextMsgs.length - 1]?.text ?? "");
-      const extractedSplit = latestAgentText
-        ? this.extractSplitCardsFromConversation(
-            [{ who: "agent", name: "intake", text: latestAgentText }],
-            nextForm,
-          )
-        : null;
-      if (extractedSplit) {
-        nextForm.split_cards = extractedSplit;
-      }
       const cleanedMsgs = nextMsgs.map((msg) => {
         if (msg.who === "me" || !msg.text.includes("```kiln-split-cards")) return msg;
         const stripped = stripSplitCardsFence(msg.text);
         return {
           ...msg,
-          text: stripped || "已生成拆卡方案，请核对右侧多卡 DAG 预览。",
+          text: stripped || "已更新方案，请核对右侧《产品方案》与契约字段。",
         };
       });
       const unread = this.state.view !== "intake";

@@ -215,8 +215,7 @@ describe("@kiln/mcp server & client", () => {
     expect(wbPlanTool?.inputSchema).not.toHaveProperty("anyOf");
     expect(JSON.stringify(wbPlanTool?.inputSchema)).not.toContain('"$ref"');
     const modeProp = wbPlanTool?.inputSchema.properties?.mode as { enum?: string[] } | undefined;
-    expect(modeProp?.enum).toContain("commit_split_cards");
-    expect(modeProp?.enum).toContain("update_decision");
+    expect(modeProp?.enum).toEqual(["upsert_draft", "update_contract", "update_decision"]);
   });
 
   it("forwards all 7 valid tool calls with Bearer KILN_RUN_TOKEN to /rpc/mcp/:tool", async () => {
@@ -284,40 +283,32 @@ describe("@kiln/mcp server & client", () => {
       {
         name: "wb_plan",
         args: {
-          mode: "commit_card",
-          title: "MCP commit card",
-          space: "kiln",
-          workspace_mode: "git_worktree",
-          contract: {
-            goal: "Build MCP server",
-            end: "All tests pass",
-            accept_cmd: "pnpm --filter @kiln/mcp test",
-            accept_files_hash: "sha256:abc123",
-            scope: ["packages/mcp/**"],
-            deliver: { mode: "manual", cmd: null },
-          },
-          brief_markdown: "# Brief",
+          mode: "update_decision",
+          task_id: "t-123",
+          question: "Confirm updated option?",
+          options: [
+            {
+              id: "opt-1",
+              label: "Continue",
+              action: "resume",
+              target_stage: "implement",
+              recommended: true,
+            },
+          ],
         },
         expectedBody: {
-          mode: "commit_card",
-          title: "MCP commit card",
-          space: "kiln",
-          priority: "P2",
-          track: "L2",
-          workspace_mode: "git_worktree",
-          parent: null,
-          depends_on: [],
-          contract: {
-            goal: "Build MCP server",
-            end: "All tests pass",
-            accept_cmd: "pnpm --filter @kiln/mcp test",
-            accept_files_hash: "sha256:abc123",
-            scope: ["packages/mcp/**"],
-            deliver: { mode: "manual", cmd: null },
-            human_accept: false,
-            external_actions: "ask",
-          },
-          brief_markdown: "# Brief",
+          mode: "update_decision",
+          task_id: "t-123",
+          question: "Confirm updated option?",
+          options: [
+            {
+              id: "opt-1",
+              label: "Continue",
+              action: "resume",
+              target_stage: "implement",
+              recommended: true,
+            },
+          ],
         },
       },
       {
@@ -472,8 +463,8 @@ describe("@kiln/mcp server & client", () => {
 
     await expect(
       pair.rpcClient.callTool("wb_plan", {
-        mode: "commit_card",
-        title: "missing contract and brief",
+        mode: "update_contract",
+        task_id: "t-123",
       }),
     ).rejects.toBeInstanceOf(ZodError);
     expect(rpcCount).toBe(0);
@@ -481,8 +472,8 @@ describe("@kiln/mcp server & client", () => {
     const invalidPlanResult = await pair.mcpClient.callTool({
       name: "wb_plan",
       arguments: {
-        mode: "commit_card",
-        title: "missing required fields",
+        mode: "update_contract",
+        task_id: "t-123",
       },
     });
     expect(invalidPlanResult.isError).toBe(true);
@@ -509,47 +500,22 @@ describe("@kiln/mcp server & client", () => {
     expect(unknownPayload.tool).toBe("merge_main");
     expect(rpcCount).toBe(0);
 
-    const cyclicSplit = await pair.mcpClient.callTool({
+    const rejectedCommitCard = await pair.mcpClient.callTool({
+      name: "wb_plan",
+      arguments: {
+        mode: "commit_card",
+        title: "Attempt auto commit",
+      },
+    });
+    expect(rejectedCommitCard.isError).toBe(true);
+    const rejectedSplit = await pair.mcpClient.callTool({
       name: "wb_plan",
       arguments: {
         mode: "commit_split_cards",
-        cards: [
-          {
-            temp_id: "a",
-            title: "Card A",
-            space: "local",
-            workspace_mode: "scratch_dir",
-            depends_on_temp_ids: ["b"],
-            contract: {
-              goal: "g",
-              end: "out.txt",
-              accept_cmd: "test -f out.txt",
-              accept_files_hash: "deadbeef",
-              scope: ["out.txt"],
-              deliver: { mode: "manual" },
-            },
-            brief_markdown: "A",
-          },
-          {
-            temp_id: "b",
-            title: "Card B",
-            space: "local",
-            workspace_mode: "scratch_dir",
-            depends_on_temp_ids: ["a"],
-            contract: {
-              goal: "g2",
-              end: "out2.txt",
-              accept_cmd: "test -f out2.txt",
-              accept_files_hash: "deadbeef",
-              scope: ["out2.txt"],
-              deliver: { mode: "manual" },
-            },
-            brief_markdown: "B",
-          },
-        ],
+        cards: [],
       },
     });
-    expect(cyclicSplit.isError).toBe(true);
+    expect(rejectedSplit.isError).toBe(true);
     expect(rpcCount).toBe(0);
   });
 

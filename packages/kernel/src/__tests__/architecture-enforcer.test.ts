@@ -215,6 +215,16 @@ describe("scripts/check-architecture.mjs mechanical invariant enforcement", () =
     expect(c5d.code).not.toBe(0);
     expect(c5d.output).toContain("server-no-direct-sqlite");
 
+    // 5e. agent proposal paths (mcp-rpc.ts / chat.ts) cannot invoke scheduler/task-ignition APIs
+    const r5e = makeFakeRepoFromCleanSkeleton();
+    fs.writeFileSync(
+      path.join(r5e, "packages/kernel/src/server/mcp-rpc.ts"),
+      "export function bad(onTaskQueued: () => void) { onTaskQueued(); }\n",
+    );
+    const c5e = runChecker(r5e);
+    expect(c5e.code).not.toBe(0);
+    expect(c5e.output).toContain("agent-no-auto-ignition");
+
     // 6. version mismatch
     const r6 = makeFakeRepoFromCleanSkeleton();
     fs.writeFileSync(

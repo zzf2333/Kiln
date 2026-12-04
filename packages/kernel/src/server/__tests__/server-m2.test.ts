@@ -3151,13 +3151,13 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     expect(guardJson.state?.status).toBe("waiting");
     expect(guardJson.pendingDecision).toBeTruthy();
 
-    // 4. Updating contract during resolver discussion supersedes pending decision, releases host locks, and queues implement
+    // 4. Contract patch updates contract_version while keeping status waiting for human decide
     fakeBackend.enqueueScript(
       [
         {
           kind: "message",
           text: [
-            "已按你的要求改回只读盘点，正在重跑原任务：",
+            "已按要求改回只读盘点，请点击确认继续：",
             "```kiln-contract-patch",
             JSON.stringify({
               contract: { goal: "仅生成只读盘点报告，不落盘删除" },
@@ -3183,35 +3183,33 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     expect(resolveChatRes.status).toBe(200);
     const resolveChatJson = (await resolveChatRes.json()) as {
       decisionResolved?: boolean;
-      state?: { status?: string; stage?: string };
-      pendingDecision?: unknown;
+      state?: { status?: string };
+      pendingDecision?: { contract_version?: number } | null;
       card?: { contract_version: number; contract: { goal: string } };
     };
-    expect(resolveChatJson.decisionResolved).toBe(true);
-    expect(resolveChatJson.state?.status).toBe("queued");
-    expect(resolveChatJson.state?.stage).toBe("implement");
-    expect(resolveChatJson.pendingDecision).toBeNull();
+    expect(resolveChatJson.decisionResolved).toBe(false);
+    expect(resolveChatJson.state?.status).toBe("waiting");
+    expect(resolveChatJson.pendingDecision?.contract_version).toBe(2);
     expect(resolveChatJson.card?.contract_version).toBe(2);
     expect(resolveChatJson.card?.contract.goal).toContain("只读盘点");
 
     server.pendingDecisions.hydrateFromDisk();
-    expect(server.pendingDecisions.get(card.id)).toBeNull();
-    expect(server.store.listHostPathLocks()).toEqual([]);
+    expect(server.pendingDecisions.get(card.id)?.contract_version).toBe(2);
 
-    // Survives full SQLite rebuild from disk
+    // Survives SQLite rebuild while waiting
     server.store.rebuildIndexFromDisk();
     const rebuilt = server.store.getTaskIndex(card.id);
-    expect(rebuilt?.status).toBe("queued");
+    expect(rebuilt?.status).toBe("waiting");
     expect(rebuilt?.contract_version).toBe(2);
     const rebuiltDetailRes = await server.app.request(
       new Request(`http://127.0.0.1/api/tasks/${card.id}`),
     );
     expect(rebuiltDetailRes.status).toBe(200);
     const rebuiltDetailJson = (await rebuiltDetailRes.json()) as {
-      state: { status: string; stage: string; contractVersion: number };
+      state: { status: string; contractVersion: number };
     };
-    expect(rebuiltDetailJson.state.stage).toBe("implement");
-    expect(rebuiltDetailJson.state.status).toBe("queued");
+    expect(rebuiltDetailJson.state.status).toBe("waiting");
+    expect(rebuiltDetailJson.state.contractVersion).toBe(2);
   });
 
   it("keeps project draft locked to git_worktree and strips hostTwoPhase fields during wb_plan(upsert_draft)", async () => {

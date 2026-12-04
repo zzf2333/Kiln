@@ -256,6 +256,25 @@ export function runArchitectureCheck(rootDir) {
     }
   }
 
+  // 6c. agent-no-auto-ignition (MCP and interactive chat paths may never enqueue or create tasks directly)
+  for (const rel of [
+    "packages/kernel/src/server/mcp-rpc.ts",
+    "packages/kernel/src/server/chat.ts",
+  ]) {
+    const full = path.join(rootDir, rel);
+    if (!fs.existsSync(full)) continue;
+    const code = stripComments(fs.readFileSync(full, "utf8"));
+    if (
+      /\b(onTaskQueued|commitTaskCardsBatch|commitSplitCards|supersedePendingDecisionForRework)\b|\.createTask\s*\(/.test(
+        code,
+      )
+    ) {
+      violations.push(
+        `[agent-no-auto-ignition] ${rel}: agent proposal path cannot reference scheduler ignition or card creation APIs`,
+      );
+    }
+  }
+
   // 7. version-parity
   const protoPkgPath = path.join(rootDir, "packages/protocol/package.json");
   if (fs.existsSync(protoPkgPath)) {

@@ -30,11 +30,6 @@ export {
   validateImageMagicBytes,
 } from "./attachments.js";
 export {
-  commitSplitCards,
-  type CommitSplitCardsDeps,
-  type CommitSplitCardsResult,
-} from "./split-commit.js";
-export {
   CAFFEINATE_BIN_PATH,
   CaffeinateController,
   type CaffeinateChildProcess,

@@ -9,7 +9,6 @@ import {
   RECEIPT_KINDS,
   RoleForbiddenErrorSchema,
   RunMetaSchema,
-  TaskCardSchema,
   WbAskDecisionInputSchema,
   WbGetContextInputSchema,
   WbListTasksInputSchema,
@@ -29,7 +28,6 @@ import {
   type RunTokenClaims,
   type SpaceConfig,
   type StageId,
-  type TaskAttachment,
   type TaskCard,
 } from "@kiln/protocol";
 import { InvalidStateTransitionError, TaskStateMachine, canTransition } from "../state/index.js";
@@ -44,7 +42,6 @@ import {
   type DerivedTaskState,
 } from "../store/index.js";
 import type { CaffeinateController } from "./caffeinate.js";
-import { copyDraftAttachmentsToTask, validateCommitAttachments } from "./attachments.js";
 import { resolveStagedHostMapping } from "./orchestrator.js";
 import { ServerHttpError, mapDomainError } from "./errors.js";
 import {
@@ -57,22 +54,11 @@ import {
   appendLedgerProposal,
   applyPendingDecisionUpdate,
   countRunningLeafTasks,
-  isApprovalGatePendingDecision,
-  isSafeReworkStage,
   PendingDecisionStore,
-  pickSafeReworkStage,
   readOptionalText,
   readTaskCardOptional,
-  resolveCardLimits,
-  supersedePendingDecisionForRework,
 } from "./pending-decisions.js";
 import { upsertDraftFromAgentPatch } from "./draft-upsert.js";
-import {
-  validateCommitContract,
-  validateCommitWorkflow,
-  validateCommitWorkspace,
-} from "./space-inspect.js";
-import { commitSplitCards } from "./split-commit.js";
 import type { SseHub } from "./sse.js";
 import { RunTokenAuthError, verifyRunToken } from "./token.js";
 
@@ -110,7 +96,6 @@ export interface McpRpcServerOptions {
   maxBodyBytes?: number;
   shutdownToken?: string;
   onShutdownRequested?: () => Promise<void> | void;
-  onTaskQueued?: (taskId: string) => void;
   onContractUpdated?: (taskId: string) => void;
   onDecisionRequested?: (taskId: string) => void;
   onTechnicalDecisionForAdvisor?: (
@@ -331,7 +316,6 @@ export class McpRpcServer {
   private readonly tokenSecret: string | Buffer;
   private readonly maxBodyBytes: number;
   private readonly onShutdownRequested: (() => Promise<void> | void) | undefined;
-  private readonly onTaskQueued: ((taskId: string) => void) | undefined;
   private readonly onContractUpdated: ((taskId: string) => void) | undefined;
   private readonly onDecisionRequested: ((taskId: string) => void) | undefined;
   private readonly onTechnicalDecisionForAdvisor:
@@ -359,7 +343,6 @@ export class McpRpcServer {
     this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.shutdownToken = options.shutdownToken;
     this.onShutdownRequested = options.onShutdownRequested;
-    this.onTaskQueued = options.onTaskQueued;
     this.onContractUpdated = options.onContractUpdated;
     this.onDecisionRequested = options.onDecisionRequested;
     this.onTechnicalDecisionForAdvisor = options.onTechnicalDecisionForAdvisor;
@@ -883,6 +866,16 @@ export class McpRpcServer {
           message: `Role "${claims.role}" is not allowed to call wb_plan(${rawMode})`,
         });
       }
+      if (rawMode === "commit_card" || rawMode === "commit_split_cards") {
+        throw new ServerHttpError(403, {
+          error: "human_confirmation_required",
+          code: "human_confirmation_required",
+          role: claims.role,
+          tool: "wb_plan",
+          mode: rawMode,
+          message: `Agents cannot call wb_plan(${rawMode}) directly. Save the draft with wb_plan(upsert_draft) and wait for human confirmation in the Kiln UI or CLI.`,
+        });
+      }
     }
     const input = WbPlanInputSchema.parse(rawBody);
     const now = new Date().toISOString();
@@ -916,148 +909,6 @@ export class McpRpcServer {
         };
       }
 
-      case "commit_card": {
-        if (claims.role !== "intake") {
-          throw new ServerHttpError(403, {
-            error: "role_forbidden",
-            code: "role_forbidden",
-            role: claims.role,
-            tool: "wb_plan",
-            mode: input.mode,
-            message: `Role "${claims.role}" is not allowed to call wb_plan(${input.mode})`,
-          });
-        }
-        assertSafeSegment(input.space, "space");
-        if (input.draft_id !== undefined) {
-          assertSafeSegment(input.draft_id, "draft_id");
-        }
-        validateCommitWorkspace(this.store, input.space, input.workspace_mode);
-        const roster = this.store.readEffectiveRosterConfig();
-        validateCommitWorkflow(input.workspace_mode, input.workflow, roster);
-
-        validateCommitContract(this.store, input.contract);
-
-        let taskId = `t-${randomUUID().slice(0, 8)}`;
-        while (
-          this.store.getTaskIndex(taskId) !== null ||
-          fs.existsSync(this.store.paths.cardYaml(taskId))
-        ) {
-          taskId = `t-${randomUUID().slice(0, 8)}`;
-        }
-
-        let created;
-        try {
-          let resolvedAttachments: TaskAttachment[] | undefined = input.attachments;
-          if (input.draft_id !== undefined) {
-            const copied = copyDraftAttachmentsToTask(
-              this.store,
-              input.draft_id,
-              taskId,
-              input.attachments,
-            );
-            if (copied.length > 0) {
-              resolvedAttachments = copied;
-            }
-          }
-          if (resolvedAttachments) {
-            validateCommitAttachments(resolvedAttachments, taskId);
-          }
-
-          const card = TaskCardSchema.parse({
-            schema_version: 1,
-            id: taskId,
-            title: input.title,
-            space: input.space,
-            priority: input.priority,
-            track: input.track,
-            workspace_mode: input.workspace_mode,
-            parent: input.parent,
-            depends_on: input.depends_on,
-            ...(input.workflow !== undefined ? { workflow: input.workflow } : {}),
-            ...(resolvedAttachments !== undefined ? { attachments: resolvedAttachments } : {}),
-            contract_version: 1,
-            contract: input.contract,
-            limits: resolveCardLimits(this.store, input.limits),
-            created_at: now,
-            updated_at: now,
-          });
-          validateCommitContract(this.store, card.contract);
-
-          const draftResearch =
-            input.draft_id !== undefined ? this.store.readDraftResearch(input.draft_id) : null;
-          created = this.stateMachine.createTask(card, input.brief_markdown);
-          if (draftResearch && draftResearch.trim().length > 0) {
-            this.store.writeTaskResearch(created.card.id, draftResearch);
-          }
-        } catch (err) {
-          this.store.deleteTaskOnRollback(taskId);
-          throw err;
-        }
-        if (input.draft_id !== undefined) {
-          this.store.deleteDraft(input.draft_id);
-        }
-        if (created.state.status === "waiting") {
-          const dec = this.pendingDecisions.ensureUpstreamCancelledDecision(created.card.id);
-          if (dec) {
-            this.sseHub.publish({
-              type: "decision.requested",
-              taskId: created.card.id,
-              priority: created.card.priority,
-              question: dec.question,
-            });
-          }
-        }
-        this.sseHub.publish({
-          type: "task.updated",
-          taskId: created.card.id,
-          patch: {
-            status: created.state.status,
-            priority: created.card.priority,
-            effectivePriority: created.effectivePriority,
-            contractVersion: created.card.contract_version,
-          },
-        });
-        if (created.state.status === "queued") {
-          this.onTaskQueued?.(created.card.id);
-        }
-
-        return {
-          ok: true,
-          mode: "commit_card",
-          card: created.card,
-          state: {
-            ...created.state,
-            effectivePriority: created.effectivePriority,
-          },
-        };
-      }
-
-      case "commit_split_cards": {
-        if (claims.role !== "intake") {
-          throw new ServerHttpError(403, {
-            error: "role_forbidden",
-            code: "role_forbidden",
-            role: claims.role,
-            tool: "wb_plan",
-            mode: input.mode,
-            message: `Role "${claims.role}" is not allowed to call wb_plan(${input.mode})`,
-          });
-        }
-        return {
-          ...commitSplitCards(
-            {
-              store: this.store,
-              stateMachine: this.stateMachine,
-              pendingDecisions: this.pendingDecisions,
-              sseHub: this.sseHub,
-              caffeinate: this.caffeinate,
-              ...(this.onTaskQueued !== undefined ? { onTaskQueued: this.onTaskQueued } : {}),
-            },
-            input,
-          ),
-        };
-      }
-
       case "update_contract": {
         assertSafeSegment(input.task_id, "task_id");
         if (
@@ -1075,8 +926,6 @@ export class McpRpcServer {
           card,
           this.store.readStateEvents(input.task_id),
         ).status;
-        const prevPending =
-          previousStatus === "waiting" ? this.pendingDecisions.get(input.task_id) : null;
         if (
           input.contract.accept_cmd !== undefined &&
           input.contract.accept_cmd !== card.contract.accept_cmd &&
@@ -1099,40 +948,13 @@ export class McpRpcServer {
           now,
         });
 
-        let finalState = updated.state;
-        let decisionSuperseded = false;
+        const finalState = updated.state;
         if (updated.state.status === "waiting") {
           const rebound = this.pendingDecisions.rebindContractVersion(
             input.task_id,
             updated.newVersion,
           );
-          const pendingTarget = prevPending ?? rebound;
-          const reworkStage = pickSafeReworkStage(input.affected_stages);
-          if (
-            previousStatus === "waiting" &&
-            isApprovalGatePendingDecision(pendingTarget) &&
-            reworkStage !== null
-          ) {
-            const superseded = supersedePendingDecisionForRework(
-              {
-                store: this.store,
-                stateMachine: this.stateMachine,
-                pendingDecisions: this.pendingDecisions,
-                sseHub: this.sseHub,
-                caffeinate: this.caffeinate,
-              },
-              {
-                taskId: input.task_id,
-                targetStage: reworkStage,
-                rationale: input.rationale,
-                now,
-              },
-            );
-            if (superseded.resolved) {
-              finalState = superseded.state;
-              decisionSuperseded = true;
-            }
-          } else if (previousStatus !== "waiting" && rebound) {
+          if (previousStatus !== "waiting" && rebound) {
             this.sseHub.publish({
               type: "decision.requested",
               taskId: input.task_id,
@@ -1152,9 +974,6 @@ export class McpRpcServer {
             contractVersion: updated.newVersion,
           },
         });
-        if (decisionSuperseded && finalState.status === "queued") {
-          this.onTaskQueued?.(input.task_id);
-        }
         this.onContractUpdated?.(input.task_id);
 
         return {
@@ -1166,7 +985,7 @@ export class McpRpcServer {
           contractVersion: updated.newVersion,
           archivedReceipts: updated.archivedReceipts,
           rationale: input.rationale,
-          decisionResolved: decisionSuperseded,
+          decisionResolved: false,
         };
       }
 
@@ -1215,37 +1034,6 @@ export class McpRpcServer {
           },
         );
 
-        let decisionResolved = false;
-        let resolvedState: DerivedTaskState | undefined;
-        if (input.auto_resume === true) {
-          const chosen =
-            updated.decision.options.find((opt) => opt.recommended) ?? updated.decision.options[0];
-          if (chosen && chosen.action === "resume" && isSafeReworkStage(chosen.target_stage)) {
-            const superseded = supersedePendingDecisionForRework(
-              {
-                store: this.store,
-                stateMachine: this.stateMachine,
-                pendingDecisions: this.pendingDecisions,
-                sseHub: this.sseHub,
-                caffeinate: this.caffeinate,
-              },
-              {
-                taskId: input.task_id,
-                targetStage: chosen.target_stage,
-                rationale: input.resolution_summary?.trim() || chosen.label,
-                now,
-              },
-            );
-            if (superseded.resolved) {
-              decisionResolved = true;
-              resolvedState = superseded.state;
-              if (superseded.state.status === "queued") {
-                this.onTaskQueued?.(input.task_id);
-              }
-            }
-          }
-        }
-
         return {
           ok: true,
           mode: "update_decision",
@@ -1253,8 +1041,7 @@ export class McpRpcServer {
           decisionId: updated.decision.id,
           maxTokensUpdated: updated.maxTokensUpdated,
           maxTokens: updated.card.limits.max_tokens,
-          decisionResolved,
-          ...(resolvedState ? { status: resolvedState.status, stage: resolvedState.stage } : {}),
+          decisionResolved: false,
         };
       }
     }

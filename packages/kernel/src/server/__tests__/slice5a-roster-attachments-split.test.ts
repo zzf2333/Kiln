@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   MAX_ATTACHMENT_BYTES,
   RosterConfigSchema,
-  TaskCardSchema,
   createDefaultBuiltinRosterMetadata,
   type BackendCapabilities,
   type RoleId,
@@ -760,7 +759,7 @@ process.stdin.on("data", (c) => {
     }
   });
 
-  it("commits split cards DAG atomically via HTTP & MCP wb_plan and rolls back all cards on failure", async () => {
+  it("blocks removed split-cards HTTP endpoint and MCP commit_split_cards while allowing single-task HTTP draft commit", async () => {
     const root = makeTempDir("kiln-split-");
     tempDirs.push(root);
     const kilnHome = path.join(root, "kiln-home");
@@ -778,7 +777,7 @@ process.stdin.on("data", (c) => {
       new Request("http://127.0.0.1/api/drafts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: "d-split", space: "local", title: "Split epic" }),
+        body: JSON.stringify({ id: "d-split", space: "local", title: "Single task epic" }),
       }),
     );
     await server.app.request(
@@ -793,100 +792,19 @@ process.stdin.on("data", (c) => {
       }),
     );
 
-    // 1. Partial failure rollback: card 2 uses git_worktree in unconfigured "local" space -> MUST roll back cleanly
-    const failSplit = await server.app.request(
+    // 1. Removed HTTP /commit-split endpoint returns 404
+    const removedSplit = await server.app.request(
       new Request("http://127.0.0.1/api/drafts/d-split/commit-split", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cards: [
-            {
-              temp_id: "s1",
-              title: "Valid Card 1",
-              space: "local",
-              workspace_mode: "scratch_dir",
-              depends_on_temp_ids: [],
-              contract: makeContract(["a.txt"]),
-              brief_markdown: "Slice 1",
-            },
-            {
-              temp_id: "s2",
-              title: "Invalid Card 2",
-              space: "local",
-              workspace_mode: "git_worktree",
-              depends_on_temp_ids: ["s1"],
-              contract: makeContract(["b.txt"]),
-              brief_markdown: "Slice 2",
-            },
-          ],
-        }),
+        body: JSON.stringify({ cards: [] }),
       }),
     );
-    expect(failSplit.status).toBe(400);
+    expect(removedSplit.status).toBe(404);
     expect(server.store.listTasks()).toHaveLength(0);
     expect(server.store.readDraft("d-split")).not.toBeNull();
 
-    // 2. Valid 3-card DAG commit via HTTP POST /api/drafts/:id/commit-split (out-of-order input to test topo sort)
-    const okSplit = await server.app.request(
-      new Request("http://127.0.0.1/api/drafts/d-split/commit-split", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cards: [
-            {
-              temp_id: "c3",
-              title: "Slice 3",
-              space: "local",
-              workspace_mode: "scratch_dir",
-              depends_on_temp_ids: [" c2 "],
-              attachments: [],
-              contract: makeContract(["c3.txt"]),
-              brief_markdown: "Slice 3",
-            },
-            {
-              temp_id: "c1",
-              title: "Slice 1",
-              space: "local",
-              workspace_mode: "scratch_dir",
-              depends_on_temp_ids: [],
-              contract: makeContract(["c1.txt"]),
-              brief_markdown: "Slice 1",
-            },
-            {
-              temp_id: " c2 ",
-              title: "Slice 2",
-              space: "local",
-              workspace_mode: "scratch_dir",
-              depends_on_temp_ids: ["c1"],
-              contract: makeContract(["c2.txt"]),
-              brief_markdown: "Slice 2",
-            },
-          ],
-        }),
-      }),
-    );
-    expect(okSplit.status).toBe(201);
-    const splitJson = (await okSplit.json()) as {
-      ok: boolean;
-      tempIdToTaskId: Record<string, string>;
-      cards: Array<{ id: string; depends_on: string[]; attachments?: Array<{ rel_path: string }> }>;
-    };
-    expect(splitJson.ok).toBe(true);
-    expect(splitJson.cards.map((c) => c.id)).toEqual([
-      splitJson.tempIdToTaskId.c1,
-      splitJson.tempIdToTaskId.c2,
-      splitJson.tempIdToTaskId.c3,
-    ]);
-    expect(splitJson.cards[1]!.depends_on).toEqual([splitJson.tempIdToTaskId.c1]);
-    expect(splitJson.cards[2]!.depends_on).toEqual([splitJson.tempIdToTaskId.c2]);
-    // Attachment copied to cards without explicit attachments: [], omitted when attachments: []
-    expect(splitJson.cards[0]!.attachments?.[0]?.rel_path).toMatch(
-      new RegExp(`^tasks/${splitJson.tempIdToTaskId.c1}/attachments/`),
-    );
-    expect(splitJson.cards[2]!.attachments).toBeUndefined();
-    expect(server.store.readDraft("d-split")).toBeNull();
-
-    // 3. Also verify MCP wb_plan(mode: "commit_split_cards") creates split cards via McpRpcServer
+    // 2. MCP wb_plan(mode: "commit_split_cards") returns 403 human_confirmation_required
     const token = server.issueRunToken({
       taskId: "t-intake",
       runId: "r-intake",
@@ -899,37 +817,36 @@ process.stdin.on("data", (c) => {
       headers: { authorization: `Bearer ${token}` },
       rawBody: JSON.stringify({
         mode: "commit_split_cards",
-        cards: [
-          {
-            temp_id: "m1",
-            title: "MCP Slice 1",
-            space: "local",
-            workspace_mode: "scratch_dir",
-            depends_on_temp_ids: [],
-            contract: makeContract(["m1.txt"]),
-            brief_markdown: "M1",
-          },
-          {
-            temp_id: "m2",
-            title: "MCP Slice 2",
-            space: "local",
-            workspace_mode: "scratch_dir",
-            depends_on_temp_ids: ["m1"],
-            contract: makeContract(["m2.txt"]),
-            brief_markdown: "M2",
-          },
-        ],
+        cards: [],
       }),
     });
-    expect(mcpRes.status).toBe(200);
-    const mcpBody = mcpRes.body as {
-      ok: boolean;
-      mode: string;
-      tempIdToTaskId: Record<string, string>;
+    expect(mcpRes.status).toBe(403);
+    expect((mcpRes.body as { error?: string }).error).toBe("human_confirmation_required");
+    expect(server.store.listTasks()).toHaveLength(0);
+
+    // 3. Human single-task commit via HTTP POST /api/drafts/:id/commit succeeds and copies attachment
+    const singleCommit = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-split/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Single Card",
+          space: "local",
+          workspace_mode: "scratch_dir",
+          contract: makeContract(["single.txt"]),
+          brief_markdown: "Single task brief",
+        }),
+      }),
+    );
+    expect(singleCommit.status).toBe(201);
+    const committedJson = (await singleCommit.json()) as {
+      card: { id: string; attachments?: Array<{ rel_path: string }> };
     };
-    expect(mcpBody.mode).toBe("commit_split_cards");
-    const m2Card = TaskCardSchema.parse(server.store.readTaskCard(mcpBody.tempIdToTaskId.m2!));
-    expect(m2Card.depends_on).toEqual([mcpBody.tempIdToTaskId.m1]);
+    expect(committedJson.card.attachments?.[0]?.rel_path).toMatch(
+      new RegExp(`^tasks/${committedJson.card.id}/attachments/`),
+    );
+    expect(server.store.listTasks()).toHaveLength(1);
+    expect(server.store.readDraft("d-split")).toBeNull();
   });
 
   it("injects enabled roster pool (omitting disabled roles & marking cooldown) plus draft attachments into intake prompt", async () => {
@@ -1092,7 +1009,7 @@ process.stdin.on("data", (c) => {
     );
     await server.start();
 
-    // 1. Verify forged attachment rel_path in wb_plan(commit_card) is rejected 400
+    // 1. Verify wb_plan(commit_card) is rejected 403 human_confirmation_required even for intake
     const intakeTok = server.issueRunToken({
       taskId: "t-intake",
       runId: "r-intake",
@@ -1105,26 +1022,15 @@ process.stdin.on("data", (c) => {
       headers: { authorization: `Bearer ${intakeTok}` },
       rawBody: JSON.stringify({
         mode: "commit_card",
-        title: "Forged attachment card",
+        title: "Forbidden card",
         space: "demo",
         workspace_mode: "git_worktree",
-        attachments: [
-          {
-            id: "att-forged",
-            filename: "x.png",
-            mime_type: "image/png",
-            size_bytes: 68,
-            sha256: "a".repeat(64),
-            rel_path: "drafts/other/attachments/x.png",
-            added_at: new Date().toISOString(),
-          },
-        ],
         contract: makeContract(),
         brief_markdown: "# Brief",
       }),
     });
-    expect(forgedRes.status).toBe(400);
-    expect((forgedRes.body as { error?: string }).error).toBe("invalid_attachment_path");
+    expect(forgedRes.status).toBe(403);
+    expect((forgedRes.body as { error?: string }).error).toBe("human_confirmation_required");
 
     // 2. Verify research-stage workspace mutation halts in waiting with advisor_workspace_mutation
     const commitRes = await server.app.request(

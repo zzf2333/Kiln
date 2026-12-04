@@ -1078,47 +1078,10 @@ describe("@kiln/web Slice 6b DetailView & IntakeView", () => {
     ]);
   });
 
-  it("validates Split-Cards DAG cycles and submits atomic batch via commit-split", async () => {
-    const now = "2026-11-23T12:30:00.000Z";
-    let splitCommitBody: Record<string, unknown> | null = null;
-
-    fetchMock.mockImplementation(async (url, init) => {
+  it("enforces single-task intake UI without split-cards DAG controls", async () => {
+    fetchMock.mockImplementation(async (url) => {
       if (url === "/api/bootstrap") {
         return jsonResponse(makeRosterBootstrap());
-      }
-      if (url === "/api/drafts" && init?.method === "POST") {
-        return jsonResponse(
-          {
-            ok: true,
-            draft: {
-              schema_version: 1,
-              id: "d-split-1",
-              title: "拆卡测试",
-              space: "kiln",
-              priority: "P2",
-              track: "L2",
-              workspace_mode: "git_worktree",
-              depends_on: [],
-              contract: {},
-              created_at: now,
-              updated_at: now,
-            },
-          },
-          201,
-        );
-      }
-      if (url === "/api/drafts/d-split-1/commit-split" && init?.method === "POST") {
-        splitCommitBody = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
-        return jsonResponse(
-          {
-            ok: true,
-            mode: "commit_split_cards",
-            tempIdToTaskId: { s1: "t-201", s2: "t-202" },
-            cards: [{ id: "t-201" }, { id: "t-202" }],
-            states: [],
-          },
-          201,
-        );
       }
       return jsonResponse({});
     });
@@ -1129,46 +1092,16 @@ describe("@kiln/web Slice 6b DetailView & IntakeView", () => {
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: /立项设置/ })).toBeTruthy();
     });
+    expect(screen.queryByRole("button", { name: /评估拆分/ })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /立项设置/ }));
-    fireEvent.change(screen.getByLabelText("标题"), {
-      target: { value: "拆卡闭环需求" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: /拆分为多卡 DAG/ }));
-    const dagPanel = screen.getByLabelText("多卡拆片 DAG 预览");
-    expect(document.body.querySelectorAll("select")).toHaveLength(0);
-    expect(within(dagPanel).getByLabelText("拓扑执行顺序")).toBeTruthy();
-
-    // Introduce cycle: s1 depends on s2 while s2 already depends on s1
-    const s1Deps = within(dagPanel).getByRole("group", { name: "切片 s1 前置依赖" });
-    fireEvent.click(within(s1Deps).getByRole("button", { name: "s2" }));
-
-    expect(within(dagPanel).getByText(/DAG 依赖校验失败/)).toBeTruthy();
-    const batchBtn = within(dagPanel).getByRole("button", {
-      name: "批量立项（2 张卡）",
-    }) as HTMLButtonElement;
-    expect(batchBtn.disabled).toBe(true);
-
-    // Break cycle
-    fireEvent.click(within(s1Deps).getByRole("button", { name: "s2" }));
-    expect(batchBtn.disabled).toBe(false);
-
-    fireEvent.click(batchBtn);
-    await waitFor(() => {
-      expect(splitCommitBody).not.toBeNull();
-    });
-    const sentCards = splitCommitBody!.cards as Array<{
-      temp_id: string;
-      depends_on_temp_ids: string[];
-    }>;
-    expect(sentCards).toHaveLength(2);
-    expect(sentCards[1]!.depends_on_temp_ids).toEqual(["s1"]);
+    expect(screen.queryByRole("button", { name: /拆分为多卡 DAG/ })).toBeNull();
+    expect(screen.queryByLabelText("多卡拆片 DAG 预览")).toBeNull();
+    expect(document.getElementById("btnCreateTask")).toBeTruthy();
   });
 
-  it("normalizes partial kiln-split-cards from PM reply, preserves partial attachment upload success, blocks oversized files, hides blank PLAN.md, and guards DeliverPrModal", async () => {
+  it("strips stray kiln-split-cards from PM reply, preserves partial attachment upload success, blocks oversized files, hides blank PLAN.md, and guards DeliverPrModal", async () => {
     const now = new Date().toISOString();
     let guardStatus: "running" | "paused" = "running";
-    let splitBody: Record<string, unknown> | null = null;
     let uploadSeq = 0;
 
     fetchMock.mockImplementation(async (url, init) => {
@@ -1344,29 +1277,28 @@ describe("@kiln/web Slice 6b DetailView & IntakeView", () => {
         );
       }
       if (url === "/api/drafts/d-partial-1/chat" && init?.method === "POST") {
+        const pmText =
+          "已为您整理为单卡方案：\n```kiln-split-cards\n" +
+          JSON.stringify([
+            {
+              temp_id: "a1",
+              title: "契约卡片",
+              workflow: { schema_version: 1, preset: "custom", steps: [] },
+            },
+            {
+              temp_id: "a2",
+              title: "实现卡片",
+              depends_on_temp_ids: ["a1"],
+              contract: { end: "接口联调完成" },
+            },
+          ]) +
+          "\n```";
         return jsonResponse({
           ok: true,
-          reply: {
-            text:
-              "已为您拆分两张卡：\n```kiln-split-cards\n" +
-              JSON.stringify([
-                {
-                  temp_id: "a1",
-                  title: "契约卡片",
-                  workflow: { schema_version: 1, preset: "custom", steps: [] },
-                },
-                {
-                  temp_id: "a2",
-                  title: "实现卡片",
-                  depends_on_temp_ids: ["a1"],
-                  contract: { end: "接口联调完成" },
-                },
-              ]) +
-              "\n```",
-          },
+          reply: { text: pmText },
           messages: [
             { role: "user", text: "拆一下", at: now },
-            { role: "agent", text: "ok", at: now },
+            { role: "agent", text: pmText, at: now },
           ],
           draft: {
             schema_version: 1,
@@ -1399,10 +1331,6 @@ describe("@kiln/web Slice 6b DetailView & IntakeView", () => {
           branch: "kiln/t-s6b-guard",
           baseBranch: "main",
         });
-      }
-      if (url === "/api/drafts/d-partial-1/commit-split" && init?.method === "POST") {
-        splitBody = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
-        return jsonResponse({ ok: true, cards: [{ id: "t-a1" }, { id: "t-a2" }], states: [] }, 201);
       }
       return jsonResponse({});
     });
@@ -1462,37 +1390,20 @@ describe("@kiln/web Slice 6b DetailView & IntakeView", () => {
     });
     expect(uploadSeq).toBe(2);
 
-    // 3. PM reply with minimal kiln-split-cards fields normalizes cleanly & commits valid split cards
+    // 3. Stray kiln-split-cards fence in PM reply is stripped cleanly and keeps single-task commit enabled
     fireEvent.change(document.getElementById("chatIn")!, {
-      target: { value: "帮我拆成两张卡" },
+      target: { value: "帮我整理成单卡方案" },
     });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /查看拆卡 DAG/ })).toBeTruthy();
+      expect(screen.getByText(/已为您整理为单卡方案/)).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: /查看拆卡 DAG/ }));
-    const dagPanel = screen.getByLabelText("多卡拆片 DAG 预览");
-    fireEvent.click(within(dagPanel).getByRole("button", { name: "批量立项（2 张卡）" }));
-    await waitFor(() => {
-      expect(splitBody).not.toBeNull();
-    });
-    const normalized = splitBody!.cards as Array<{
-      temp_id: string;
-      space: string;
-      workspace_mode: string;
-      depends_on_temp_ids: string[];
-      workflow?: { steps: unknown[] };
-      contract: { end: string; accept_files_hash: string; scope: string[] };
-      brief_markdown: string;
-    }>;
-    expect(normalized).toHaveLength(2);
-    expect(normalized[0]!.space).toBe("kiln");
-    expect(normalized[0]!.workspace_mode).toBe("git_worktree");
-    expect(normalized[0]!.depends_on_temp_ids).toEqual([]);
-    expect((normalized[0]!.workflow?.steps ?? []).length).toBeGreaterThan(0);
-    expect(normalized[0]!.contract.accept_files_hash).toBe("pending");
-    expect(normalized[1]!.depends_on_temp_ids).toEqual(["a1"]);
-    expect(normalized[1]!.contract.end).toBe("接口联调完成");
+    expect(screen.queryByText(/kiln-split-cards/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /查看拆卡 DAG/ })).toBeNull();
+    expect(screen.queryByLabelText("多卡拆片 DAG 预览")).toBeNull();
+    const createBtn = document.getElementById("btnCreateTask") as HTMLButtonElement | null;
+    expect(createBtn).toBeTruthy();
+    expect(createBtn!.disabled).toBe(false);
   });
 
   it("blocks chat Enter/send, /new, and commit actions while attachment upload is in flight", async () => {

@@ -59,12 +59,8 @@ import { discoverMcpServers, discoverSkills } from "./extensions.js";
 import {
   applyPendingDecisionUpdate,
   countRunningLeafTasks,
-  isApprovalGatePendingDecision,
-  isSafeReworkStage,
   PendingDecisionStore,
-  pickSafeReworkStage,
   readOptionalText,
-  supersedePendingDecisionForRework,
 } from "./pending-decisions.js";
 import type { LiveRateTracker } from "./rate-tracker.js";
 import type { SseHub } from "./sse.js";
@@ -131,7 +127,6 @@ const NonMcpDecisionPatchSchema = z.object({
   options: z.array(DecisionOptionSchema).min(1),
   resolution_summary: optionalTrimmedString,
   max_tokens: z.number().int().min(50_000).max(50_000_000).optional(),
-  auto_resume: z.boolean().optional(),
 });
 
 const OPTION_KEYS_POOL = ["A", "B", "C", "D", "E", "F"] as const;
@@ -805,7 +800,6 @@ export interface KilnChatEngineOptions {
   mcpServerCommand?: McpCommandSpec;
   chatResponder?: ChatResponder;
   onContractUpdated?: (taskId: string) => void;
-  onTaskQueued?: (taskId: string) => void;
   extensionsHomeDir?: string;
 }
 
@@ -837,7 +831,6 @@ export class KilnChatEngine {
   private readonly mcpServerCommand: McpCommandSpec;
   private readonly chatResponder: ChatResponder | undefined;
   private readonly onContractUpdated: ((taskId: string) => void) | undefined;
-  private readonly onTaskQueued: ((taskId: string) => void) | undefined;
   private readonly extensionsHomeDir: string | undefined;
   private readonly locks = new Map<string, Promise<unknown>>();
 
@@ -855,7 +848,6 @@ export class KilnChatEngine {
     this.mcpServerCommand = resolveMcpServerCommand(options.mcpServerCommand);
     this.chatResponder = options.chatResponder;
     this.onContractUpdated = options.onContractUpdated;
-    this.onTaskQueued = options.onTaskQueued;
     this.extensionsHomeDir = options.extensionsHomeDir;
   }
 
@@ -900,9 +892,6 @@ export class KilnChatEngine {
       }
       if (name === "fill") {
         return `请检查并自动推导补全当前立项单中缺失的标题、交付终点、验收命令、可改范围及前置依赖等字段。${extra}`;
-      }
-      if (name === "split") {
-        return `请评估当前需求的复杂度与工作量，并给出建议的垂直 MVP 切片拆分方案（每片可独立交付与验收），说明推荐先落哪一片；在用户尚未确认建卡前，请同步在回复末尾附带 \`\`\`kiln-split-cards\` JSON 块（包含每张卡片的 \`temp_id\`、\`title\`、\`depends_on_temp_ids\` 与独立 \`contract.scope\` 等）以同步右侧多卡 DAG 预览。${extra}`;
       }
     } else {
       if (name === "summary") {
@@ -1550,8 +1539,6 @@ export class KilnChatEngine {
         card,
         this.store.readStateEvents(params.safeTaskId),
       ).status;
-      const prevPending =
-        previousStatus === "waiting" ? this.pendingDecisions.get(params.safeTaskId) : null;
       if (previousStatus === "done" || previousStatus === "cancelled") {
         return {
           applied: false,
@@ -1583,40 +1570,13 @@ export class KilnChatEngine {
         now,
       });
 
-      let finalState = updated.state;
-      let decisionSuperseded = false;
+      const finalState = updated.state;
       if (updated.state.status === "waiting") {
         const rebound = this.pendingDecisions.rebindContractVersion(
           params.safeTaskId,
           updated.newVersion,
         );
-        const pendingTarget = prevPending ?? rebound;
-        const reworkStage = pickSafeReworkStage(patch.affected_stages);
-        if (
-          previousStatus === "waiting" &&
-          isApprovalGatePendingDecision(pendingTarget) &&
-          reworkStage !== null
-        ) {
-          const superseded = supersedePendingDecisionForRework(
-            {
-              store: this.store,
-              stateMachine: this.stateMachine,
-              pendingDecisions: this.pendingDecisions,
-              ...(this.sseHub ? { sseHub: this.sseHub } : {}),
-              ...(this.caffeinate ? { caffeinate: this.caffeinate } : {}),
-            },
-            {
-              taskId: params.safeTaskId,
-              targetStage: reworkStage,
-              rationale: patch.rationale,
-              now,
-            },
-          );
-          if (superseded.resolved) {
-            finalState = superseded.state;
-            decisionSuperseded = true;
-          }
-        } else if (previousStatus !== "waiting" && rebound) {
+        if (previousStatus !== "waiting" && rebound) {
           this.sseHub?.publish({
             type: "decision.requested",
             taskId: params.safeTaskId,
@@ -1637,16 +1597,11 @@ export class KilnChatEngine {
           contractVersion: updated.newVersion,
         },
       });
-      if (decisionSuperseded && finalState.status === "queued") {
-        this.onTaskQueued?.(params.safeTaskId);
-      }
       this.onContractUpdated?.(params.safeTaskId);
 
       return {
         applied: true,
-        message: decisionSuperseded
-          ? `contract_patch · 契约已升至 v${updated.newVersion}，旧拍板已自动作废并唤醒原任务重跑（${patch.rationale}）`
-          : `contract_patch · 契约已升至 v${updated.newVersion}（${patch.rationale}）`,
+        message: `contract_patch · 契约已升至 v${updated.newVersion}（${patch.rationale}）`,
       };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -1688,35 +1643,6 @@ export class KilnChatEngine {
           ...(patch.max_tokens !== undefined ? { maxTokens: patch.max_tokens } : {}),
         },
       );
-      if (patch.auto_resume === true && this.stateMachine) {
-        const chosen =
-          updated.decision.options.find((opt) => opt.recommended) ?? updated.decision.options[0];
-        if (chosen && chosen.action === "resume" && isSafeReworkStage(chosen.target_stage)) {
-          const superseded = supersedePendingDecisionForRework(
-            {
-              store: this.store,
-              stateMachine: this.stateMachine,
-              pendingDecisions: this.pendingDecisions,
-              ...(this.sseHub ? { sseHub: this.sseHub } : {}),
-              ...(this.caffeinate ? { caffeinate: this.caffeinate } : {}),
-            },
-            {
-              taskId: params.safeTaskId,
-              targetStage: chosen.target_stage,
-              rationale: patch.resolution_summary?.trim() || chosen.label,
-            },
-          );
-          if (superseded.resolved) {
-            if (superseded.state.status === "queued") {
-              this.onTaskQueued?.(params.safeTaskId);
-            }
-            return {
-              applied: true,
-              message: `decision_patch · 已按讨论定案自动作废旧拍板并退回「${chosen.target_stage}」重跑原任务`,
-            };
-          }
-        }
-      }
       return {
         applied: true,
         message: updated.maxTokensUpdated
@@ -1829,7 +1755,7 @@ export class KilnChatEngine {
     const pmWorkflowProtocol = [
       `你的职责是 Kiln 的产品经理与技术立项架构师（intake）：将用户的原始想法打磨为清晰、无歧义、可执行的产品设计方案（BRIEF.md）与工程契约，并将确认后的方案无损传递给下游执行角色。`,
       `核心工作方法（四步协议 + D25/D26 规则）：`,
-      `1. **三档自适应对话节奏（D26）**：明确小活 0–1 轮直接推导并补齐完整字段供一语发车；有边界盲区 1–2 轮给出带「推荐」与代价的结构化分叉选项；模糊或较大需求围绕《产品方案 (BRIEF.md)》收敛；需求过大时主动拆出 2–12 张带 \`depends_on_temp_ids\` 依赖关系的垂直切片（提案阶段在回复末尾附 \`\`\`kiln-split-cards\\n{"cards":[...]}\\n\`\`\` 同步右侧多卡 DAG 面板，待用户确认后再调用 \`wb_plan(mode: "commit_split_cards")\`）。`,
+      `1. **三档自适应对话节奏（D26）**：明确小活 0–1 轮直接推导并补齐完整字段供用户确认建卡；有边界盲区 1–2 轮给出带「推荐」与代价的结构化分叉选项；模糊或较大需求围绕《产品方案 (BRIEF.md)》收敛。**1 个需求始终只对应 1 张任务卡**，严禁把需求拆成多张独立任务卡；复杂需求在同一张任务卡内通过 \`workflow\` 编排多阶段、多 Agent 协作，并在同一份 \`BRIEF.md\` 中分阶段列出施工规划。`,
       `2. **先查侦察简报、账本与常备阵容（D25）**：若上方已提供前置侦察简报（RESEARCH.md）则优先直接采用；否则在项目仓库只读核查关键源码、脚本与空间账本（ledger）。结合下方「当前待命 Agent 阵容池」的角色定位、档位（tier）、特性（traits）、权限（perm）与冷却状态，只点将本任务真正需要的角色（设计了不必全上，在 \`workflow.steps[].roster_role\` 与 \`rationale\` 及 \`workflow.pm_rationale\` 说明排兵理由；严禁将 \`read_only\` 角色点将到 \`implement\`）。`,
       `3. **清晰目标与明确不做什么（non_goals）**：只聚焦产品目标、规则、外部行为与范围边界，显式锁定 \`contract.non_goals\`；若存在关键分歧在 \`open_questions\` 维护待决事项（确认后置空 []）。`,
       `4. **L1 / L2 自适应探索深度**：`,
@@ -1890,7 +1816,7 @@ export class KilnChatEngine {
       ? `\n- 当前空间推荐默认蓝图（历史调优沉淀）：\`${spaceConfig.default_workflow_preset}\``
       : "";
     const protocolInstruction = mcpEnabled
-      ? `你拥有 kiln-mcp 工具权限（wb_list_tasks, wb_read_ledger, wb_plan）：每轮确认或更新方案后必须立即调用 wb_plan(mode: "upsert_draft", draft_id: "${draft.id}") 将 title、priority、track、workflow_preset、pm_rationale、contract（goal/end/accept_cmd/scope/non_goals/deliver）、depends_on、open_questions 与完整 brief_markdown 写入草稿与 BRIEF.md（若遇工具异常，必须在回复末尾附 \`\`\`kiln-draft-patch\\n{...}\\n\`\`\` JSON 块回填）；**严禁要求用户手动复制填入右侧「编辑原文」**；拆多卡确认后调 wb_plan(mode: "commit_split_cards")。`
+      ? `你拥有 kiln-mcp 工具权限（wb_list_tasks, wb_read_ledger, wb_plan）：每轮确认或更新方案后必须立即调用 wb_plan(mode: "upsert_draft", draft_id: "${draft.id}") 将 title、priority、track、workflow_preset、pm_rationale、contract（goal/end/accept_cmd/scope/non_goals/deliver）、depends_on、open_questions 与完整 brief_markdown 写入草稿与 BRIEF.md（若遇工具异常，必须在回复末尾附 \`\`\`kiln-draft-patch\\n{...}\\n\`\`\` JSON 块回填）；**严禁要求用户手动复制填入右侧「编辑原文」**。`
       : `当前运行在无 MCP 模式（空间/任务/账本/阵容已注入上下文）：凡确认或变更字段与方案，必须在回复末尾附 \`\`\`kiln-draft-patch\\n{...}\\n\`\`\` JSON 块（含 title, priority, track, workflow_preset, workflow, pm_rationale, workspace_mode, depends_on, open_questions, brief_markdown, contract:{goal,end,accept_cmd,scope,non_goals,deliver}；严禁改 space、私自建卡或要求用户手动复制填入右侧编辑器），系统会自动剥离并同步右侧面板。`;
 
     return [
@@ -1954,11 +1880,11 @@ export class KilnChatEngine {
       ? [
           `可使用 wb_get_context / wb_list_tasks / wb_read_ledger / wb_plan(mode: "update_contract") / wb_plan(mode: "update_decision")。`,
           `你当前处于任务工作区目录（cwd=${cwd}，若为 host_scoped 可直接只读查看 \`staged/\` 下的暂存清单与脚本），**严禁创建新任务或修改文件**。`,
-          `一旦分析出新方案、收敛了用户诉求或需要把「当前默认待决选项」替换为具体执行方案，**必须立刻调用 \`wb_plan({ mode: "update_decision", task_id: "${card.id}", question, options, resolution_summary, max_tokens?, auto_resume? })\`** 同步更新右侧「需要你决定」卡片；若用户在对话中已明确决定**修改契约**或**按新方向退回 \`implement | plan | research\` 重做**，请调用 \`update_contract\` 或在 \`update_decision\` 中设置 \`auto_resume: true\`，系统会自动作废旧拍板并直接唤醒原任务重跑（涉及宿主机落盘/合并交付 \`deliver\`、\`finish\`、\`cancel\` 时**严禁**设 \`auto_resume: true\`，必须留待用户人工点击确认）。`,
+          `一旦分析出新方案、收敛了用户诉求或需要把「当前默认待决选项」替换为具体执行方案，**必须立刻调用 \`wb_plan({ mode: "update_decision", task_id: "${card.id}", question, options, resolution_summary, max_tokens? })\`** 同步更新右侧「需要你决定」卡片；所有恢复执行、契约改动、宿主机落盘与交付必须留待用户点击右侧确认按钮触发，严禁替用户自动恢复运行。`,
         ].join("\n")
       : [
           `当前对话运行在无 MCP 模式（cwd=${cwd}），请仅做只读分析与方案讨论，严禁直接修改文件或创建新任务。`,
-          `当提出可具体落地的方案或收敛了用户选择时，请在回复末尾附一个 \`\`\`kiln-decision-patch\\n{"question": "...", "options": [{"id": "opt-1", "label": "...", "action": "resume", "target_stage": "implement", "recommended": true}], "resolution_summary": "给下一阶段的具体执行指令", "max_tokens": 500000, "auto_resume": false}\\n\`\`\` JSON 代码块同步更新右侧「需要你决定」卡片；仅当用户明确决定退回 \`implement | plan | research\` 重做时可设 \`"auto_resume": true\`（对 \`deliver\` 写宿主机/合并无效）。`,
+          `当提出可具体落地的方案或收敛了用户选择时，请在回复末尾附一个 \`\`\`kiln-decision-patch\\n{"question": "...", "options": [{"id": "opt-1", "label": "...", "action": "resume", "target_stage": "implement", "recommended": true}], "resolution_summary": "给下一阶段的具体执行指令", "max_tokens": 500000}\\n\`\`\` JSON 代码块同步更新右侧「需要你决定」卡片，待用户人工点击确认后继续执行。`,
           `仅当用户明确要求修改当前任务契约（goal、end、scope 或 accept_cmd）时，才另附 \`\`\`kiln-contract-patch\\n{...}\\n\`\`\` 代码块（含 affected_stages、rationale 与 contract 变更字段；若改 accept_cmd 须同步提供新 accept_files_hash）。`,
         ].join("\n");
 

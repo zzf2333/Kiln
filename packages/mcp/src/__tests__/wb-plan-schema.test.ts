@@ -74,10 +74,11 @@ describe("wb_plan host-compatible flat schema & ergonomic upsert_draft", () => {
       "rationale",
       "question",
       "options",
-      "cards",
     ]) {
       expect(props).toHaveProperty(expectedKey);
     }
+    expect(props).not.toHaveProperty("cards");
+    expect(props).not.toHaveProperty("auto_resume");
   });
 
   it("normalizes workflow_preset, pm_rationale, and string/multiline contract lists in wb_plan(upsert_draft)", async () => {

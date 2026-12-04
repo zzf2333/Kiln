@@ -62,7 +62,7 @@ const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
     "Read-only list of tasks and associated space configurations, optionally filtered by space or status.",
   wb_read_ledger: "Read long-term engineering constraint entries from the space ledger.",
   wb_plan:
-    "Create or update a task draft (upsert_draft), commit a formal task card (commit_card), commit split dependent cards (commit_split_cards), bump contract_version with affected stages (update_contract), or update a waiting task's pending decision options/instructions (update_decision).",
+    "Create or update a task draft (upsert_draft), bump contract_version with affected stages (update_contract), or update a waiting task's pending decision options/instructions (update_decision). Task creation always requires explicit human confirmation.",
   wb_ask_decision:
     "Suspend execution into waiting state and submit a structured pending decision with explicit action options.",
   wb_submit_receipt:
@@ -126,13 +126,7 @@ function buildWbPlanFlatInputSchema(): ToolInputSchema {
     properties: {
       mode: {
         type: "string",
-        enum: [
-          "upsert_draft",
-          "commit_card",
-          "update_contract",
-          "update_decision",
-          "commit_split_cards",
-        ],
+        enum: ["upsert_draft", "update_contract", "update_decision"],
         description:
           "Operation mode. Use 'upsert_draft' during intake to save draft fields and BRIEF.md.",
       },
@@ -221,28 +215,6 @@ function buildWbPlanFlatInputSchema(): ToolInputSchema {
         description: "Concrete execution summary for update_decision.",
       },
       max_tokens: { type: "integer", minimum: 50_000, maximum: 50_000_000 },
-      auto_resume: { type: "boolean" },
-      cards: {
-        type: "array",
-        description: "2-12 split cards for commit_split_cards.",
-        items: {
-          type: "object",
-          required: ["temp_id", "title", "space", "workspace_mode", "contract", "brief_markdown"],
-          properties: {
-            temp_id: { type: "string" },
-            title: { type: "string" },
-            space: { type: "string" },
-            priority: { type: "string", enum: [...PRIORITIES] },
-            track: { type: "string", enum: [...TRACKS] },
-            workspace_mode: { type: "string", enum: [...WORKSPACE_MODES] },
-            depends_on_temp_ids: { type: "array", items: { type: "string" } },
-            depends_on: { type: "array", items: { type: "string" } },
-            workflow: { type: "object" },
-            contract: contractObjectSchema,
-            brief_markdown: { type: "string" },
-          },
-        },
-      },
     },
   };
 }

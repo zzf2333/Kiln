@@ -35,7 +35,6 @@ import {
   RunSpaceScriptRequestSchema,
   SessionRefSchema,
   SpaceConfigSchema,
-  SplitCardPlanItemSchema,
   StageIdSchema,
   SteerTaskRequestSchema,
   SyncPricingRequestSchema,
@@ -189,7 +188,6 @@ import {
   readActiveSoftStallSilentSec,
   resolveTaskLastAgentModel,
 } from "./bootstrap-helpers.js";
-import { commitSplitCards } from "./split-commit.js";
 import { commitTaskCardsBatch } from "./task-commit.js";
 import type { SseHub } from "./sse.js";
 import {
@@ -367,10 +365,6 @@ const DecideExtensionsSchema = z.object({
   contractUpdate: ContractUpdatePayloadSchema.optional(),
   contract_update: ContractUpdateSnakePayloadSchema.optional(),
   new_max_cost_usd: z.number().finite().positive().optional(),
-});
-
-const CommitSplitDraftRequestSchema = z.object({
-  cards: z.array(SplitCardPlanItemSchema).min(2).max(12),
 });
 
 const ChatMessageBodySchema = z.object({
@@ -2296,33 +2290,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       { archiveDraftId: draftId, publishDraftsCatalogChanged: true },
     );
     return c.json(batchRes.items[0]!, 201);
-  });
-
-  app.post("/api/drafts/:id/commit-split", async (c) => {
-    const { draftId } = requireExistingDraft(c.req.param("id"));
-    const rawBody = await readJsonBodyStrict(c);
-    const parsed = CommitSplitDraftRequestSchema.parse(rawBody);
-    const res = commitSplitCards(
-      {
-        store,
-        stateMachine,
-        pendingDecisions,
-        sseHub,
-        caffeinate,
-        ...(onTaskQueued !== undefined ? { onTaskQueued } : {}),
-      },
-      {
-        mode: "commit_split_cards",
-        draft_id: draftId,
-        cards: parsed.cards,
-      },
-    );
-    sseHub.publish({
-      type: "catalog.changed",
-      scope: "drafts",
-      at: new Date().toISOString(),
-    });
-    return c.json(res, 201);
   });
 
   app.post("/api/drafts/:id/attachments", async (c) => {

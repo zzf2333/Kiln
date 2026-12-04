@@ -34,7 +34,7 @@ import {
   SseEventSchema,
   toOrthogonalUsage,
 } from "../events.js";
-import { WbPlanInputSchema, WbSplitCardsPlanInputSchema } from "../mcp.js";
+import { WbPlanInputSchema } from "../mcp.js";
 import {
   calculateCacheNetSavedUsd,
   calculateOrthogonalTurnCostUsd,
@@ -396,79 +396,16 @@ describe("v0.0.5 protocol contracts", () => {
 
     expect(validateSplitCardsDag([{ temp_id: "a", depends_on_temp_ids: ["a"] }]).ok).toBe(false);
 
-    const validSplitMcp = WbSplitCardsPlanInputSchema.safeParse({
-      mode: "commit_split_cards",
-      cards: [
-        {
-          temp_id: "slice-1",
-          title: "Backend schema",
-          space: "kiln",
-          workspace_mode: "git_worktree",
-          contract: makeContract(),
-          brief_markdown: "## Goal\nSchema",
-        },
-        {
-          temp_id: "slice-2",
-          title: "Frontend wiring",
-          space: "kiln",
-          workspace_mode: "git_worktree",
-          depends_on_temp_ids: ["slice-1"],
-          contract: makeContract(),
-          brief_markdown: "## Goal\nUI",
-        },
-      ],
-    });
-    expect(validSplitMcp.success).toBe(true);
-
-    const cyclicSplitMcp = WbSplitCardsPlanInputSchema.safeParse({
-      mode: "commit_split_cards",
-      cards: [
-        {
-          temp_id: "s1",
-          title: "One",
-          space: "kiln",
-          workspace_mode: "git_worktree",
-          depends_on_temp_ids: ["s2"],
-          contract: makeContract(),
-          brief_markdown: "One",
-        },
-        {
-          temp_id: "s2",
-          title: "Two",
-          space: "kiln",
-          workspace_mode: "git_worktree",
-          depends_on_temp_ids: ["s1"],
-          contract: makeContract(),
-          brief_markdown: "Two",
-        },
-      ],
-    });
-    expect(cyclicSplitMcp.success).toBe(false);
-
-    const cyclicSplitPlan = WbPlanInputSchema.safeParse({
-      mode: "commit_split_cards",
-      cards: [
-        {
-          temp_id: "s1",
-          title: "One",
-          space: "kiln",
-          workspace_mode: "git_worktree",
-          depends_on_temp_ids: ["s2"],
-          contract: makeContract(),
-          brief_markdown: "One",
-        },
-        {
-          temp_id: "s2",
-          title: "Two",
-          space: "kiln",
-          workspace_mode: "git_worktree",
-          depends_on_temp_ids: ["s1"],
-          contract: makeContract(),
-          brief_markdown: "Two",
-        },
-      ],
-    });
-    expect(cyclicSplitPlan.success).toBe(false);
+    expect(
+      WbPlanInputSchema.safeParse({
+        mode: "commit_card",
+        title: "Forbidden auto commit",
+        space: "kiln",
+        workspace_mode: "git_worktree",
+        contract: makeContract(),
+        brief_markdown: "One",
+      }).success,
+    ).toBe(false);
 
     expect(
       WbPlanInputSchema.safeParse({
@@ -483,16 +420,16 @@ describe("v0.0.5 protocol contracts", () => {
             contract: makeContract(),
             brief_markdown: "One",
           },
-          {
-            temp_id: "s2",
-            title: "Two",
-            space: "kiln",
-            workspace_mode: "git_worktree",
-            depends_on_temp_ids: ["s1"],
-            contract: makeContract(),
-            brief_markdown: "Two",
-          },
         ],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      WbPlanInputSchema.safeParse({
+        mode: "upsert_draft",
+        draft_id: "d-contract-1",
+        title: "Single task draft",
+        space: "kiln",
       }).success,
     ).toBe(true);
 

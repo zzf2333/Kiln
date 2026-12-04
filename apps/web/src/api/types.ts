@@ -83,7 +83,6 @@ import type {
   SpaceFilesResponse,
   SpaceScriptKey,
   SpaceScripts,
-  SplitCardPlanItem,
   StageId,
   StateEvent,
   SteerNote,
@@ -749,14 +748,6 @@ export interface DraftAttachmentUploadResponse {
   draft: DraftCardWithBrief;
 }
 
-export interface CommitSplitCardsResponse {
-  ok: true;
-  mode: "commit_split_cards";
-  tempIdToTaskId: Record<string, string>;
-  cards: TaskCard[];
-  states: Array<Record<string, unknown>>;
-}
-
 export type InspectSpaceResult = InspectSpaceResponse;
 export type UpsertSpacePayload = UpsertSpaceRequest;
 
@@ -829,7 +820,6 @@ export type {
   SpaceFilesResponse,
   SpaceScriptKey,
   SpaceScripts,
-  SplitCardPlanItem,
   SyncPricingRequest,
   SyncPricingResponse,
   TailscaleStatusResponse,
