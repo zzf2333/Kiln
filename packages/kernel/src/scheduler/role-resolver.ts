@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ROSTER_KEY_BY_STAGE,
   DERIVED_ROSTER_INHERITANCE,
   type BackendCapabilities,
   type ReasoningEffort,
@@ -134,19 +135,6 @@ function defaultPermForStage(stage: StageId, role: RoleId): RosterPermission {
   if (stage === "intake" || role === "intake" || role === "resolver") return "read_only_draft";
   return "read_only";
 }
-
-const DEFAULT_ROSTER_KEY_BY_STAGE: Readonly<Record<StageId, string>> = {
-  intake: "pm",
-  plan: "architect",
-  advise: "advisor",
-  research: "researcher",
-  implement: "main_dev",
-  verify: "tester",
-  review: "reviewer",
-  accept: "verifier",
-  triage: "triage",
-  deliver: "deliverer",
-};
 
 const OPTIONAL_STAGES: ReadonlySet<StageId> = new Set<StageId>([
   "research",

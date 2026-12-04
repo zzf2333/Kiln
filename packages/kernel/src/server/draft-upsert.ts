@@ -10,6 +10,7 @@ import {
   buildWorkflowPreset,
   extractWorkflowToggles,
   flexibleDraftStringListSchema,
+  validateBlueprintAgainstRoster,
   type DraftCard,
   type WorkflowBlueprint,
 } from "@kiln/protocol";
@@ -97,6 +98,11 @@ export interface UpsertDraftFromAgentResult {
   draft: DraftCard;
   storedBrief: string | null;
   updatedFields: string[];
+  workflowValidation?: {
+    ok: false;
+    errors: string[];
+    hint: string;
+  };
 }
 
 /**
@@ -257,7 +263,25 @@ export function upsertDraftFromAgentPatch(
     at: now,
   });
 
-  return { draft, storedBrief, updatedFields };
+  const workflowCheck = draft.workflow
+    ? validateBlueprintAgainstRoster(draft.workflow, rosterCfg.roster, {
+        workspaceMode: draft.workspace_mode,
+      })
+    : { ok: true as const };
+  const workflowValidation = workflowCheck.ok
+    ? undefined
+    : {
+        ok: false as const,
+        errors: workflowCheck.errors,
+        hint: "Human create button will stay disabled until workflow/roster errors are fixed. Fix or omit roster_role and call wb_plan(upsert_draft) again.",
+      };
+
+  return {
+    draft,
+    storedBrief,
+    updatedFields,
+    ...(workflowValidation ? { workflowValidation } : {}),
+  };
 }
 
 export function normalizeResearchMarkdown(raw: string): string {

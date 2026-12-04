@@ -2,7 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { BackendCapabilities, RoleId, RunEvent, SessionRef } from "@kiln/protocol";
+import {
+  buildWorkflowPreset,
+  type BackendCapabilities,
+  type RoleId,
+  type RunEvent,
+  type SessionRef,
+} from "@kiln/protocol";
 import {
   BackendRegistry,
   type BackendRunSpec,
@@ -356,5 +362,192 @@ describe("v0.0.11 single-task intake & MCP confirmation boundary", () => {
     expect(sys).toContain("1 个需求始终只对应 1 张任务卡");
     expect(sys).not.toContain("commit_split_cards");
     expect(sys).not.toContain("kiln-split-cards");
+  });
+
+  it("allows advisor on plan stage via DERIVED_ROSTER_INHERITANCE and returns workflow_validation warnings on invalid roster_role in upsert_draft", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiln-roster-val-"));
+    tempDirs.push(root);
+    const kilnHome = path.join(root, "kiln-home");
+    const fakeBackend = new FakeChatBackend();
+    const registry = new BackendRegistry();
+    registry.register(fakeBackend, { replace: true });
+
+    const server = new KilndServer({
+      kilnHome,
+      port: 0,
+      backendRegistry: registry,
+    });
+    cleanups.push(async () => {
+      await server.stop();
+    });
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/providers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          providers: [
+            {
+              id: "pi-fake",
+              adapter: "pi_rpc",
+              command: "node",
+              args: [],
+              enabled: true,
+              models: ["fake-model"],
+            },
+          ],
+          defaults: {
+            intake: { provider: "pi-fake", model: "fake-model" },
+            advise: { provider: "pi-fake", model: "fake-model" },
+            implement: { provider: "pi-fake", model: "fake-model" },
+            review: { provider: "pi-fake", model: "fake-model" },
+          },
+        }),
+      }),
+    );
+
+    const existingRoster = server.store.readEffectiveRosterConfig();
+    await server.app.request(
+      new Request("http://127.0.0.1/api/settings/roster", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...existingRoster,
+          roster: {
+            ...existingRoster.roster,
+            pm: {
+              ...existingRoster.roster.pm!,
+              enabled: true,
+              primary: { provider: "pi-fake", model: "fake-model" },
+            },
+            architect: {
+              ...existingRoster.roster.architect!,
+              enabled: false,
+            },
+            advisor: {
+              ...existingRoster.roster.advisor!,
+              enabled: true,
+              primary: { provider: "pi-fake", model: "fake-model" },
+            },
+            main_dev: {
+              ...existingRoster.roster.main_dev!,
+              enabled: true,
+              primary: { provider: "pi-fake", model: "fake-model" },
+            },
+            reviewer: {
+              ...existingRoster.roster.reviewer!,
+              enabled: true,
+              primary: { provider: "pi-fake", model: "fake-model" },
+            },
+          },
+        }),
+      }),
+    );
+
+    await server.app.request(
+      new Request("http://127.0.0.1/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "d-advisor-plan",
+          space: "local",
+          title: "Plan by inherited advisor",
+          workspace_mode: "scratch_dir",
+          contract: {
+            goal: "Verify advisor on plan stage",
+            end: "Created cleanly",
+            accept_cmd: "echo ok",
+            accept_files_hash: "pending",
+            scope: ["out.txt"],
+            deliver: { mode: "manual", cmd: null },
+          },
+        }),
+      }),
+    );
+
+    const intakeToken = server.issueRunToken({
+      taskId: "d-advisor-plan",
+      runId: "r-advisor-plan",
+      role: "intake" satisfies RoleId,
+      contractVersion: 1,
+    });
+
+    const stdBp = buildWorkflowPreset("standard_dev");
+    const validPlanWf = {
+      ...stdBp,
+      steps: [
+        {
+          kind: "agent" as const,
+          stage: "plan" as const,
+          role: "advisor" as const,
+          fresh_context: true,
+          roster_role: "advisor",
+        },
+        ...stdBp.steps,
+      ],
+    };
+
+    // 1. Invalid roster_role saves draft AND returns workflow_validation warning to PM
+    const invalidWf = {
+      ...validPlanWf,
+      steps: [
+        {
+          kind: "agent" as const,
+          stage: "plan" as const,
+          role: "advisor" as const,
+          fresh_context: true,
+          roster_role: "reviewer",
+        },
+        ...stdBp.steps,
+      ],
+    };
+    const invalidUpsert = await server.invokeMcpRpc({
+      method: "POST",
+      url: "/rpc/mcp/wb_plan",
+      headers: { authorization: `Bearer ${intakeToken}` },
+      rawBody: JSON.stringify({
+        mode: "upsert_draft",
+        draft_id: "d-advisor-plan",
+        workflow: invalidWf,
+      }),
+    });
+    expect(invalidUpsert.status).toBe(200);
+    const invalidBody = invalidUpsert.body as {
+      ok?: boolean;
+      workflow_validation?: { ok: boolean; errors: string[]; hint: string };
+    };
+    expect(invalidBody.ok).toBe(true);
+    expect(invalidBody.workflow_validation?.ok).toBe(false);
+    expect(invalidBody.workflow_validation?.errors.join(" ")).toContain(
+      'does not support stage "plan"',
+    );
+
+    // 2. Valid plan step with roster_role="advisor" clears workflow_validation AND HTTP commit succeeds
+    const validUpsert = await server.invokeMcpRpc({
+      method: "POST",
+      url: "/rpc/mcp/wb_plan",
+      headers: { authorization: `Bearer ${intakeToken}` },
+      rawBody: JSON.stringify({
+        mode: "upsert_draft",
+        draft_id: "d-advisor-plan",
+        workflow: validPlanWf,
+      }),
+    });
+    expect(validUpsert.status).toBe(200);
+    const validBody = validUpsert.body as {
+      ok?: boolean;
+      workflow_validation?: unknown;
+    };
+    expect(validBody.ok).toBe(true);
+    expect(validBody.workflow_validation).toBeUndefined();
+
+    const commitRes = await server.app.request(
+      new Request("http://127.0.0.1/api/drafts/d-advisor-plan/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ brief_markdown: "# Brief" }),
+      }),
+    );
+    expect(commitRes.status).toBe(201);
   });
 });

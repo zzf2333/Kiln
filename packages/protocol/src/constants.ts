@@ -195,6 +195,34 @@ export const DERIVED_ROSTER_INHERITANCE: Readonly<Record<string, readonly string
   retro: ["advisor", "pm"],
 };
 
+export const DEFAULT_ROSTER_KEY_BY_STAGE: Readonly<Record<StageId, string>> = {
+  intake: "pm",
+  plan: "architect",
+  advise: "advisor",
+  research: "researcher",
+  implement: "main_dev",
+  verify: "tester",
+  review: "reviewer",
+  accept: "verifier",
+  triage: "triage",
+  deliver: "deliverer",
+};
+
+/** Returns direct, secondary, and DERIVED_ROSTER_INHERITANCE stages a roster role may execute. */
+export function getAllowedStagesForRosterRole(
+  rosterRoleId: string,
+  entry: { stage: StageId; secondary_stages?: readonly StageId[] },
+): StageId[] {
+  const allowed = new Set<StageId>([entry.stage, ...(entry.secondary_stages ?? [])]);
+  for (const stage of STAGE_IDS) {
+    const defaultKey = DEFAULT_ROSTER_KEY_BY_STAGE[stage];
+    if (DERIVED_ROSTER_INHERITANCE[defaultKey]?.includes(rosterRoleId)) {
+      allowed.add(stage);
+    }
+  }
+  return [...allowed];
+}
+
 export const BUILTIN_ROSTER_ROLE_IDS = [
   "pm",
   "researcher",

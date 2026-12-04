@@ -376,6 +376,23 @@ describe("v0.0.5 protocol contracts", () => {
       (reviewLoop.steps[2] as { roster_role?: string }).roster_role = "frontend_ui";
     }
     expect(validateBlueprintAgainstRoster(writerOnReview, roster).ok).toBe(false);
+
+    // Derived inheritance: disabled architect allows advisor/pm on plan, forbids reviewer on plan or advisor on implement
+    const derived = {
+      ...roster,
+      pm: { ...seed.pm, enabled: true },
+      architect: { ...seed.architect, enabled: false },
+      advisor: { ...seed.advisor, enabled: true },
+    };
+    const planBp = buildWorkflowPreset("full_delivery");
+    (planBp.steps[0] as { roster_role?: string }).roster_role = "advisor";
+    expect(validateBlueprintAgainstRoster(planBp, derived)).toEqual({ ok: true });
+    (planBp.steps[0] as { roster_role?: string }).roster_role = "pm";
+    expect(validateBlueprintAgainstRoster(planBp, derived).ok).toBe(true);
+    (planBp.steps[0] as { roster_role?: string }).roster_role = "reviewer";
+    expect(validateBlueprintAgainstRoster(planBp, derived).ok).toBe(false);
+    (roOnImpl.steps[0] as { roster_role?: string }).roster_role = "advisor";
+    expect(validateBlueprintAgainstRoster(roOnImpl, derived).ok).toBe(false);
   });
 
   it("validates split-card DAG topological order and rejects cycles/self-links", () => {

@@ -873,7 +873,7 @@ export class McpRpcServer {
           role: claims.role,
           tool: "wb_plan",
           mode: rawMode,
-          message: `Agents cannot call wb_plan(${rawMode}) directly. Save the draft with wb_plan(upsert_draft) and wait for human confirmation in the Kiln UI or CLI.`,
+          message: `Agents cannot call wb_plan(${rawMode}); save via upsert_draft and wait for human confirmation.`,
         });
       }
     }
@@ -892,7 +892,7 @@ export class McpRpcServer {
             message: `Role "${claims.role}" is not allowed to call wb_plan(${input.mode})`,
           });
         }
-        const { draft, storedBrief } = upsertDraftFromAgentPatch({
+        const { draft, storedBrief, workflowValidation } = upsertDraftFromAgentPatch({
           store: this.store,
           sseHub: this.sseHub,
           draftId: input.draft_id,
@@ -906,6 +906,7 @@ export class McpRpcServer {
           mode: "upsert_draft",
           draft,
           ...(storedBrief !== null ? { brief_markdown: storedBrief } : {}),
+          ...(workflowValidation ? { workflow_validation: workflowValidation } : {}),
         };
       }
 

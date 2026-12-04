@@ -8,7 +8,7 @@ import type {
   WorkflowPreset,
   WorkspaceMode,
 } from "./constants.js";
-import { isReadOnlyRosterPermission } from "./constants.js";
+import { getAllowedStagesForRosterRole, isReadOnlyRosterPermission } from "./constants.js";
 export { createDefaultWorkflowTemplates } from "./workflow-templates.js";
 
 export const WORKFLOW_AGENT_STAGES = ["plan", "research", "implement", "review", "accept"] as const;
@@ -1174,10 +1174,7 @@ export function getDeliverCommandPolicy(card: WorkflowCardLike): {
   };
 }
 
-/**
- * Enforces blueprint structural invariants AND `D25` roster permission safety boundaries
- * (preventing PM selection from routing read-only roles to write stages or bypassing staging).
- */
+/** Enforces blueprint invariants and D25 roster permissions. */
 export function validateBlueprintAgainstRoster(
   blueprint: WorkflowBlueprint,
   roster: Readonly<Record<string, RosterPermissionLike>>,
@@ -1202,7 +1199,7 @@ export function validateBlueprintAgainstRoster(
       errors.push(`Roster role "${node.roster_role}" at node[${i}] is disabled`);
     }
 
-    const allowedStages = [entry.stage, ...(entry.secondary_stages ?? [])];
+    const allowedStages = getAllowedStagesForRosterRole(node.roster_role, entry);
     if (!allowedStages.includes(node.stage)) {
       errors.push(
         `Roster role "${node.roster_role}" does not support stage "${node.stage}" (allowed: ${allowedStages.join(", ")})`,
