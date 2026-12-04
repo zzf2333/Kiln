@@ -238,11 +238,21 @@ export function runArchitectureCheck(rootDir) {
     for (const file of walkSourceFiles(rootDir, dir)) {
       if (writeAllowed.has(file.rel)) continue;
       const code = stripComments(fs.readFileSync(file.full, "utf8"));
-      if (/\.(writeFileSync|writeFile)\s*\(/.test(code)) {
+      if (/\.(writeFileSync|writeFile|truncateSync|appendFileSync)\s*\(/.test(code)) {
         violations.push(
-          `[atomic-persistence] ${file.rel}: direct writeFileSync/writeFile bypasses writeFileAtomic`,
+          `[atomic-persistence] ${file.rel}: direct writeFileSync/writeFile/truncateSync/appendFileSync bypasses fs-atomic`,
         );
       }
+    }
+  }
+
+  // 6b. server-no-direct-sqlite (HTTP/server layer delegates transactions to store/state)
+  for (const file of walkSourceFiles(rootDir, "packages/kernel/src/server")) {
+    const code = stripComments(fs.readFileSync(file.full, "utf8"));
+    if (/\bsqlite\.(transaction|db)\b|\bsqlite\s*\.\s*prepare\s*\(/.test(code)) {
+      violations.push(
+        `[server-no-direct-sqlite] ${file.rel}: direct sqlite transaction/query belongs in packages/kernel/src/store/ or state/`,
+      );
     }
   }
 

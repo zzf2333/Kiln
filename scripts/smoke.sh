@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Kiln 零副作用真实入口冒烟脚本（隔离 KILN_HOME + 零付费 Token + 自动清理）
-# 用法：bash .agents/skills/verify-kiln/scripts/smoke.sh [PORT]
+# 用法：bash scripts/smoke.sh [PORT]
 set -euo pipefail
 
 export PATH="/Users/saonian/.local/share/mise/installs/node/24.20.0/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-KILN_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+KILN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 KILN_BIN="$KILN_ROOT/packages/cli/dist/bin.js"
 PORT="${1:-4399}"
 

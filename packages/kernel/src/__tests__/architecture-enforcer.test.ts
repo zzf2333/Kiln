@@ -186,7 +186,7 @@ describe("scripts/check-architecture.mjs mechanical invariant enforcement", () =
     expect(c5a.code).not.toBe(0);
     expect(c5a.output).toContain("sdk-isolation");
 
-    // 5b. unatomic fs.writeFileSync in store/state/server
+    // 5b. unatomic fs.writeFileSync / truncateSync / appendFileSync in store/state/server
     const r5b = makeFakeRepoFromCleanSkeleton();
     fs.writeFileSync(
       path.join(r5b, "packages/kernel/src/store/bad-write.ts"),
@@ -195,6 +195,25 @@ describe("scripts/check-architecture.mjs mechanical invariant enforcement", () =
     const c5b = runChecker(r5b);
     expect(c5b.code).not.toBe(0);
     expect(c5b.output).toContain("atomic-persistence");
+
+    const r5c = makeFakeRepoFromCleanSkeleton();
+    fs.writeFileSync(
+      path.join(r5c, "packages/kernel/src/state/bad-truncate.ts"),
+      'import fs from "node:fs";\nfs.truncateSync("events.ndjson", 0);\n',
+    );
+    const c5c = runChecker(r5c);
+    expect(c5c.code).not.toBe(0);
+    expect(c5c.output).toContain("atomic-persistence");
+
+    // 5d. direct SQLite transactions/queries inside kernel/src/server/ bypassing store/state
+    const r5d = makeFakeRepoFromCleanSkeleton();
+    fs.writeFileSync(
+      path.join(r5d, "packages/kernel/src/server/bad-sqlite.ts"),
+      "export function bad(store: { sqlite: { transaction: (fn: () => void) => void } }) {\n  store.sqlite.transaction(() => {});\n}\n",
+    );
+    const c5d = runChecker(r5d);
+    expect(c5d.code).not.toBe(0);
+    expect(c5d.output).toContain("server-no-direct-sqlite");
 
     // 6. version mismatch
     const r6 = makeFakeRepoFromCleanSkeleton();
