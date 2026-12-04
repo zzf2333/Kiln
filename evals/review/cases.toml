@@ -336,3 +336,14 @@ files = [
   "packages/kernel/src/backend/claude-direct.ts",
 ]
 defect = "AcpBackend.handlePermissionRequest 在只读会话中将已挂载的 kiln-mcp 白名单工具（如 wb_plan）连同普通写/执行工具一并拦截，且 ClaudeDirectBackend 在 -p --permission-mode plan 无头模式下注入 --mcp-config 时未传入 --allowedTools mcp__kiln__*，导致只读立项角色无法调用 wb_plan(upsert_draft) 将定稿自动写入 BRIEF.md。"
+
+[[cases]]
+id = "R41"
+intro = "c851bfdb7292779b96ed342b24d56950322f2f4d"
+fix = ["1b6aebf84dd21819772f68c6a724c5bb0e7b32ac"]
+risk = "high"
+files = [
+  "packages/kernel/src/server/orchestrator-in-place-steer.ts",
+  "packages/kernel/src/server/orchestrator.ts",
+]
+defect = "isHandleEligibleForInPlaceSteer 与 executeInterruptSteer 在执行同轮原地打断续跑前未校验 SQLite stage_leases 仍处于 active（未提交 RECEIPT.md），也未拦截 attachSessionConsumer 已退出 backend.events 流进入回执催交或 finalizeActiveRun 的后流窗口，导致已完成回执的回合被原地重发后触发 lease_mismatch_or_expired，或在后流窗口被置 cancelledByControl=true 与悬空 inPlaceSteerWaiter 而使任务卡死在 running。"
