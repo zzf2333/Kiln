@@ -106,16 +106,17 @@ export function assertSafeDevInvocation(
   env = process.env,
   isTTY = Boolean(process.stdin.isTTY),
 ) {
-  const hasExplicitHome = Boolean(env.KILN_HOME && env.KILN_HOME.trim());
-  const inAgentOrCi = Boolean(env.CI || env.ANTIGRAVITY_CLI || env.CLAUDECODE || env.CODEX_SANDBOX);
-  if (
-    opts.kilndPort === 4310 &&
-    !hasExplicitHome &&
-    !opts.allowDefaultHome &&
-    (!isTTY || inAgentOrCi)
-  ) {
+  const hasExplicitHome = Boolean(env.KILN_HOME?.trim());
+  const inAgentOrCi = [
+    env.CI,
+    env.ANTIGRAVITY_CLI,
+    env.ANTIGRAVITY_AGENT,
+    env.CLAUDECODE,
+    env.CODEX_SANDBOX,
+  ].some((v) => Boolean(v?.trim() && v !== "0" && v !== "false"));
+  if (!hasExplicitHome && !opts.allowDefaultHome && (!isTTY || inAgentOrCi)) {
     throw new Error(
-      "Refusing scripts/dev.mjs on :4310 without KILN_HOME in non-TTY/agent env (pass --allow-default-home to override).",
+      "Refusing scripts/dev.mjs without KILN_HOME in non-TTY/agent env (pass --allow-default-home).",
     );
   }
 }

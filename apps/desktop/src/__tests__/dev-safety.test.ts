@@ -44,7 +44,27 @@ describe("scripts/dev.mjs safety guard", () => {
     expect(() =>
       devMod.assertSafeDevInvocation?.(
         { kilndPort: 4310, allowDefaultHome: false },
+        { ANTIGRAVITY_AGENT: "1" },
+        true,
+      ),
+    ).toThrow(/KILN_HOME|--allow-default-home/i);
+
+    expect(() =>
+      devMod.assertSafeDevInvocation?.(
+        { kilndPort: 4310, allowDefaultHome: false },
         { CLAUDECODE: "1" },
+        true,
+      ),
+    ).toThrow(/KILN_HOME|--allow-default-home/i);
+
+    expect(() =>
+      devMod.assertSafeDevInvocation?.({ kilndPort: 45310, allowDefaultHome: false }, {}, false),
+    ).toThrow(/KILN_HOME|--allow-default-home/i);
+
+    expect(() =>
+      devMod.assertSafeDevInvocation?.(
+        { kilndPort: 45310, allowDefaultHome: false },
+        { ANTIGRAVITY_AGENT: "1" },
         true,
       ),
     ).toThrow(/KILN_HOME|--allow-default-home/i);
@@ -69,9 +89,41 @@ describe("scripts/dev.mjs safety guard", () => {
 
     expect(() =>
       devMod.assertSafeDevInvocation?.(
+        { kilndPort: 4310, allowDefaultHome: false },
+        { KILN_HOME: "/tmp/kiln-isolated", CODEX_SANDBOX: "1" },
+        false,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      devMod.assertSafeDevInvocation?.(
+        { kilndPort: 4310, allowDefaultHome: false },
+        { ANTIGRAVITY_AGENT: "0", CI: "false" },
+        true,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      devMod.assertSafeDevInvocation?.(
+        { kilndPort: 44310, allowDefaultHome: false },
+        { KILN_HOME: "/tmp/kiln-isolated", ANTIGRAVITY_AGENT: "1" },
+        true,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      devMod.assertSafeDevInvocation?.(
         { kilndPort: 4310, allowDefaultHome: true },
         { ANTIGRAVITY_CLI: "1" },
         false,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      devMod.assertSafeDevInvocation?.(
+        { kilndPort: 4310, allowDefaultHome: true },
+        { ANTIGRAVITY_AGENT: "1" },
+        true,
       ),
     ).not.toThrow();
 
