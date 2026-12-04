@@ -17,7 +17,8 @@
     "test:socket": "vp test run --config vitest.socket.config.ts",
     "test:watch": "vp test",
     "qa:sandbox": "node scripts/qa-sandbox.mjs",
-    "qa:sync-issues": "node scripts/qa-sync-issues.mjs"
+    "qa:sync-issues": "node scripts/qa-sync-issues.mjs",
+    "accept:gate": "node scripts/accept-gate.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
