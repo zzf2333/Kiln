@@ -1354,8 +1354,8 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
       expect(fs.statSync(addr.socketPath).mode & 0o777).toBe(0o600);
     }
 
-    // Settings validation for roles & limits
-    const putRoles = await requestHttp(server, "/api/settings/roles", {
+    // Rejects unknown legacy settings section "roles" and persists valid limits
+    const putLegacyRoles = await requestHttp(server, "/api/settings/roles", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1363,16 +1363,11 @@ describe("KilndServer end-to-end (UDS MCP RPC + HTTP REST + SSE + host_scoped)",
         heterogeneous_review: true,
         roles: {
           worker: { agent: "codex", model: "gpt-5.4" },
-          reviewer: {
-            agent: "pi",
-            model: "magpie/group/work",
-            fallback: { agent: "codex", model: "gpt-5.4" },
-          },
         },
       }),
     });
-    expect(putRoles.status).toBe(200);
-    expect(server.store.readConfig("roles")?.roles.worker?.model).toBe("gpt-5.4");
+    expect(putLegacyRoles.status).toBe(400);
+    expect(fs.existsSync(path.join(kilnHome, "config", "roles.yaml"))).toBe(false);
 
     const badLimits = await requestHttp(server, "/api/settings/limits", {
       method: "PUT",

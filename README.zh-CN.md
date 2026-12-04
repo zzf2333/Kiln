@@ -4,7 +4,7 @@
   <p><strong>Agents are fuel; the workflow is the engine.</strong></p>
   <p>面向多 Agent · 多订阅开发者的本地优先（Local-First）流程编排与看板自动推进工作台</p>
   <p>
-    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.10-C86D3B?style=flat-square" alt="Latest Release v0.0.10" /></a>
+    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.11-C86D3B?style=flat-square" alt="Latest Release v0.0.11" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2E7D6B?style=flat-square" alt="Apache-2.0 License" /></a>
     <a href="#安装方式"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-2F353D?style=flat-square" alt="Platforms" /></a>
     <a href="#1-多-cli-开放接入与-17-角色常备阵容池"><img src="https://img.shields.io/badge/protocols-ACP%20%2B%20MCP-2F353D?style=flat-square" alt="ACP + MCP" /></a>
@@ -96,7 +96,7 @@
 
 ## 安装方式
 
-> **版本状态说明**：**`v0.0.10`** 在 `v0.0.9` 基础上收敛 4 类原生底座（`codex_app_server`、`acp`、`pi_rpc`、`claude_direct`），新增 `⌘K` / `kiln run` 零步骤极速直发、`kiln dispatch` / `kiln watch` 批量 DAG 调度、零杀热切 `interruptTurn` 软纠偏与 `900s` 等待热池、`copilot` / `cruise` / `overnight` 三档自主护栏、工作流三档快速配流条及完成卡真实验收摘要；配套四端单文件 CLI 与 macOS `arm64`/`x64` `.dmg` 桌面包详见 [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest)。Windows NSIS `.exe` 桌面安装器与代码签名公证 **`0.1.0`** 正式版将在签名证书就绪后发布。
+> **版本状态说明**：**`v0.0.11`** 在 `v0.0.9` 基础上收敛 4 类原生底座（`codex_app_server`、`acp`、`pi_rpc`、`claude_direct`），新增 `⌘K` / `kiln run` 零步骤极速直发、`kiln dispatch` / `kiln watch` 批量 DAG 调度、零杀热切 `interruptTurn` 软纠偏与 `900s` 等待热池、`copilot` / `cruise` / `overnight` 三档自主护栏、工作流三档快速配流条及完成卡真实验收摘要；配套四端单文件 CLI 与 macOS `arm64`/`x64` `.dmg` 桌面包详见 [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest)。Windows NSIS `.exe` 桌面安装器与代码签名公证 **`0.1.0`** 正式版将在签名证书就绪后发布。
 
 ### 方式 1：Electron 桌面应用（macOS `.dmg` / Windows NSIS `.exe`，零前置依赖）
 
@@ -193,7 +193,7 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 | `kiln doctor [--json]`                                                                                                                  | 巡检运行环境、Git/APFS、Agent 探测与服务状态                                                              |
 | `kiln service <install\|uninstall\|status>`                                                                                             | 显式安装或清理系统用户级开机自启（macOS `LaunchAgent` / Linux `systemd --user` / Windows `HKCU\...\Run`） |
 | `kiln uninstall [--purge-data]`                                                                                                         | 停止服务、清除自启并巡检工作树（默认保留 `~/.kiln` 数据，加 `--purge-data` 一并清理）                     |
-| `kiln -h, --help` / `kiln -v, --version`                                                                                                | 打印帮助或当前版本号（`0.0.10`）                                                                          |
+| `kiln -h, --help` / `kiln -v, --version`                                                                                                | 打印帮助或当前版本号（`0.0.11`）                                                                          |
 
 > 说明：上述全部子命令均支持 `--kiln-home <dir>`（也可前置为 `kiln --kiln-home <dir> <command>`），并在发现端口被其他实例占用时自动隔离防串台。
 
@@ -221,7 +221,7 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 
 ## 社区、安全与参与贡献
 
-- **版本更新日志**：查看 [CHANGELOG.md](CHANGELOG.md) 了解 `v0.0.1` 至 `v0.0.10` 及 `main` 分支最新能力演进。
+- **版本更新日志**：查看 [CHANGELOG.md](CHANGELOG.md) 了解 `v0.0.1` 至 `v0.0.11` 及 `main` 分支最新能力演进。
 - **参与贡献**：提交 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解 Monorepo 单向依赖铁律、本地调试与验证清单。
 - **讨论与交流**：欢迎在 [GitHub Discussions](https://github.com/zzf2333/Kiln/discussions) 分享多订阅编排经验、工作流模板或提出建议。
 - **安全漏洞上报**：如发现疑似安全漏洞，请按 [SECURITY.md](SECURITY.md) 指引私密报告，切勿直接公开创建 Issue。

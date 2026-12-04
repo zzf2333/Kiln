@@ -19,10 +19,10 @@ import {
 import type { DispatchPlan } from "../scheduler/index.js";
 import { deriveTaskStatus, type KilnStore } from "../store/index.js";
 import {
-  buildOvernightMergeHoldDecision,
   formatDeliverCommandOutputExcerpt,
   hasApprovedDeliverDecision,
 } from "./autonomy-policy.js";
+import { prepareOvernightMergeHoldDecision } from "./pr-deliver.js";
 import { MAX_REFINERY_AUTO_REWORKS, countRefineryAutoReworks } from "./merge-queue.js";
 import { runGitCommand } from "./orchestrator-git.js";
 
@@ -452,7 +452,7 @@ export async function executeDeliverStage(
       if (!alreadyApproved) {
         ctx.transitionTaskToWaiting(
           plan.taskId,
-          buildOvernightMergeHoldDecision(card),
+          prepareOvernightMergeHoldDecision(ctx.store, card),
           deliverGuard,
         );
         return;

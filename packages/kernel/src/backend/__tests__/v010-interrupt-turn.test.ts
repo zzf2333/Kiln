@@ -401,8 +401,17 @@ describe("v0.0.10 ExecutionBackend.interruptTurn adapters & Fail-Closed fallback
     const ref = await claude.start(
       makeRunSpec({ cwd, agent: "claude", model: "claude-sonnet-4-6" }),
     );
-    const evP = collectUntilExit(claude, ref);
-    await new Promise((r) => setTimeout(r, 40));
+    const collected: RunEvent[] = [];
+    const evP = (async () => {
+      for await (const ev of claude.events(ref)) {
+        collected.push(ev);
+      }
+      return collected;
+    })();
+    const readyDeadline = Date.now() + 3_000;
+    while (!collected.some((e) => e.kind === "session_bound") && Date.now() < readyDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
 
     const res = await claude.interruptTurn(ref, { timeoutMs: 1_500 });
     expect(res).toEqual({ interrupted: true, sessionReusable: true });

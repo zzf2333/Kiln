@@ -10,6 +10,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.0.11] - 2026-12-04
+
+### Changed
+
+- **V1 `roles.yaml` Complete Removal & Roster/Workflow Convergence**:
+  - Removed all V1 `roles.yaml` config files, upgrade/read/write branches, API fields (`role_overrides`), and `createDefaultRolesConfig`; runtime routing now resolves exclusively through `workflows.yaml` + `roster.yaml` without altering existing Web UI layouts.
+- **SQLite Persistent Done Digest & Zero-Scan `/api/bootstrap`**:
+  - Added `done_digest_json`, `last_agent`, and `last_model` columns (100% rebuildable from `card.yaml` / `GATE.yaml` / `accept/report.json` / `runs/*/meta.yaml`) to SQLite `tasks_index` (modularized across `sqlite-schema.ts`, `done-digest.ts`, `task-projection.ts`, and `rebuild-index.ts`), eliminating synchronous `fs.readdirSync` disk scans from `GET /api/bootstrap` and adding startup backfill.
+- **Unified Task Commit Pipeline & `RunRuntimeTracker`**:
+  - Extracted `commitTaskCardsBatch` (`task-commit.ts`) across `/api/drafts/:id/commit`, `commit-split`, `express`, and `dispatch`, and consolidated six parallel `runId`-indexed orchestrator maps into `RunRuntimeTracker` (`run-runtime-tracker.ts`).
+
+### Added
+
+- **True In-Place Same-Run Soft Steer & Default `Enter` Live Interrupt**:
+  - Added `orchestrator-in-place-steer.ts` and the `inPlaceSteerWaiter` continuation handshake in `attachSessionConsumer`: interrupting a reusable persistent session keeps the exact same `runDir` (`001-implement`), `runId`, `KILN_RUN_TOKEN`, and active SQLite lease across `interruptTurn` → `probeSessionWithTimeout` → read-only worktree tamper check (`keepBaseline = true`) → `backend.send()`, while failing closed to cold rework (`interrupt_rework`) on non-reusable backends or tampered read-only runs.
+  - Updated `DetailActiveRunStage` quick-steer input so plain `Enter` triggers `interrupt: true` (`即时切入`) and `Shift+Enter` queues `interrupt: false` (`发送纠偏`).
+- **Overnight Cold Advisor Routing, `PR_DRAFT.md` Hold & Draft PR Creation**:
+  - Routed expired `overnight` allowlisted waiting decisions (except `plan_need_decision`) to a cold read-only `advisor` pass (`trigger: "overnight_timeout"`, falling back to conservative auto-adoption when unavailable or over budget).
+  - Pre-wrote `tasks/<id>/PR_DRAFT.md` before `deliver_overnight_hold`, surfaced held `merge_main` tasks in `mergeQueue` (`state: "queued"`, `overnightHold: true`), and passed `--draft` to `gh pr create` for `overnight` tasks.
+
+---
+
 ## [0.0.10] - 2026-12-03
 
 ### Added
@@ -112,7 +134,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/zzf2333/Kiln/compare/v0.0.10...HEAD
+[Unreleased]: https://github.com/zzf2333/Kiln/compare/v0.0.11...HEAD
+[0.0.11]: https://github.com/zzf2333/Kiln/compare/v0.0.10...v0.0.11
 [0.0.10]: https://github.com/zzf2333/Kiln/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/zzf2333/Kiln/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/zzf2333/Kiln/compare/v0.0.5...v0.0.8

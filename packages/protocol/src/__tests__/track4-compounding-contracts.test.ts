@@ -8,9 +8,8 @@ import {
   ImprovementProposalSchema,
   LedgerEntrySchema,
   LimitsConfigSchema,
-  migrateRolesConfigToRoster,
   PolicyChangeRecordSchema,
-  RolesConfigSchema,
+  RosterConfigSchema,
   SpaceConfigSchema,
   TaskRetroReportSchema,
   UpsertSpaceRequestSchema,
@@ -25,9 +24,10 @@ describe("Track 4 compounding flywheel contracts", () => {
     expect(meta.retro.tier_hint).toBe("flagship");
     expect(meta.retro.enabled).toBe(false);
 
-    const defaultRoster = migrateRolesConfigToRoster(
-      RolesConfigSchema.parse({ schema_version: 1, roles: {} }),
-    );
+    const defaultRoster = RosterConfigSchema.parse({
+      schema_version: 2,
+      roster: meta,
+    });
     expect(defaultRoster.roster.retro).toBeDefined();
     expect(defaultRoster.roster.retro?.perm).toBe("read_only");
 

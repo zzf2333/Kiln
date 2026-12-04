@@ -1,3 +1,4 @@
+import { formatSteerToast } from "../components/detail/detailHelpers";
 import { createContext } from "react";
 import { useContext, useEffect, useState } from "react";
 import {
@@ -28,7 +29,6 @@ import {
   type PendingDecision,
   type PricingConfig,
   type Priority,
-  type RolesConfig,
   type SpaceConfig,
   type SseEvent,
   type StageId,
@@ -304,7 +304,6 @@ export interface KilnStoreState {
   pendingDecisions: PendingDecision[];
   drafts: DraftCard[];
   spaces: Record<string, SpaceConfig>;
-  roles: RolesConfig;
   roster: RosterConfig;
   workflows: WorkflowsConfig;
   providersConfig: ProvidersConfig | null;
@@ -405,12 +404,6 @@ const DEFAULT_LIMITS: LimitsConfig = {
   max_card_tokens: DEFAULT_MAX_CARD_TOKENS,
 };
 
-const DEFAULT_ROLES: RolesConfig = {
-  schema_version: 1,
-  heterogeneous_review: true,
-  roles: {},
-};
-
 const DEFAULT_ROSTER: RosterConfig = {
   schema_version: 2,
   heterogeneous_review: true,
@@ -436,20 +429,7 @@ const BINDING_TO_ROSTER_KEY: Record<WorkflowBindingKey, string> = {
   retro: "retro",
 };
 
-const BINDING_TO_LEGACY_ROLE: Partial<Record<WorkflowBindingKey, keyof RolesConfig["roles"]>> = {
-  intake: "intake",
-  implement: "worker",
-  review: "reviewer",
-  accept: "verifier",
-  advisor: "advisor",
-  resolver: "resolver",
-  triage: "triage",
-};
-
-export function createFallbackWorkflowsConfig(
-  roster?: RosterConfig | null,
-  roles?: RolesConfig | null,
-): WorkflowsConfig {
+export function createFallbackWorkflowsConfig(roster?: RosterConfig | null): WorkflowsConfig {
   const stage_bindings: Partial<Record<WorkflowBindingKey, WorkflowNodeBinding>> = {};
   const stage_fallbacks: Partial<Record<WorkflowBindingKey, WorkflowNodeBinding[]>> = {};
   const allow_full_access_fallback: Partial<Record<WorkflowBindingKey, boolean>> = {};
@@ -479,29 +459,6 @@ export function createFallbackWorkflowsConfig(
         }));
       }
       if (rEntry.allow_full_access_fallback) {
-        allow_full_access_fallback[key] = true;
-      }
-      continue;
-    }
-
-    const legacyKey = BINDING_TO_LEGACY_ROLE[key];
-    const legacy = legacyKey ? roles?.roles?.[legacyKey] : undefined;
-    if (legacy) {
-      stage_bindings[key] = {
-        provider: legacy.agent,
-        model: legacy.model,
-        effort: legacy.reasoning_effort ?? "medium",
-      };
-      if (legacy.fallback) {
-        stage_fallbacks[key] = [
-          {
-            provider: legacy.fallback.agent,
-            model: legacy.fallback.model,
-            effort: legacy.reasoning_effort ?? "medium",
-          },
-        ];
-      }
-      if (legacy.allow_full_access_fallback) {
         allow_full_access_fallback[key] = true;
       }
     }
@@ -1237,7 +1194,6 @@ export class KilnWebStore {
       pendingDecisions: [],
       drafts: [],
       spaces: {},
-      roles: { ...DEFAULT_ROLES, roles: {} },
       roster: {
         ...DEFAULT_ROSTER,
         pm_orchestration: { ...DEFAULT_ROSTER.pm_orchestration },
@@ -1730,7 +1686,6 @@ export class KilnWebStore {
             this.refreshQueued = true;
             continue;
           }
-          const roles = data.settings?.roles ?? data.roles ?? { ...DEFAULT_ROLES, roles: {} };
           const rawRoster = data.settings?.roster ?? data.roster;
           const roster =
             rawRoster &&
@@ -1745,7 +1700,7 @@ export class KilnWebStore {
             typeof rawWorkflows === "object" &&
             Array.isArray(rawWorkflows.templates)
               ? rawWorkflows
-              : createFallbackWorkflowsConfig(roster, roles);
+              : createFallbackWorkflowsConfig(roster);
           const providersConfig = data.settings?.providers ?? this.state.providersConfig;
           const providersConfigLoaded =
             data.settings?.providers !== undefined ? true : this.state.providersConfigLoaded;
@@ -1892,7 +1847,6 @@ export class KilnWebStore {
             intakeMessages: nextIntakeMessages,
             intakeActiveOpen: nextIntakeActiveOpen,
             intakeHasUnreadReply: nextIntakeHasUnread,
-            roles,
             roster,
             workflows,
             providersConfig,
@@ -2730,18 +2684,12 @@ export class KilnWebStore {
 
   async steerTask(taskId: string, message: string, interrupt = false): Promise<boolean> {
     const trimmed = message.trim();
-    if (!trimmed) {
-      return false;
-    }
+    if (!trimmed) return false;
     try {
       const res = await apiSteerTask(taskId, { message: trimmed, interrupt });
-      this.showToast(
-        res.interrupted ? "已中断当前棒并携新指令重跑" : "已记录补充纠偏指令，下一棒生效",
-      );
+      this.showToast(formatSteerToast(res));
       await this.bootstrap();
-      if (this.state.taskId === taskId) {
-        await this.loadTaskDetail(taskId);
-      }
+      if (this.state.taskId === taskId) await this.loadTaskDetail(taskId);
       return true;
     } catch (err) {
       this.showToast(err instanceof Error ? err.message : "提交纠偏指令失败");
@@ -4607,9 +4555,7 @@ export class KilnWebStore {
   ): Promise<boolean> {
     try {
       const res = await apiUpdateSettings(section, data);
-      if (section === "roles") {
-        this.setState({ roles: res.data as RolesConfig });
-      } else if (section === "limits") {
+      if (section === "limits") {
         this.setState({ limits: res.data as LimitsConfig });
       } else if (section === "pricing") {
         this.setState({ pricing: res.data as PricingConfig });
@@ -4619,7 +4565,6 @@ export class KilnWebStore {
           providersConfigLoaded: true,
           ...(res.seededWorkflows ? { workflows: res.seededWorkflows } : {}),
           ...(res.seededRoster ? { roster: res.seededRoster } : {}),
-          ...(res.seededRoles ? { roles: res.seededRoles } : {}),
         });
         void this.refreshProviders();
         void this.refreshAgents(true);
@@ -4694,7 +4639,6 @@ export class KilnWebStore {
         providerStatuses: res.providers,
         ...(res.seededWorkflows ? { workflows: res.seededWorkflows } : {}),
         ...(res.seededRoster ? { roster: res.seededRoster } : {}),
-        ...(res.seededRoles ? { roles: res.seededRoles } : {}),
       });
       void this.refreshAgents(true);
       if (!res.seededWorkflows) {
@@ -4773,7 +4717,6 @@ export class KilnWebStore {
         providerTestBusyId: null,
         ...(res.seededWorkflows ? { workflows: res.seededWorkflows } : {}),
         ...(res.seededRoster ? { roster: res.seededRoster } : {}),
-        ...(res.seededRoles ? { roles: res.seededRoles } : {}),
       });
       const label = next.label || providerId;
       if (next.status === "ready") {

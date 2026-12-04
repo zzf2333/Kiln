@@ -7,14 +7,20 @@ import {
   GateReportSchema,
   type CommitPrActionRequest,
   type GateReport,
+  type TaskCard,
 } from "@kiln/protocol";
 import { buildSanitizedEnv } from "../gate/command-runner.js";
 import {
   assertSafeSegment,
   deriveTaskStatus,
   readYamlOptional,
+  writeFileAtomic,
   type KilnStore,
 } from "../store/index.js";
+import {
+  buildOvernightMergeHoldDecision,
+  resolveEffectiveTaskAutonomy,
+} from "./autonomy-policy.js";
 import { ServerHttpError } from "./errors.js";
 
 const execFileAsync = promisify(execFile);
@@ -195,6 +201,35 @@ export function buildPrDraft(store: KilnStore, taskId: string): PrDraftSummary {
     title: `[${card.id}] ${card.title}`,
     body: sections.join("\n"),
   };
+}
+
+/**
+ * Persists `<taskDir>/PR_DRAFT.md` before `overnight` holds on `merge_main` so users immediately
+ * see the branch, target base branch, summary, and deterministic gate proof without running git.
+ */
+export function writeOvernightPrDraftFile(store: KilnStore, taskId: string): void {
+  const draft = buildPrDraft(store, taskId);
+  const content = [
+    `# ${draft.title}`,
+    ``,
+    `- 分支：\`${draft.branch}\` -> \`${draft.baseBranch}\``,
+    ``,
+    draft.body,
+    ``,
+  ].join("\n");
+  writeFileAtomic(store.paths.prDraftMd(draft.taskId), content);
+}
+
+/**
+ * Prepares the `deliver_overnight_hold` decision while persisting `PR_DRAFT.md` best-effort.
+ */
+export function prepareOvernightMergeHoldDecision(store: KilnStore, card: TaskCard) {
+  try {
+    writeOvernightPrDraftFile(store, card.id);
+  } catch {
+    // Missing space metadata must not block overnight merge safety hold.
+  }
+  return buildOvernightMergeHoldDecision(card);
 }
 
 function parseOpenPrListJson(
@@ -475,14 +510,19 @@ export async function executeCommitPrAction(input: {
     });
   }
 
-  const createdRes = await runGh([
+  const autonomy = resolveEffectiveTaskAutonomy(card, input.store.readConfig("workflows"));
+  const ghArgs = [
     "pr",
     "create",
     `--base=${baseBranch}`,
     `--head=${branch}`,
     `--title=${title}`,
     `--body=${body}`,
-  ]);
+  ];
+  if (autonomy === "overnight") {
+    ghArgs.push("--draft");
+  }
+  const createdRes = await runGh(ghArgs);
 
   const urlMatch = /https?:\/\/\S+/.exec(createdRes.stdout);
   let prUrl = urlMatch ? urlMatch[0] : createdRes.stdout.trim();

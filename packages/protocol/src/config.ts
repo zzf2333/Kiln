@@ -95,44 +95,6 @@ export const RoleIdSchema = z.enum(ROLE_IDS);
 
 export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
 
-export const RoleFallbackSchema = z.object({
-  agent: z.string().min(1),
-  model: z.string().min(1),
-  backend_id: z.string().min(1).optional(),
-  reasoning_effort: ReasoningEffortSchema.optional(),
-});
-export type RoleFallback = z.infer<typeof RoleFallbackSchema>;
-
-export const RoleAssignmentSchema = z.object({
-  agent: z.string().min(1),
-  model: z.string().min(1),
-  backend_id: z.string().min(1).optional(),
-  reasoning_effort: ReasoningEffortSchema.optional(),
-  fallback: RoleFallbackSchema.optional(),
-  avoid_same_model_as: RoleIdSchema.optional(),
-  allow_full_access_fallback: z.boolean().default(false),
-});
-export type RoleAssignment = z.infer<typeof RoleAssignmentSchema>;
-
-export const RolesMapSchema = z
-  .object({
-    intake: RoleAssignmentSchema.optional(),
-    worker: RoleAssignmentSchema.optional(),
-    reviewer: RoleAssignmentSchema.optional(),
-    verifier: RoleAssignmentSchema.optional(),
-    triage: RoleAssignmentSchema.optional(),
-    advisor: RoleAssignmentSchema.optional(),
-    resolver: RoleAssignmentSchema.optional(),
-  })
-  .strict();
-
-export const RolesConfigSchema = z.object({
-  schema_version: z.literal(1),
-  heterogeneous_review: z.boolean().default(true),
-  roles: RolesMapSchema,
-});
-export type RolesConfig = z.infer<typeof RolesConfigSchema>;
-
 export const LimitsConfigSchema = z.object({
   schema_version: z.literal(1),
   max_concurrent_slots: z.number().int().min(1).default(5),
@@ -551,106 +513,6 @@ export function createDefaultBuiltinRosterMetadata(): Record<BuiltinRosterRoleId
   return out;
 }
 
-const LEGACY_TO_ROSTER_KEY: Readonly<Record<RoleId, BuiltinRosterRoleId>> = {
-  intake: "pm",
-  worker: "main_dev",
-  advisor: "advisor",
-  reviewer: "reviewer",
-  verifier: "verifier",
-  triage: "triage",
-  resolver: "resolver",
-};
-
-function toRosterBinding(assignment: RoleAssignment | RoleFallback): RosterModelBinding {
-  return {
-    provider: assignment.agent,
-    model: assignment.model,
-    ...(assignment.backend_id ? { backend_id: assignment.backend_id } : {}),
-    ...(assignment.reasoning_effort ? { effort: assignment.reasoning_effort } : {}),
-  };
-}
-
-function toLegacyAssignment(entry: RosterEntry, avoidSameAs?: RoleId): RoleAssignment | undefined {
-  if (!entry.primary) {
-    return undefined;
-  }
-  const fb = entry.fallbacks[0];
-  return RoleAssignmentSchema.parse({
-    agent: entry.primary.provider,
-    model: entry.primary.model,
-    ...(entry.primary.backend_id ? { backend_id: entry.primary.backend_id } : {}),
-    ...(entry.primary.effort ? { reasoning_effort: entry.primary.effort } : {}),
-    ...(fb
-      ? {
-          fallback: {
-            agent: fb.provider,
-            model: fb.model,
-            ...(fb.backend_id ? { backend_id: fb.backend_id } : {}),
-            ...(fb.effort ? { reasoning_effort: fb.effort } : {}),
-          },
-        }
-      : {}),
-    ...(avoidSameAs ? { avoid_same_model_as: avoidSameAs } : {}),
-    allow_full_access_fallback: entry.allow_full_access_fallback,
-  });
-}
-
-/**
- * Upgrades `v0.0.4` 7-role `roles.yaml` into `v0.0.5` `roster.yaml` without losing bindings.
- */
-export function migrateRolesConfigToRoster(rolesConfig: RolesConfig): RosterConfig {
-  const roster = createDefaultBuiltinRosterMetadata() as Record<string, RosterEntry>;
-
-  for (const roleId of ROLE_IDS) {
-    const legacy = rolesConfig.roles[roleId];
-    if (!legacy) continue;
-    const targetId = LEGACY_TO_ROSTER_KEY[roleId];
-    const base = roster[targetId]!;
-    roster[targetId] = RosterEntrySchema.parse({
-      ...base,
-      enabled: true,
-      mode: "agent",
-      primary: toRosterBinding(legacy),
-      fallbacks: legacy.fallback ? [toRosterBinding(legacy.fallback)] : [],
-      allow_full_access_fallback: legacy.allow_full_access_fallback,
-    });
-  }
-
-  return RosterConfigSchema.parse({
-    schema_version: 2,
-    heterogeneous_review: rolesConfig.heterogeneous_review,
-    pm_orchestration: {},
-    roster,
-  });
-}
-
-/**
- * Projects `v0.0.5` `roster.yaml` back into legacy 7-role `RolesConfig` for backward compatibility.
- */
-export function deriveLegacyRolesConfigFromRoster(rosterConfig: RosterConfig): RolesConfig {
-  const roles: Partial<Record<RoleId, RoleAssignment>> = {};
-  for (const roleId of ROLE_IDS) {
-    const rosterKey = LEGACY_TO_ROSTER_KEY[roleId];
-    let entry = rosterConfig.roster[rosterKey];
-    if (roleId === "advisor" && (!entry || !entry.enabled)) {
-      const legacyArchitect = rosterConfig.roster.architect;
-      if (legacyArchitect?.enabled && legacyArchitect.secondary_stages.includes("advise")) {
-        entry = legacyArchitect;
-      }
-    }
-    if (!entry || !entry.enabled) continue;
-    const mapped = toLegacyAssignment(entry, roleId === "reviewer" ? "worker" : undefined);
-    if (mapped) {
-      roles[roleId] = mapped;
-    }
-  }
-  return RolesConfigSchema.parse({
-    schema_version: 1,
-    heterogeneous_review: rosterConfig.heterogeneous_review,
-    roles,
-  });
-}
-
 export const WorkflowTemplateSchema = z
   .object({
     id: z
@@ -837,7 +699,7 @@ export function createDefaultWorkflowsConfig(roster?: RosterConfig | null): Work
 
 /**
  * Projects single-source `WorkflowsConfig` back into `RosterConfig` (preserving any custom specialist
- * entries and `pm_orchestration` policy) so scheduler/PM/legacy `roles.yaml` remain in lockstep.
+ * entries and `pm_orchestration` policy) so scheduler and PM remain in lockstep.
  */
 export function projectWorkflowsConfigToRoster(
   workflows: WorkflowsConfig,

@@ -256,10 +256,13 @@ export function ChatComposer({
     role === "intake"
       ? state.workflows?.stage_bindings?.intake
       : (state.workflows?.stage_bindings?.resolver ?? state.workflows?.stage_bindings?.advisor);
-  const activeRoleAssignment = state.roles.roles[role];
-  const activeAgent = wfBinding?.provider || activeRoleAssignment?.agent || "";
-  const activeModel = wfBinding?.model || activeRoleAssignment?.model || "";
-  const activeEffort = wfBinding?.effort || activeRoleAssignment?.reasoning_effort || "";
+  const rosterEntry = state.roster?.roster?.[role === "intake" ? "pm" : "resolver"];
+  const activeAgent =
+    wfBinding?.provider || (rosterEntry?.enabled ? rosterEntry.primary?.provider : undefined) || "";
+  const activeModel =
+    wfBinding?.model || (rosterEntry?.enabled ? rosterEntry.primary?.model : undefined) || "";
+  const activeEffort =
+    wfBinding?.effort || (rosterEntry?.enabled ? rosterEntry.primary?.effort : undefined) || "";
 
   const [commands, setCommands] = useState<ChatCommandItem[]>(() => FALLBACK_KILN_COMMANDS[role]);
   const [mcpServers, setMcpServers] = useState<ChatMcpServerItem[]>([]);

@@ -93,11 +93,6 @@ describe("Intake live SSE draft_updated sync & contract.goal preservation", () =
           freeze_patterns: [],
         },
       },
-      roles: {
-        schema_version: 1,
-        heterogeneous_review: false,
-        roles: { intake: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false } },
-      },
       roster: {
         schema_version: 2,
         heterogeneous_review: false,
@@ -374,11 +369,6 @@ describe("Intake live SSE draft_updated sync & contract.goal preservation", () =
           clone_deps: [],
           freeze_patterns: [],
         },
-      },
-      roles: {
-        schema_version: 1,
-        heterogeneous_review: false,
-        roles: { intake: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false } },
       },
       roster: {
         schema_version: 2,

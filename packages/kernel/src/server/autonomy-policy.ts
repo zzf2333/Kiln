@@ -14,7 +14,12 @@ import {
   type TaskStatus,
   type WorkflowsConfig,
 } from "@kiln/protocol";
-import { assertSafeSegment, readYamlOptional, type KilnStore } from "../store/index.js";
+import {
+  assertSafeSegment,
+  readYamlOptional,
+  type DerivedTaskState,
+  type KilnStore,
+} from "../store/index.js";
 import type { TaskStateMachine } from "../state/index.js";
 import type { PendingDecisionStore } from "./pending-decisions.js";
 
@@ -455,6 +460,14 @@ export function sweepOvernightWaitingDecisions(params: {
   ) => void;
   syncCaffeinate: () => void;
   wake: () => Promise<void>;
+  tryRouteToColdAdvisor?: (ctx: {
+    card: TaskCard;
+    decision: PendingDecision;
+    decisionWithoutLedger: PendingDecision;
+    optionId: string;
+    reason: string;
+    nowIso: string;
+  }) => { state: DerivedTaskState } | null;
 }): string[] {
   const adoptedTaskIds: string[] = [];
   const workflows = params.store.readConfig("workflows");
@@ -492,6 +505,27 @@ export function sweepOvernightWaitingDecisions(params: {
 
     try {
       const nowIso = new Date(params.nowMs).toISOString();
+      const advisorRouted =
+        decision.reason !== "plan_need_decision" && params.tryRouteToColdAdvisor
+          ? params.tryRouteToColdAdvisor({
+              card,
+              decision,
+              decisionWithoutLedger,
+              optionId: check.optionId,
+              reason: check.reason,
+              nowIso,
+            })
+          : null;
+      if (advisorRouted !== null) {
+        params.pendingDecisions.remove(decision.task_id);
+        params.publishTaskUpdated(decision.task_id, {
+          status: advisorRouted.state.status,
+          ...(advisorRouted.state.stage !== null ? { stage: advisorRouted.state.stage } : {}),
+          contractVersion: advisorRouted.state.contractVersion,
+        });
+        adoptedTaskIds.push(decision.task_id);
+        continue;
+      }
       const result = params.stateMachine.applyDecision({
         taskId: decision.task_id,
         decision: decisionWithoutLedger,

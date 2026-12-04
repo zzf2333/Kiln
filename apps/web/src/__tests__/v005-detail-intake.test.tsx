@@ -80,11 +80,6 @@ function makeRosterBootstrap(overrides: Partial<BootstrapResponse> = {}): Bootst
         freeze_patterns: [],
       },
     },
-    roles: {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {},
-    },
     roster: {
       schema_version: 2,
       heterogeneous_review: true,

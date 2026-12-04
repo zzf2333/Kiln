@@ -223,20 +223,21 @@ export function DetailActiveRunStage({
                   type="text"
                   className="input input-sm"
                   aria-label="中途纠偏指令"
-                  placeholder="输入补充要求实时纠偏…"
+                  placeholder="输入指令，Enter 即时切入 / Shift+Enter 排队纠偏…"
                   value={quickSteerText}
                   disabled={quickSteerBusy}
                   onChange={(e) => setQuickSteerText(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      void submitQuickSteer(e.metaKey || e.ctrlKey);
+                      void submitQuickSteer(!e.shiftKey);
                     }
                   }}
                 />
                 <button
                   type="button"
                   className="btn btn-sm btn-light"
+                  title="追加到后续阶段纠偏队列 (Shift+Enter)"
                   disabled={quickSteerBusy || quickSteerText.trim().length === 0}
                   onClick={() => void submitQuickSteer(false)}
                 >
@@ -246,7 +247,7 @@ export function DetailActiveRunStage({
                   type="button"
                   className="btn btn-sm"
                   data-quick-steer-interrupt="true"
-                  title="温和打断当前回合（保留会话热缓存）并立即注入新指令 (⌘/Ctrl+Enter)"
+                  title="温和打断当前回合并在同会话即时注入新指令 (Enter / ⌘+Enter)"
                   disabled={quickSteerBusy || quickSteerText.trim().length === 0}
                   onClick={() => void submitQuickSteer(true)}
                 >

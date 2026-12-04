@@ -13,7 +13,7 @@ body:
     attributes:
       label: Kiln Version
       description: Output of `kiln -v` or your Desktop app version (or git commit SHA if built from source).
-      placeholder: "e.g. 0.0.10 or main (2b15aec)"
+      placeholder: "e.g. 0.0.11 or main (2b15aec)"
     validations:
       required: true
 

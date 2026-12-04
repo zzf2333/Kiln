@@ -308,7 +308,7 @@ describe("DetailView V2 Scheme B (narrow-left flow rail + wide precision ledger)
     expect(livePanel?.textContent).toContain("实时执行动态");
     expect(livePanel?.textContent).toContain("pnpm typecheck");
 
-    const quickSteerInput = within(livePanel as HTMLElement).getByPlaceholderText(/补充要求/);
+    const quickSteerInput = within(livePanel as HTMLElement).getByLabelText("中途纠偏指令");
     fireEvent.change(quickSteerInput, { target: { value: "优先检查归档仓库标记" } });
     fireEvent.click(within(livePanel as HTMLElement).getByRole("button", { name: "发送纠偏" }));
     await waitFor(() => {
@@ -750,12 +750,12 @@ describe("DetailView V2 Scheme B (narrow-left flow rail + wide precision ledger)
     fireEvent.click(contractFold!.querySelector("summary")!);
     expect(contractFold?.querySelector(".ledger-fold-chevron")?.textContent).toBe("▴");
 
-    // 5. Enter submits quick-steer; typing draft then switching tasks clears both quick-steer and acceptLogPreview
-    const quickSteerInput = within(livePanel as HTMLElement).getByPlaceholderText(
-      /补充要求/,
+    // 5. Shift+Enter submits queued quick-steer; typing draft then switching tasks clears both quick-steer and acceptLogPreview
+    const quickSteerInput = within(livePanel as HTMLElement).getByLabelText(
+      "中途纠偏指令",
     ) as HTMLInputElement;
     fireEvent.change(quickSteerInput, { target: { value: "回车提交测试" } });
-    fireEvent.keyDown(quickSteerInput, { key: "Enter" });
+    fireEvent.keyDown(quickSteerInput, { key: "Enter", shiftKey: true });
     await waitFor(() => {
       expect(steerCalls).toEqual([{ message: "回车提交测试", interrupt: false }]);
     });
@@ -779,8 +779,8 @@ describe("DetailView V2 Scheme B (narrow-left flow rail + wide precision ledger)
 
     expect(screen.queryByText("SERVICE_A_LOG_LINE")).toBeNull();
     const nextLivePanel = container.querySelector('[data-live-execution-panel="true"]')!;
-    const nextQuickSteerInput = within(nextLivePanel as HTMLElement).getByPlaceholderText(
-      /补充要求/,
+    const nextQuickSteerInput = within(nextLivePanel as HTMLElement).getByLabelText(
+      "中途纠偏指令",
     ) as HTMLInputElement;
     expect(nextQuickSteerInput.value).toBe("");
   });

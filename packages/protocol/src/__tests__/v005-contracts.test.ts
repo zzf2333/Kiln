@@ -22,12 +22,9 @@ import {
   ModelPricingSchema,
   PROVIDER_ADAPTER_KINDS,
   ProvidersConfigSchema,
-  RolesConfigSchema,
   RosterConfigSchema,
   createDefaultBuiltinRosterMetadata,
   createDefaultProvidersConfig,
-  deriveLegacyRolesConfigFromRoster,
-  migrateRolesConfigToRoster,
 } from "../config.js";
 import { MAX_ATTACHMENT_BYTES } from "../constants.js";
 import {
@@ -103,7 +100,7 @@ describe("v0.0.5 protocol contracts", () => {
     ).toBe(false);
   });
 
-  it("validates 16 built-in roster entries (with standalone advisor) and upgrades/projects v0.0.4 roles.yaml cleanly", () => {
+  it("validates 16 built-in roster entries (with standalone advisor) and enforces enabled primary binding", () => {
     const seed = createDefaultBuiltinRosterMetadata();
     expect(Object.keys(seed)).toHaveLength(BUILTIN_ROSTER_ROLE_IDS.length);
     expect(seed.tester.mode).toBe("kernel");
@@ -139,77 +136,39 @@ describe("v0.0.5 protocol contracts", () => {
       }).success,
     ).toBe(false);
 
-    const legacy = RolesConfigSchema.parse({
-      schema_version: 1,
+    const parsed = RosterConfigSchema.parse({
+      schema_version: 2,
       heterogeneous_review: true,
-      roles: {
-        intake: { agent: "claude", model: "claude-sonnet-4-6", reasoning_effort: "medium" },
-        worker: {
-          agent: "codex",
-          model: "gpt-5.4",
-          reasoning_effort: "high",
-          fallback: { agent: "pi", model: "magpie/group/work" },
+      roster: {
+        ...seed,
+        pm: {
+          ...seed.pm,
+          enabled: true,
+          primary: { provider: "claude", model: "claude-sonnet-4-6", effort: "medium" },
+        },
+        main_dev: {
+          ...seed.main_dev,
+          enabled: true,
+          primary: { provider: "codex", model: "gpt-5.4", effort: "high" },
+          fallbacks: [{ provider: "pi", model: "magpie/group/work" }],
         },
         reviewer: {
-          agent: "agy",
-          model: "gemini-3-pro",
-          avoid_same_model_as: "worker",
+          ...seed.reviewer,
+          enabled: true,
+          primary: { provider: "agy", model: "gemini-3-pro" },
         },
-        advisor: { agent: "claude", model: "claude-opus-4-6" },
+        advisor: {
+          ...seed.advisor,
+          enabled: true,
+          primary: { provider: "claude", model: "claude-opus-4-6" },
+        },
       },
     });
-
-    const upgraded = migrateRolesConfigToRoster(legacy);
-    expect(upgraded.schema_version).toBe(2);
-    expect(upgraded.roster.pm?.enabled).toBe(true);
-    expect(upgraded.roster.pm?.primary).toEqual({
-      provider: "claude",
-      model: "claude-sonnet-4-6",
-      effort: "medium",
-    });
-    expect(upgraded.roster.main_dev?.fallbacks).toEqual([
+    expect(parsed.roster.pm?.primary?.model).toBe("claude-sonnet-4-6");
+    expect(parsed.roster.main_dev?.fallbacks).toEqual([
       { provider: "pi", model: "magpie/group/work" },
     ]);
-    expect(upgraded.roster.advisor?.primary?.model).toBe("claude-opus-4-6");
-    expect(upgraded.roster.advisor?.enabled).toBe(true);
-    expect(upgraded.roster.architect?.enabled).toBe(false);
-
-    const projected = deriveLegacyRolesConfigFromRoster(upgraded);
-    expect(projected.roles.intake?.model).toBe("claude-sonnet-4-6");
-    expect(projected.roles.worker?.fallback?.agent).toBe("pi");
-    expect(projected.roles.reviewer?.avoid_same_model_as).toBe("worker");
-    expect(projected.roles.advisor?.model).toBe("claude-opus-4-6");
-
-    // New roster with only architect enabled (no advise secondary stage) does NOT populate legacy advisor
-    const architectOnlyRoster = RosterConfigSchema.parse({
-      schema_version: 2,
-      roster: {
-        ...seed,
-        architect: {
-          ...seed.architect,
-          enabled: true,
-          primary: { provider: "codex", model: "gpt-5.4" },
-        },
-      },
-    });
-    expect(deriveLegacyRolesConfigFromRoster(architectOnlyRoster).roles.advisor).toBeUndefined();
-
-    // Legacy v0.0.5-early roster where architect still carries secondary_stages: ["advise"] retains compatibility
-    const legacyArchitectAdviseRoster = RosterConfigSchema.parse({
-      schema_version: 2,
-      roster: {
-        ...seed,
-        architect: {
-          ...seed.architect,
-          enabled: true,
-          secondary_stages: ["advise"],
-          primary: { provider: "claude", model: "claude-sonnet-4-6" },
-        },
-      },
-    });
-    expect(
-      deriveLegacyRolesConfigFromRoster(legacyArchitectAdviseRoster).roles.advisor?.model,
-    ).toBe("claude-sonnet-4-6");
+    expect(parsed.roster.advisor?.primary?.model).toBe("claude-opus-4-6");
   });
 
   it("supports 5-field pricing, cache-write fallback, orthogonal billing, and CacheNetSavedUsd", () => {

@@ -6,40 +6,56 @@ import {
   DevicesConfigSchema,
   LimitsConfigSchema,
   RemoteConfigSchema,
-  RolesConfigSchema,
+  createDefaultBuiltinRosterMetadata,
   createDefaultRemoteConfig,
+  RosterConfigSchema,
 } from "../config.js";
 import { RunEventSchema, SseEventSchema } from "../events.js";
 import * as webExports from "../web.js";
 
 describe("config, events, and zero-node-dependency invariant", () => {
-  it("validates 7 roles config and defaults allow_full_access_fallback to false", () => {
-    const cfg = RolesConfigSchema.parse({
-      schema_version: 1,
-      roles: {
-        intake: { agent: "codex", model: "gpt-6.2-sol" },
-        worker: {
-          agent: "pi",
-          model: "magpie/group/work",
-          fallback: { agent: "codex", model: "gpt-6.2-sol" },
+  it("validates roster config and defaults allow_full_access_fallback to false", () => {
+    const defaults = createDefaultBuiltinRosterMetadata();
+    const cfg = RosterConfigSchema.parse({
+      schema_version: 2,
+      roster: {
+        ...defaults,
+        pm: { ...defaults.pm, enabled: true, primary: { provider: "codex", model: "gpt-6.2-sol" } },
+        main_dev: {
+          ...defaults.main_dev,
+          enabled: true,
+          primary: { provider: "pi", model: "magpie/group/work" },
+          fallbacks: [{ provider: "codex", model: "gpt-6.2-sol" }],
         },
         reviewer: {
-          agent: "codex",
-          model: "gpt-6.2-astra",
-          avoid_same_model_as: "worker",
+          ...defaults.reviewer,
+          enabled: true,
+          primary: { provider: "codex", model: "gpt-6.2-astra" },
+          avoid_same_as: "implement",
         },
       },
     });
     expect(cfg.heterogeneous_review).toBe(true);
-    expect(cfg.roles.worker?.allow_full_access_fallback).toBe(false);
+    expect(cfg.roster.main_dev?.allow_full_access_fallback).toBe(false);
   });
 
-  it("rejects unknown role keys and RunEvent usage with cached > input", () => {
-    const unknownRole = RolesConfigSchema.safeParse({
-      schema_version: 1,
-      roles: { pm: { agent: "codex", model: "gpt-6.2-sol" } },
+  it("rejects invalid roster keys and RunEvent usage with cached > input", () => {
+    const badRosterKey = RosterConfigSchema.safeParse({
+      schema_version: 2,
+      roster: {
+        "Bad Key!": {
+          group: "custom",
+          enabled: true,
+          name: "Bad",
+          stage: "implement",
+          perm: "workspace_write",
+          traits: "x",
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6.2-sol" },
+        },
+      },
     });
-    expect(unknownRole.success).toBe(false);
+    expect(badRosterKey.success).toBe(false);
 
     const badUsageEvent = RunEventSchema.safeParse({
       kind: "usage",

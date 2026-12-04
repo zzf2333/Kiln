@@ -13,7 +13,6 @@ import {
   type LimitsConfig,
   type Priority,
   type RoleId,
-  type RolesConfig,
   type RosterConfig,
   type RosterPermission,
   type StageId,
@@ -47,7 +46,6 @@ import {
 } from "./locks.js";
 import {
   filterCandidatesAvoidingPeers,
-  resolveRoleAssignment,
   resolveRosterStageAssignment,
   type ResolvedRoleAssignment,
 } from "./role-resolver.js";
@@ -98,7 +96,7 @@ export interface KilnSchedulerOptions {
   store: KilnStore;
   stateMachine?: TaskStateMachine;
   limits?: LimitsConfig;
-  rolesConfig?: RolesConfig;
+  rosterConfig?: RosterConfig;
   rateLimitTracker?: RateLimitTracker;
   providerHealth?: ProviderHealthTracker;
   agentCapabilitiesMap?: ReadonlyMap<string, BackendCapabilities>;
@@ -514,7 +512,7 @@ function emptyTickResult(nextCooldownWakeAtMs: number | null = null): SchedulerT
 export class KilnScheduler {
   private readonly store: KilnStore;
   private readonly limitsOverride: LimitsConfig | undefined;
-  private readonly rolesConfigOverride: RolesConfig | undefined;
+  private readonly rosterConfigOverride: RosterConfig | undefined;
   private readonly rateLimitTracker: RateLimitTracker;
   private readonly providerHealth: ProviderHealthTracker | undefined;
   private readonly agentCapabilitiesMap: ReadonlyMap<string, BackendCapabilities> | undefined;
@@ -546,7 +544,7 @@ export class KilnScheduler {
     this.store = options.store;
     void options.stateMachine;
     this.limitsOverride = options.limits ? LimitsConfigSchema.parse(options.limits) : undefined;
-    this.rolesConfigOverride = options.rolesConfig;
+    this.rosterConfigOverride = options.rosterConfig;
     this.rateLimitTracker = options.rateLimitTracker ?? new RateLimitTracker();
     this.providerHealth = options.providerHealth;
     this.agentCapabilitiesMap = options.agentCapabilitiesMap;
@@ -679,10 +677,6 @@ export class KilnScheduler {
     return this.store.readConfig("limits") ?? LimitsConfigSchema.parse({ schema_version: 1 });
   }
 
-  private loadRolesConfig(): RolesConfig | null {
-    return this.rolesConfigOverride ?? this.store.readConfig("roles");
-  }
-
   private async executeTick(): Promise<SchedulerTickResult> {
     if (this.stopped) {
       return emptyTickResult();
@@ -693,8 +687,7 @@ export class KilnScheduler {
 
     const limits = this.loadLimits();
     const rosterConfig: RosterConfig | null =
-      this.rolesConfigOverride === undefined ? this.store.readConfig("roster") : null;
-    const rolesConfig = rosterConfig === null ? this.loadRolesConfig() : null;
+      this.rosterConfigOverride ?? this.store.readConfig("roster");
     const rows = this.store.listTasks();
     const activeLeases = this.store.listActiveStageLeases();
     const activeLeaseTaskIds = new Set(activeLeases.map((lease) => lease.task_id));
@@ -1122,53 +1115,6 @@ export class KilnScheduler {
           }
           if (stage === "research" && roleAssignment === null) {
             role = null;
-          }
-        } else if (rolesConfig && role !== null && stage !== "verify" && stage !== "deliver") {
-          const isTestFirstLockNode =
-            stage === "implement" &&
-            stageNode?.kind === "agent" &&
-            stageNode.mode === "test_first_lock";
-          if (nodeOverride?.binding) {
-            roleAssignment = {
-              role,
-              ...(nodeOverride.label !== undefined ? { stepLabel: nodeOverride.label } : {}),
-              ...(nodeOverride.instructions !== undefined
-                ? { customInstructions: nodeOverride.instructions }
-                : {}),
-              ...(nodeOverride.binding.backend_id !== undefined
-                ? { backendId: nodeOverride.binding.backend_id }
-                : {}),
-              agent: nodeOverride.binding.provider,
-              model: nodeOverride.binding.model,
-              ...(nodeOverride.binding.effort !== undefined
-                ? { reasoningEffort: nodeOverride.binding.effort }
-                : {}),
-              freshContext: stage !== "implement" || isTestFirstLockNode,
-              allowFullAccessFallback: false,
-              usedFallback: false,
-            };
-          } else {
-            const shouldResolveRole =
-              (stage !== "accept" && stage !== "plan") || rolesConfig.roles[role] !== undefined;
-            if (shouldResolveRole) {
-              roleAssignment = resolveRoleAssignment(
-                rolesConfig,
-                role,
-                this.agentCapabilitiesMap !== undefined
-                  ? { agentCapabilitiesMap: this.agentCapabilitiesMap }
-                  : {},
-              );
-              if (roleAssignment) {
-                roleAssignment = {
-                  ...roleAssignment,
-                  ...(nodeOverride?.label !== undefined ? { stepLabel: nodeOverride.label } : {}),
-                  ...(nodeOverride?.instructions !== undefined
-                    ? { customInstructions: nodeOverride.instructions }
-                    : {}),
-                  ...(isTestFirstLockNode ? { freshContext: true } : {}),
-                };
-              }
-            }
           }
         }
       } catch (error) {

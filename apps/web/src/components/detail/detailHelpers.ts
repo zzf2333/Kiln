@@ -331,3 +331,8 @@ export function formatRawRunEvent(ev: TaskRunDetail["events"][number]): string {
   }
   return "[thinking]";
 }
+
+export function formatSteerToast(res: { interrupted: boolean; mode?: string }): string {
+  if (res.mode === "interrupt_in_place") return "已同轮即时切入新指令";
+  return res.interrupted ? "已中断当前棒并携新指令重跑" : "已记录补充纠偏指令，下一棒生效";
+}

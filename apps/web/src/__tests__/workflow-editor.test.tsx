@@ -59,7 +59,6 @@ function makeWorkflowBootstrap(overrides: Partial<BootstrapResponse> = {}): Boot
         freeze_patterns: [],
       },
     },
-    roles: { schema_version: 1, heterogeneous_review: false, roles: {} },
     limits: {
       schema_version: 1,
       max_concurrent_slots: 5,
@@ -128,7 +127,6 @@ function makeWorkflowBootstrap(overrides: Partial<BootstrapResponse> = {}): Boot
       },
     ],
     settings: {
-      roles: { schema_version: 1, heterogeneous_review: false, roles: {} },
       limits: {
         schema_version: 1,
         max_concurrent_slots: 5,

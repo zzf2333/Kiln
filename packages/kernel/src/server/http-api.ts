@@ -29,7 +29,6 @@ import {
   RemoteNotificationTestRequestSchema,
   ResolveTaskChecklistRequestSchema,
   RollbackCheckpointRequestSchema,
-  RolesConfigSchema,
   RosterConfigSchema,
   RunEventSchema,
   RunMetaSchema,
@@ -49,11 +48,8 @@ import {
   WorkflowsConfigSchema,
   WorkspaceModeSchema,
   createDefaultWorkflowsConfig,
-  deriveLegacyRolesConfigFromRoster,
-  describeTaskAcceptanceMode,
   projectWorkflowsConfigToRoster,
   type DiscoverSpacesResponse,
-  type LedgerFile,
   type OpenRunTuiResponse,
   type PendingDecision,
   type PickDirectoryResponse,
@@ -95,7 +91,6 @@ import {
 import {
   InvalidStateTransitionError,
   TaskStateMachine,
-  getTaskPipelineStages,
   nextTaskStageAfter,
   type ContractUpdateInput,
 } from "../state/index.js";
@@ -111,6 +106,7 @@ import {
   KilnStore,
   assertSafeSegment,
   deriveTaskStatus,
+  parseStoredDoneDigest,
   readNdjsonValidated,
   readYamlOptional,
   writeFileAtomic,
@@ -118,14 +114,12 @@ import {
 } from "../store/index.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import {
-  copyDraftAttachmentsToTask,
   deleteDraftAttachment,
   resolveReadableAttachmentFile,
   saveDraftAttachment,
-  validateCommitAttachments,
 } from "./attachments.js";
 import { readAttachmentUploadPayload } from "./attachment-upload.js";
-import { computeDoneCardDigest, createExpressTask, dispatchBatchTasks } from "./express-task.js";
+import { createExpressTask, dispatchBatchTasks } from "./express-task.js";
 import {
   ChatMessageRecordSchema,
   getBuiltinChatCommands,
@@ -140,7 +134,6 @@ import {
   readLedgerProposals,
   readOptionalText,
   readTaskCardOptional,
-  resolveCardLimits,
 } from "./pending-decisions.js";
 import type { LiveRateTracker } from "./rate-tracker.js";
 import {
@@ -190,11 +183,14 @@ import {
   listSpaceFiles,
   pickLocalDirectory,
   revealLocalPath,
-  validateCommitContract,
-  validateCommitWorkflow,
-  validateCommitWorkspace,
 } from "./space-inspect.js";
+import {
+  loadAllLedgers,
+  readActiveSoftStallSilentSec,
+  resolveTaskLastAgentModel,
+} from "./bootstrap-helpers.js";
 import { commitSplitCards } from "./split-commit.js";
+import { commitTaskCardsBatch } from "./task-commit.js";
 import type { SseHub } from "./sse.js";
 import {
   createStaticFilesHandler,
@@ -281,6 +277,7 @@ export interface HttpApiDependencies {
     steer: SteerNote;
     state: ReturnType<typeof deriveTaskStatus>;
     interrupted: boolean;
+    mode?: "interrupt_in_place" | "interrupt_rework" | "queued";
   }>;
   onTaskCancelled?: (taskId: string) => Promise<void> | void;
   onTaskCompleted?: (taskId: string) => Promise<void> | void;
@@ -302,7 +299,7 @@ export interface HttpApiDependencies {
     targetStage?: StageId,
   ) => Promise<{ ok: true } | { ok: false; reason: string; message: string }>;
   onSettingsUpdated?: (
-    section: "roles" | "limits" | "pricing" | "providers" | "roster",
+    section: "limits" | "pricing" | "providers" | "roster",
   ) => Promise<AutoSeedWorkflowResult | void> | AutoSeedWorkflowResult | void;
   version?: string;
 }
@@ -379,76 +376,6 @@ const CommitSplitDraftRequestSchema = z.object({
 const ChatMessageBodySchema = z.object({
   message: z.string().trim().min(1),
 });
-
-function loadAllLedgers(
-  store: KilnStore,
-  extraSpaceIds: Iterable<string> = [],
-): Record<string, LedgerFile> {
-  const spaceIds = new Set<string>(extraSpaceIds);
-  if (fs.existsSync(store.paths.ledgerDir)) {
-    for (const entry of fs.readdirSync(store.paths.ledgerDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name.startsWith(".") || !entry.name.endsWith(".yaml")) {
-        continue;
-      }
-      const spaceId = entry.name.slice(0, -".yaml".length);
-      spaceIds.add(assertSafeSegment(spaceId, "spaceId"));
-    }
-  }
-
-  const ledgers: Record<string, LedgerFile> = {};
-  for (const spaceId of Array.from(spaceIds).sort()) {
-    const file = store.readLedger(spaceId);
-    if (file) {
-      ledgers[spaceId] = file;
-    }
-  }
-  return ledgers;
-}
-
-function readLatestRunMeta(store: KilnStore, taskId: string): RunMeta | null {
-  const runsDir = store.paths.runsDir(taskId);
-  if (!fs.existsSync(runsDir)) {
-    return null;
-  }
-  const dirNames = fs
-    .readdirSync(runsDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
-    .map((e) => assertSafeSegment(e.name, "runDirName"))
-    .sort((a, b) => a.localeCompare(b));
-
-  for (let i = dirNames.length - 1; i >= 0; i--) {
-    const meta = readYamlOptional(store.paths.runYaml(taskId, dirNames[i]!), RunMetaSchema);
-    if (meta) {
-      return meta;
-    }
-  }
-  return null;
-}
-
-function readActiveSoftStallSilentSec(store: KilnStore, taskId: string): number | undefined {
-  const runsDir = store.paths.runsDir(taskId);
-  if (!fs.existsSync(runsDir)) {
-    return undefined;
-  }
-  const dirNames = fs
-    .readdirSync(runsDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
-    .map((e) => assertSafeSegment(e.name, "runDirName"))
-    .sort((a, b) => a.localeCompare(b));
-  const latestDir = dirNames[dirNames.length - 1];
-  if (!latestDir) {
-    return undefined;
-  }
-  const events = readNdjsonValidated(
-    store.paths.runEventsNdjson(taskId, latestDir),
-    RunEventSchema,
-  );
-  const lastEv = events[events.length - 1];
-  if (lastEv?.kind === "stall_warning" && lastEv.phase === "soft_warning") {
-    return lastEv.silentSec;
-  }
-  return undefined;
-}
 
 function readHostBackupManifestOptional(
   store: KilnStore,
@@ -634,7 +561,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   const remoteAuth = deps.remoteAuth ?? new RemoteAuthManager({ store, sseHub });
   const remoteNotifier = deps.remoteNotifier ?? new RemoteNotifier({ store });
   const scriptRunner = deps.scriptRunner ?? new KilnScriptRunner({ store, sseHub });
-  const version = deps.version ?? "0.0.10";
+  const version = deps.version ?? "0.0.11";
   const instanceId = createHash("sha256")
     .update(path.resolve(store.paths.home))
     .digest("hex")
@@ -1592,7 +1519,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     const backendSnap = await snapshotBackends(backendRegistry, {
       timeoutMs: backendQueryTimeoutMs,
     });
-    const roles = store.readConfig("roles");
     const limits = store.readConfig("limits");
     const pricing = store.readConfig("pricing");
     const roster = store.readEffectiveRosterConfig();
@@ -1616,7 +1542,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       const derived = deriveTaskStatus(card, stateEvents);
       const taskTurns = store.listUsageTurns({ taskId: row.id });
       const taskUsage = computeUsageSnapshot(taskTurns, pricing);
-      const latestRun = readLatestRunMeta(store, row.id);
+      const lastAgentModel = resolveTaskLastAgentModel(row, taskTurns.at(-1));
       const pending = row.status === "waiting" ? pendingDecisions.get(row.id) : null;
       const latestWaiting =
         row.status === "waiting"
@@ -1660,7 +1586,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         summary: card.contract.goal,
         has_host_backup: hasHostBackup,
         ...(stallSilentSec !== undefined ? { stall_silent_sec: stallSilentSec } : {}),
-        ...(latestRun !== null ? { agent: latestRun.agent, model: latestRun.model } : {}),
+        ...lastAgentModel,
         ...(row.status === "waiting"
           ? {
               waiting_reason:
@@ -1676,7 +1602,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         ...(card.autonomy !== undefined ? { autonomy: card.autonomy } : {}),
         ...(row.status === "done"
           ? (() => {
-              const digest = computeDoneCardDigest(store, row.id, taskUsage);
+              const digest = parseStoredDoneDigest(row.done_digest_json);
               return digest ? { done_digest: digest } : {};
             })()
           : {}),
@@ -1723,14 +1649,12 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         },
       },
       settings: {
-        roles,
         limits,
         pricing,
         roster,
         workflows,
         ...(providersConfig !== undefined ? { providers: providersConfig } : {}),
       },
-      roles,
       roster,
       workflows,
       limits,
@@ -2320,122 +2244,58 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       });
     }
 
-    const taskId = assertSafeSegment(input.id ?? `t-${randomUUID().slice(0, 8)}`, "taskId");
-    if (store.getTaskIndex(taskId) !== null || fs.existsSync(store.paths.cardYaml(taskId))) {
-      throw new ServerHttpError(409, {
-        error: "task_already_exists",
-        taskId,
-        message: `Task "${taskId}" already exists`,
-      });
-    }
     const space = assertSafeSegment(input.space ?? existingDraft.space, "space");
-    const workspaceMode = input.workspace_mode ?? existingDraft.workspace_mode;
-    validateCommitWorkspace(store, space, workspaceMode);
-    const nextWorkflow = input.workflow ?? existingDraft.workflow;
-    const roster = store.readEffectiveRosterConfig();
-    validateCommitWorkflow(workspaceMode, nextWorkflow, roster);
-
-    const now = new Date().toISOString();
-
-    let created;
-    try {
-      const copiedAttachments =
-        existingDraft.attachments && existingDraft.attachments.length > 0
-          ? copyDraftAttachmentsToTask(store, draftId, taskId, existingDraft.attachments)
-          : [];
-      validateCommitAttachments(copiedAttachments, taskId);
-      const card = TaskCardSchema.parse({
-        schema_version: 1,
-        id: taskId,
-        title: input.title ?? existingDraft.title,
-        space,
-        priority: input.priority ?? existingDraft.priority,
-        track: input.track ?? existingDraft.track,
-        workspace_mode: workspaceMode,
-        parent: input.parent ?? null,
-        depends_on: input.depends_on ?? existingDraft.depends_on,
-        ...(nextWorkflow !== undefined ? { workflow: nextWorkflow } : {}),
-        ...((input.autonomy ?? existingDraft.autonomy) !== undefined
-          ? { autonomy: input.autonomy ?? existingDraft.autonomy }
-          : {}),
-        ...(copiedAttachments.length > 0 ? { attachments: copiedAttachments } : {}),
-        ...(existingDraft.external_ref !== undefined
-          ? { external_ref: existingDraft.external_ref }
-          : {}),
-        contract_version: 1,
-        contract: {
-          ...existingDraft.contract,
-          ...(input.contract ?? {}),
-          accept_files_hash:
-            input.contract?.accept_files_hash?.trim() ||
-            existingDraft.contract.accept_files_hash?.trim() ||
-            "pending",
-        },
-        limits: resolveCardLimits(store, input.limits),
-        created_at: now,
-        updated_at: now,
-      });
-      validateCommitContract(store, card.contract);
-      const draftResearch = store.readDraftResearch(draftId);
-      created = stateMachine.createTask(card, effectiveBrief);
-      if (draftResearch && draftResearch.trim().length > 0) {
-        store.writeTaskResearch(created.card.id, draftResearch);
-      }
-    } catch (err) {
-      store.deleteTaskOnRollback(taskId);
-      throw err;
-    }
-    store.deleteDraft(draftId);
-    if (created.state.status === "waiting") {
-      const dec = pendingDecisions.ensureUpstreamCancelledDecision(created.card.id);
-      if (dec) {
-        sseHub.publish({
-          type: "decision.requested",
-          taskId: created.card.id,
-          priority: created.card.priority,
-          question: dec.question,
-        });
-      }
-    }
-    caffeinate.syncRunningCount(countRunningLeafTasks(store));
-    sseHub.publish({
-      type: "task.updated",
-      taskId: created.card.id,
-      patch: {
-        status: created.state.status,
-        priority: created.card.priority,
-        effectivePriority: created.effectivePriority,
-        contractVersion: created.card.contract_version,
-      },
-    });
-    if (created.state.status === "queued") {
-      onTaskQueued?.(created.card.id);
-    }
-    sseHub.publish({
-      type: "catalog.changed",
-      scope: "drafts",
-      at: new Date().toISOString(),
-    });
-
-    return c.json(
+    const draftResearch = store.readDraftResearch(draftId);
+    const batchRes = commitTaskCardsBatch(
       {
-        ok: true,
-        card: created.card,
-        state: {
-          ...created.state,
-          effectivePriority: created.effectivePriority,
-        },
-        workflow_summary: {
-          accept_mode: describeTaskAcceptanceMode({
-            track: created.card.track,
-            human_accept: created.card.contract.human_accept,
-            workflow: created.card.workflow,
-          }),
-          stages: getTaskPipelineStages(created.card, created.card.track),
-        },
+        store,
+        stateMachine,
+        pendingDecisions,
+        sseHub,
+        caffeinate,
+        ...(onTaskQueued !== undefined ? { onTaskQueued } : {}),
       },
-      201,
+      [
+        {
+          ...(input.id !== undefined ? { id: input.id } : {}),
+          title: input.title ?? existingDraft.title,
+          space,
+          priority: input.priority ?? existingDraft.priority,
+          track: input.track ?? existingDraft.track,
+          workspace_mode: input.workspace_mode ?? existingDraft.workspace_mode,
+          parent: input.parent ?? null,
+          depends_on: input.depends_on ?? existingDraft.depends_on,
+          ...((input.workflow ?? existingDraft.workflow) !== undefined
+            ? { workflow: input.workflow ?? existingDraft.workflow }
+            : {}),
+          ...((input.autonomy ?? existingDraft.autonomy) !== undefined
+            ? { autonomy: input.autonomy ?? existingDraft.autonomy }
+            : {}),
+          ...(existingDraft.attachments && existingDraft.attachments.length > 0
+            ? {
+                source_draft_id: draftId,
+                source_draft_attachments: existingDraft.attachments,
+              }
+            : {}),
+          ...(existingDraft.external_ref !== undefined
+            ? { external_ref: existingDraft.external_ref }
+            : {}),
+          contract: {
+            ...existingDraft.contract,
+            ...(input.contract ?? {}),
+            accept_files_hash:
+              input.contract?.accept_files_hash?.trim() ||
+              existingDraft.contract.accept_files_hash?.trim() ||
+              "pending",
+          },
+          ...(input.limits !== undefined ? { limits: input.limits } : {}),
+          brief_markdown: effectiveBrief,
+          ...(draftResearch ? { research_markdown: draftResearch } : {}),
+        },
+      ],
+      { archiveDraftId: draftId, publishDraftsCatalogChanged: true },
     );
+    return c.json(batchRes.items[0]!, 201);
   });
 
   app.post("/api/drafts/:id/commit-split", async (c) => {
@@ -2717,11 +2577,11 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         ok: true,
         taskId,
         interrupted: res.interrupted,
+        ...(res.mode !== undefined ? { mode: res.mode } : {}),
         steer: res.steer,
         state: res.state,
       });
     }
-
     const card = store.readTaskCard(taskId);
     const derived = deriveTaskStatus(card, store.readStateEvents(taskId));
     if (
@@ -2736,7 +2596,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         message: `Cannot steer task "${taskId}" in status "${derived.status}"`,
       });
     }
-
     const at = new Date().toISOString();
     const steerId = `steer-${randomUUID().slice(0, 8)}`;
     const nextState = store.appendStateEvent(taskId, {
@@ -2761,6 +2620,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       ok: true,
       taskId,
       interrupted: false,
+      mode: "queued",
       steer: {
         id: steerId,
         at,
@@ -3756,7 +3616,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
   app.put("/api/settings/:section", async (c) => {
     const section = c.req.param("section");
     if (
-      section !== "roles" &&
       section !== "limits" &&
       section !== "pricing" &&
       section !== "providers" &&
@@ -3766,7 +3625,7 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       throw new ServerHttpError(400, {
         error: "invalid_settings_section",
         section,
-        message: `Unknown settings section "${section}"; expected one of roles, limits, pricing, providers, roster, workflows`,
+        message: `Unknown settings section "${section}"; expected one of limits, pricing, providers, roster, workflows`,
       });
     }
 
@@ -3785,84 +3644,12 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       const existingRoster = store.readEffectiveRosterConfig();
       const projectedRoster = projectWorkflowsConfigToRoster(data, existingRoster);
       store.writeConfig("roster", projectedRoster);
-      store.writeConfig("roles", deriveLegacyRolesConfigFromRoster(projectedRoster));
       await Promise.resolve(onSettingsUpdated?.("roster"));
       return c.json({ ok: true, section, data, roster: projectedRoster });
-    }
-    if (section === "roles") {
-      const data = RolesConfigSchema.parse(rawBody);
-      store.writeConfig("roles", data);
-      const hasRosterOrWorkflows =
-        store.readConfig("roster") !== null || store.readConfig("workflows") !== null;
-      if (hasRosterOrWorkflows) {
-        const curRoster = store.readEffectiveRosterConfig();
-        const roleToRosterKey = {
-          intake: "pm",
-          worker: "main_dev",
-          advisor: "advisor",
-          reviewer: "reviewer",
-          verifier: "verifier",
-          triage: "triage",
-          resolver: "resolver",
-        } as const;
-        const nextRosterEntries = { ...curRoster.roster };
-        for (const [legacyRole, rosterKey] of Object.entries(roleToRosterKey)) {
-          const assignment = data.roles[legacyRole as keyof typeof data.roles];
-          const baseEntry = nextRosterEntries[rosterKey];
-          if (assignment && baseEntry) {
-            nextRosterEntries[rosterKey] = {
-              ...baseEntry,
-              enabled: true,
-              mode: "agent",
-              primary: {
-                provider: assignment.agent,
-                model: assignment.model,
-                ...(assignment.backend_id ? { backend_id: assignment.backend_id } : {}),
-                ...(assignment.reasoning_effort ? { effort: assignment.reasoning_effort } : {}),
-              },
-              ...(assignment.fallback
-                ? {
-                    fallbacks: [
-                      {
-                        provider: assignment.fallback.agent,
-                        model: assignment.fallback.model,
-                        ...(assignment.fallback.backend_id
-                          ? { backend_id: assignment.fallback.backend_id }
-                          : {}),
-                        ...(assignment.fallback.reasoning_effort
-                          ? { effort: assignment.fallback.reasoning_effort }
-                          : {}),
-                      },
-                    ],
-                  }
-                : {}),
-              allow_full_access_fallback: assignment.allow_full_access_fallback ?? false,
-            };
-          }
-        }
-        const syncedRoster = RosterConfigSchema.parse({
-          ...curRoster,
-          heterogeneous_review: data.heterogeneous_review,
-          roster: nextRosterEntries,
-        });
-        store.writeConfig("roster", syncedRoster);
-        if (store.readConfig("workflows") !== null) {
-          const curWf = store.readEffectiveWorkflowsConfig();
-          const syncedFromRoster = createDefaultWorkflowsConfig(syncedRoster);
-          store.writeConfig("workflows", {
-            ...syncedFromRoster,
-            default_template_id: curWf.default_template_id,
-            templates: curWf.templates,
-          });
-        }
-      }
-      await Promise.resolve(onSettingsUpdated?.("roles"));
-      return c.json({ ok: true, section, data });
     }
     if (section === "roster") {
       const data = RosterConfigSchema.parse(rawBody);
       store.writeConfig("roster", data);
-      store.writeConfig("roles", deriveLegacyRolesConfigFromRoster(data));
       if (store.readConfig("workflows") !== null) {
         const curWf = store.readEffectiveWorkflowsConfig();
         const syncedFromRoster = createDefaultWorkflowsConfig(data);
@@ -3888,9 +3675,6 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
           : {}),
         ...(seedResult && seedResult.seeded && seedResult.roster
           ? { seededRoster: seedResult.roster }
-          : {}),
-        ...(seedResult && seedResult.seeded && seedResult.roles
-          ? { seededRoles: seedResult.roles }
           : {}),
       });
     }

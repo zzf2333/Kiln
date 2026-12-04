@@ -59,7 +59,6 @@ import type {
   RevokeDeviceResponse,
   RollbackCheckpointRequest,
   RollbackCheckpointResponse,
-  RolesConfig,
   RosterConfig,
   RosterSettingsResponse,
   RunSpaceScriptRequest,
@@ -303,6 +302,7 @@ export async function steerTask(
   ok: true;
   taskId: string;
   interrupted: boolean;
+  mode?: "interrupt_in_place" | "interrupt_rework" | "queued";
   steer: {
     id: string;
     at: string;
@@ -314,10 +314,7 @@ export async function steerTask(
 }> {
   return await requestJson(`/api/tasks/${encodeURIComponent(taskId)}/steer`, {
     method: "POST",
-    body: JSON.stringify({
-      message: payload.message,
-      interrupt: Boolean(payload.interrupt),
-    }),
+    body: JSON.stringify({ message: payload.message, interrupt: Boolean(payload.interrupt) }),
   });
 }
 
@@ -620,7 +617,6 @@ export async function updateSettings<K extends keyof SettingsSectionMap>(
   roster?: RosterConfig;
   seededWorkflows?: SettingsSectionMap["workflows"];
   seededRoster?: RosterConfig;
-  seededRoles?: RolesConfig;
 }> {
   return await requestJson(`/api/settings/${encodeURIComponent(section)}`, {
     method: "PUT",
@@ -784,7 +780,6 @@ export async function detectProviders(): Promise<{
   providers: ProvidersStatusResponse["providers"];
   seededWorkflows?: SettingsSectionMap["workflows"];
   seededRoster?: RosterConfig;
-  seededRoles?: RolesConfig;
 }> {
   return await requestJson<{
     ok: true;
@@ -792,7 +787,6 @@ export async function detectProviders(): Promise<{
     providers: ProvidersStatusResponse["providers"];
     seededWorkflows?: SettingsSectionMap["workflows"];
     seededRoster?: RosterConfig;
-    seededRoles?: RolesConfig;
   }>("/api/providers/detect", {
     method: "POST",
     body: JSON.stringify({}),

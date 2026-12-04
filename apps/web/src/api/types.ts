@@ -66,7 +66,6 @@ import type {
   ResolveTaskChecklistRequest,
   RetroAttribution,
   RoleId,
-  RolesConfig,
   RosterConfig,
   RosterEntry,
   RosterExecutionMode,
@@ -279,14 +278,12 @@ export interface BootstrapResponse {
   drafts: DraftCardWithBrief[];
   spaces: Record<string, SpaceConfig>;
   settings?: {
-    roles: RolesConfig | null;
     limits: LimitsConfig | null;
     pricing: PricingConfig | null;
     roster?: RosterConfig | null;
     workflows?: WorkflowsConfig | null;
     providers?: ProvidersConfig | null;
   };
-  roles: RolesConfig | null;
   roster?: RosterConfig | null;
   workflows?: WorkflowsConfig | null;
   limits: LimitsConfig | null;
@@ -631,7 +628,6 @@ export interface ReconDraftResponse {
 }
 
 export type SettingsSectionMap = {
-  roles: RolesConfig;
   limits: LimitsConfig;
   pricing: PricingConfig;
   providers: ProvidersConfig;
@@ -657,7 +653,6 @@ export interface TestProviderResponse {
   modelsCount?: number;
   seededWorkflows?: WorkflowsConfig;
   seededRoster?: RosterConfig;
-  seededRoles?: RolesConfig;
 }
 
 export interface ProviderSettingsResponse {
@@ -819,7 +814,6 @@ export type {
   RemotePairChallengeResponse,
   ResolveTaskChecklistRequest,
   RetroAttribution,
-  RolesConfig,
   RollbackCheckpointRequest,
   RosterConfig,
   RosterEntry,

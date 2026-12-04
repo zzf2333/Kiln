@@ -8,7 +8,6 @@ import {
   PricingConfigSchema,
   ProvidersConfigSchema,
   RemoteConfigSchema,
-  RolesConfigSchema,
   RunEventSchema,
   RunMetaSchema,
   TaskCardSchema,
@@ -17,6 +16,7 @@ import { BackendRegistry, FakeBackend, type BackendAgentDescriptor } from "../..
 import { checkCircuitBreaker } from "../../state/escalation.js";
 import { KilnStore, writeYamlAtomic } from "../../store/index.js";
 import { KilndServer, computeGlobalBudgetStatus, computeTaskBudgetStatus } from "../index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 const tempDirs: string[] = [];
 
@@ -260,8 +260,8 @@ describe("Track 5 [B10] USD budget circuit breakers", () => {
       }),
     );
     store.writeConfig(
-      "roles",
-      RolesConfigSchema.parse({
+      "roster",
+      makeRosterFromLegacyRoles({
         schema_version: 1,
         heterogeneous_review: true,
         roles: {
@@ -468,8 +468,8 @@ describe("Track 5 [B10] USD budget circuit breakers", () => {
       }),
     );
     store.writeConfig(
-      "roles",
-      RolesConfigSchema.parse({
+      "roster",
+      makeRosterFromLegacyRoles({
         schema_version: 1,
         heterogeneous_review: true,
         roles: {

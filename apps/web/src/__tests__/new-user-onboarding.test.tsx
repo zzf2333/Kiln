@@ -152,11 +152,6 @@ function makeColdStartBootstrap(overrides: Partial<BootstrapResponse> = {}): Boo
         freeze_patterns: [],
       },
     },
-    roles: {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {},
-    },
     roster: {
       schema_version: 2,
       heterogeneous_review: false,
@@ -180,7 +175,6 @@ function makeColdStartBootstrap(overrides: Partial<BootstrapResponse> = {}): Boo
       templates: createDefaultWorkflowTemplates(),
     },
     settings: {
-      roles: { schema_version: 1, heterogeneous_review: false, roles: {} },
       limits: {
         schema_version: 1,
         max_concurrent_slots: 5,
@@ -628,14 +622,6 @@ describe("New user zero-CLI onboarding, intake guidance, and blocked-card recove
     const conflictSlice: ReadinessStateSlice = {
       authMode: "local",
       bootstrapLoaded: true,
-      roles: {
-        schema_version: 1,
-        heterogeneous_review: true,
-        roles: {
-          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-          reviewer: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        },
-      },
       roster: {
         ...baseRoster,
         heterogeneous_review: true,

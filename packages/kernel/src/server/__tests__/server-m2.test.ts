@@ -4,13 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  SseEventSchema,
-  buildWorkflowPreset,
-  type RolesConfig,
-  type SseEvent,
-  type TaskCard,
-} from "@kiln/protocol";
+import { SseEventSchema, buildWorkflowPreset, type SseEvent, type TaskCard } from "@kiln/protocol";
 import { FakeBackend, type ExecutionBackend } from "../../backend/index.js";
 import { stageHostScopedChanges } from "../../gate/index.js";
 import { writeFileAtomic } from "../../store/index.js";
@@ -22,6 +16,7 @@ import {
   extractChatOptionsFromReply,
   type RateTickPayload,
 } from "../index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 describe("M2 server modules: LiveRateTracker, static-files, chat & extended endpoints", () => {
   const tempDirs: string[] = [];
@@ -329,7 +324,7 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     expect(bootJson.liveRates.totals.tokPerSec).toBe(0);
 
     // Configure intake -> antigravity-full-only without allow_full_access_fallback => rejected with 409 full_access_only_provider
-    const badRoles: RolesConfig = {
+    const badRoles = makeRosterFromLegacyRoles({
       schema_version: 1,
       heterogeneous_review: true,
       roles: {
@@ -344,8 +339,8 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
           allow_full_access_fallback: false,
         },
       },
-    };
-    server.store.writeConfig("roles", badRoles);
+    });
+    server.store.writeConfig("roster", badRoles);
 
     await server.app.request(
       new Request("http://127.0.0.1/api/drafts", {
@@ -369,14 +364,17 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     expect(fakeBackend.getRecordedSpecs()).toHaveLength(0);
 
     // Switch intake/resolver -> codex => multi-turn chat works & persists to drafts/<id>-chat.ndjson
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        resolver: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    });
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+          resolver: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        },
+      }),
+    );
 
     fakeBackend.enqueueScript(
       [
@@ -726,18 +724,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     );
 
     // 1. Unknown backend_id in roles config returns 409 backend_unavailable (never 500)
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "nonexistent-backend",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "nonexistent-backend",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
     const missingBackendRes = await server.app.request(
       new Request("http://127.0.0.1/api/drafts/d-swap-1/chat", {
         method: "POST",
@@ -748,18 +749,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     expect(missingBackendRes.status).toBe(409);
 
     // 2. Chat with gpt-5.4, then hot-swap intake model to gpt-6-luna -> creates NEW session instead of reusing old
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
     fakeBackend.enqueueScript(
       [
         { kind: "message", text: "turn1", delta: false },
@@ -787,18 +791,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     const firstSessionId = draftAfter1.session_ref?.sessionId;
     expect(draftAfter1.session_ref?.meta?.kiln_chat_model).toBe("gpt-5.4");
 
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-6-luna",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-6-luna",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
     const chat2 = await server.app.request(
       new Request("http://127.0.0.1/api/drafts/d-swap-1/chat", {
         method: "POST",
@@ -850,18 +857,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     server.backendRegistry.register(fakeBackend);
     await server.start();
 
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
     server.store.writeSpace({
       schema_version: 1,
       id: "alpha",
@@ -1124,18 +1134,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
         }),
       }),
     );
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "custom-probe",
-          agent: "batch-only",
-          model: "batch-v1",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "custom-probe",
+            agent: "batch-only",
+            model: "batch-v1",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
     const batchRes = await server.app.request(
       new Request("http://127.0.0.1/api/drafts/d-nonmcp-1/chat", {
         method: "POST",
@@ -1150,18 +1163,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     });
 
     // 3. Antigravity full-access-only allowed on intake ONLY when allow_full_access_fallback is true
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "antigravity-full-only",
-          model: "gemini-3-pro",
-          allow_full_access_fallback: true,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "antigravity-full-only",
+            model: "gemini-3-pro",
+            allow_full_access_fallback: true,
+          },
         },
-      },
-    });
+      }),
+    );
     fakeBackend.enqueueScript(
       [
         { kind: "message", text: "Antigravity opt-in reply", delta: false },
@@ -1179,24 +1195,27 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     expect(agyOkRes.status).toBe(200);
 
     // 4. Pi non-MCP intake applies kiln-draft-patch, strips JSON block from visible reply, preserves local mode invariant, and degrades safely on malformed JSON
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "pi",
-          model: "magpie/group/fast",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "pi",
+            model: "magpie/group/fast",
+            allow_full_access_fallback: false,
+          },
+          resolver: {
+            backend_id: "fake",
+            agent: "pi",
+            model: "magpie/group/fast",
+            allow_full_access_fallback: false,
+          },
         },
-        resolver: {
-          backend_id: "fake",
-          agent: "pi",
-          model: "magpie/group/fast",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
     fakeBackend.enqueueScript(
       [
         {
@@ -1675,24 +1694,27 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     server.backendRegistry.register(fakeBackend);
     await server.start();
 
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "pi",
-          model: "magpie/group/fast",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "pi",
+            model: "magpie/group/fast",
+            allow_full_access_fallback: false,
+          },
+          worker: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-        worker: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
 
     await server.app.request(
       new Request("http://127.0.0.1/api/drafts", {
@@ -1981,24 +2003,27 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     server.backendRegistry.register(fakeBackend);
     await server.start();
 
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "pi",
-          model: "magpie/group/fast",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "pi",
+            model: "magpie/group/fast",
+            allow_full_access_fallback: false,
+          },
+          resolver: {
+            backend_id: "fake",
+            agent: "pi",
+            model: "magpie/group/fast",
+            allow_full_access_fallback: false,
+          },
         },
-        resolver: {
-          backend_id: "fake",
-          agent: "pi",
-          model: "magpie/group/fast",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
     server.store.writeSpace({
       schema_version: 1,
       id: "kiln",
@@ -2280,18 +2305,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     server.backendRegistry.register(fakeBackend);
     await server.start();
 
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          backend_id: "fake",
-          agent: "pi",
-          model: "magpie/group/fast",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            backend_id: "fake",
+            agent: "pi",
+            model: "magpie/group/fast",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
     const draftRes = await server.app.request(
       new Request("http://127.0.0.1/api/drafts", {
         method: "POST",
@@ -2373,18 +2401,21 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     server.backendRegistry.register(fakeBackend);
     await server.start();
 
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        resolver: {
-          backend_id: "fake",
-          agent: "pi",
-          model: "magpie/group/fast",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          resolver: {
+            backend_id: "fake",
+            agent: "pi",
+            model: "magpie/group/fast",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
 
     server.stateMachine.createTask(
       {
@@ -2757,7 +2788,7 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     server.pendingDecisions.set(optDecision);
     server.stateMachine.requestDecision("t-opt-sync", optDecision, "2026-11-25T10:00:01.000Z");
 
-    const rolesCfg: RolesConfig = {
+    const rolesCfg = makeRosterFromLegacyRoles({
       schema_version: 1,
       heterogeneous_review: true,
       roles: {
@@ -2774,8 +2805,8 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
           allow_full_access_fallback: false,
         },
       },
-    };
-    server.store.writeConfig("roles", rolesCfg);
+    });
+    server.store.writeConfig("roster", rolesCfg);
 
     // 1. Intake chat strips kiln-options and persists reply.questions
     const draftRes = await server.app.request(
@@ -2913,24 +2944,27 @@ describe("M2 server modules: LiveRateTracker, static-files, chat & extended endp
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        resolver: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: false,
+        roles: {
+          resolver: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
+          intake: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-        intake: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
 
     const card: TaskCard = {
       schema_version: 1,

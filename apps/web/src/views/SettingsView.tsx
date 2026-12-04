@@ -1,7 +1,6 @@
 import { Accordion, Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import {
-  ROLE_IDS,
   type LimitsConfig,
   type PricingSyncSource,
   type ProviderEntry,
@@ -92,7 +91,6 @@ export function SettingsView() {
   const {
     settingsTab,
     authMode,
-    roles,
     roster,
     workflows,
     limits,
@@ -1538,14 +1536,6 @@ export function SettingsView() {
       }
       roleUsageByModel.set(m, list);
     };
-    for (const roleId of ROLE_IDS) {
-      const assignment = roles.roles[roleId];
-      if (!assignment) continue;
-      recordRoleModel(assignment.model, roleId);
-      if (assignment.fallback?.model) {
-        recordRoleModel(assignment.fallback.model, `${roleId}·备选`);
-      }
-    }
     for (const [k, b] of Object.entries(workflows.stage_bindings ?? {})) {
       if (b?.model) recordRoleModel(b.model, k);
     }

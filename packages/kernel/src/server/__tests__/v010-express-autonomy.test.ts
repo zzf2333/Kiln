@@ -2,9 +2,17 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { SpaceConfigSchema, createDefaultWorkflowsConfig } from "@kiln/protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AcceptVerificationReportSchema,
+  GateReportSchema,
+  RunMetaSchema,
+  SpaceConfigSchema,
+  TaskCardSchema,
+  createDefaultWorkflowsConfig,
+} from "@kiln/protocol";
 import { BackendRegistry, FakeBackend } from "../../backend/index.js";
+import { writeYamlAtomic } from "../../store/index.js";
 import { KilndServer } from "../daemon.js";
 
 const tempDirs: string[] = [];
@@ -391,5 +399,127 @@ describe("v0.0.10 Express launch & batch DAG dispatch API", () => {
     expect(p0RollbackRes.status).toBe(409);
     expect(server.store.getTaskIndex("t-p0-child-fail")).toBeNull();
     expect(server.store.getTaskIndex("t-upstream-p2")?.effective_priority).toBe("P2");
+
+    // Verify GET /api/bootstrap reads done_digest from SQLite without scanning tasks/<id>/runs via fs.readdirSync
+    server.store.createTask(
+      TaskCardSchema.parse({
+        schema_version: 1,
+        id: "t-done-boot",
+        title: "Done bootstrap digest",
+        space: "demo",
+        priority: "P2",
+        track: "L2",
+        workspace_mode: "git_worktree",
+        contract_version: 1,
+        contract: {
+          goal: "Done digest cached in SQLite",
+          end: "Boot without disk run scan",
+          accept_cmd: "true",
+          accept_files_hash: "sha256:doneboot",
+          scope: ["src/**"],
+          deliver: { mode: "merge_main", cmd: null },
+        },
+        limits: { retries_per_stage: 2, review_rounds: 2, advisor_calls: 1, max_tokens: 100_000 },
+        created_at: "2026-12-04T09:00:00.000Z",
+        updated_at: "2026-12-04T09:00:00.000Z",
+      }),
+      "# Done Bootstrap",
+    );
+    writeYamlAtomic(
+      server.store.paths.runYaml("t-done-boot", "001-implement"),
+      {
+        schema_version: 1,
+        run_id: "run-boot-1",
+        task_id: "t-done-boot",
+        stage: "implement",
+        round: 1,
+        role: "worker",
+        contract_version: 1,
+        backend_id: "fake",
+        agent: "codex",
+        model: "gpt-5.4",
+        session_ref: { backendId: "fake", sessionId: "s-boot-1" },
+        started_at: "2026-12-04T09:00:01.000Z",
+      },
+      RunMetaSchema,
+    );
+    server.store.persistRunBeforeDispatch(
+      RunMetaSchema.parse({
+        schema_version: 1,
+        run_id: "run-boot-2",
+        task_id: "t-done-boot",
+        stage: "accept",
+        round: 1,
+        role: "verifier",
+        contract_version: 1,
+        backend_id: "fake",
+        agent: "codex",
+        model: "gpt-5.4",
+        session_ref: { backendId: "fake", sessionId: "s-boot-2" },
+        started_at: "2026-12-04T09:00:02.000Z",
+      }),
+      "002-accept",
+    );
+    writeYamlAtomic(
+      server.store.paths.gateYaml("t-done-boot", "001-implement"),
+      {
+        schema_version: 1,
+        run_id: "run-boot-1",
+        contract_version: 1,
+        schema_ok: true,
+        scope_ok: true,
+        artifacts_ok: true,
+        out_of_scope_paths: [],
+        frozen_files_changed: [],
+        accept_exit_code: 0,
+        accept_duration_ms: 15,
+        escalated_to_l2: false,
+        checked_at: "2026-12-04T09:00:03.000Z",
+      },
+      GateReportSchema,
+    );
+    writeYamlAtomic(
+      server.store.paths.runAcceptReportYaml("t-done-boot", "002-accept"),
+      {
+        schema_version: 1,
+        run_id: "run-boot-2",
+        contract_version: 1,
+        checked_at: "2026-12-04T09:00:04.000Z",
+        entry_kind: "http_server",
+        verdict: "pass",
+        gate_ok: true,
+        rejection_reasons: [],
+        services: [],
+        traffic: { observed: true, total_requests: 1, unique_paths: ["/"], error_responses: [] },
+        evidence_files: [
+          { rel_path: "evidence/ok.png", kind: "image", size_bytes: 64, valid: true },
+        ],
+        scenarios: [],
+      },
+      AcceptVerificationReportSchema,
+    );
+    server.store.appendStateEvent("t-done-boot", {
+      type: "done",
+      at: "2026-12-04T09:00:05.000Z",
+    });
+
+    const readdirSpy = vi.spyOn(fs, "readdirSync");
+    try {
+      const bootRes = await server.app.request(new Request("http://127.0.0.1/api/bootstrap"));
+      expect(bootRes.status).toBe(200);
+      const bootJson = (await bootRes.json()) as {
+        tasks: Array<{
+          id: string;
+          done_digest?: { gate_passed: boolean; evidence_count: number };
+        }>;
+      };
+      const doneBootTask = bootJson.tasks.find((t) => t.id === "t-done-boot");
+      expect(doneBootTask?.done_digest).toEqual({ gate_passed: true, evidence_count: 1 });
+      const runsDirTarget = server.store.paths.runsDir("t-done-boot");
+      const scannedRuns = readdirSpy.mock.calls.some(([dir]) => String(dir) === runsDirTarget);
+      expect(scannedRuns).toBe(false);
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 });

@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 
 export const CONFIG_NAMES = [
-  "roles",
   "limits",
   "pricing",
   "remote",
@@ -242,6 +241,10 @@ export class KilnPaths {
 
   researchMd(taskId: string): string {
     return path.join(this.taskDir(taskId), "RESEARCH.md");
+  }
+
+  prDraftMd(taskId: string): string {
+    return path.join(this.taskDir(taskId), "PR_DRAFT.md");
   }
 
   retroYaml(taskId: string): string {

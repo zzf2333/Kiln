@@ -347,7 +347,7 @@ describe("New user cold-start onboarding, dispatch_error guard & auto workflow s
       provider: "codex",
       model: "gpt-5.4",
     });
-    expect(server.store.readConfig("roles")?.roles.worker?.agent).toBe("codex");
+    expect(server.store.readConfig("roster")?.roster.main_dev?.primary?.provider).toBe("codex");
 
     // 6. Now resuming the original blocked task t-101 passes readiness guard and leaves waiting state
     const resumeRes = await server.app.request(
@@ -574,7 +574,6 @@ describe("New user cold-start onboarding, dispatch_error guard & auto workflow s
     // 2. Concurrent workflow save during async model discovery must NOT be overwritten by autoseed
     fs.rmSync(server.store.paths.configFile("workflows"), { force: true });
     fs.rmSync(server.store.paths.configFile("roster"), { force: true });
-    fs.rmSync(server.store.paths.configFile("roles"), { force: true });
     codexAvailable = true;
 
     const putProvidersPromise = server.app.request(
@@ -617,7 +616,6 @@ describe("New user cold-start onboarding, dispatch_error guard & auto workflow s
     // 3. Single-shot autoseed on PUT /api/settings/providers emits seededWorkflows once, then omits on subsequent save
     fs.rmSync(server.store.paths.configFile("workflows"), { force: true });
     fs.rmSync(server.store.paths.configFile("roster"), { force: true });
-    fs.rmSync(server.store.paths.configFile("roles"), { force: true });
     const firstSeedPut = await server.app.request(
       new Request("http://127.0.0.1/api/settings/providers", {
         method: "PUT",

@@ -72,11 +72,6 @@ function makeBaseBootstrap(overrides: Partial<BootstrapResponse> = {}): Bootstra
         freeze_patterns: [],
       },
     },
-    roles: {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {},
-    },
     limits: {
       schema_version: 1,
       max_concurrent_slots: 5,

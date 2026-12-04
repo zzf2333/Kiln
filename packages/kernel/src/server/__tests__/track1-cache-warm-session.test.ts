@@ -20,6 +20,7 @@ import { KilndServer } from "../index.js";
 import { buildHandoffPayload } from "../orchestrator-handoff.js";
 import { WarmSessionPool } from "../orchestrator-warm-pool.js";
 import { computeUsageSnapshot } from "../pending-decisions.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 function git(args: readonly string[], cwd?: string): string {
   return execFileSync("git", [...args], {
@@ -1049,24 +1050,27 @@ describe("Track 1: B1 layered HANDOFF, B2 warm session reuse & sessionKey MCP au
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        worker: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: false,
+        roles: {
+          worker: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
+          reviewer: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-        reviewer: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
 
     fakeBackend.enqueueScript(
       [
@@ -1299,18 +1303,21 @@ describe("Track 1: B1 layered HANDOFF, B2 warm session reuse & sessionKey MCP au
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        worker: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: false,
+        roles: {
+          worker: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
 
     fakeBackend.enqueueScript(
       [
@@ -1413,18 +1420,21 @@ describe("Track 1: B1 layered HANDOFF, B2 warm session reuse & sessionKey MCP au
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        worker: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: false,
+        roles: {
+          worker: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-      },
-    });
+      }),
+    );
 
     const origSend = fakeBackend.send.bind(fakeBackend);
     let pausePromise: Promise<Response> | Response | null = null;

@@ -22,6 +22,7 @@ import {
 } from "../../backend/index.js";
 import { KilndServer, resolveNativeTuiCommand } from "../index.js";
 import { ensureDir, writeFileAtomic } from "../../store/index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 function makeTempDir(prefix = "kiln-prov-api-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -97,7 +98,7 @@ describe("Providers/Roster HTTP API, :4311 security isolation, SSE provider.stat
     expect(provJson.providers.find((p) => p.provider_id === "paseo")).toBeUndefined();
     expect(JSON.stringify(provJson)).not.toContain("super-secret-env-key");
 
-    // 2. Local GET /api/settings/providers and PUT /api/settings/roster (syncs roles.yaml)
+    // 2. Local GET /api/settings/providers and PUT /api/settings/roster (does not write legacy roles.yaml)
     const getProvSettings = await server.app.request(
       new Request("http://127.0.0.1/api/settings/providers"),
     );
@@ -124,11 +125,12 @@ describe("Providers/Roster HTTP API, :4311 security isolation, SSE provider.stat
       }),
     );
     expect(putRoster.status).toBe(200);
-    expect(server.store.readConfig("roles")?.roles.worker).toMatchObject({
-      agent: "codex",
+    expect(server.store.readConfig("roster")?.roster.main_dev?.primary).toMatchObject({
+      provider: "codex",
       model: "gpt-5.4",
-      reasoning_effort: "high",
+      effort: "high",
     });
+    expect(fs.existsSync(path.join(kilnHome, "config", "roles.yaml"))).toBe(false);
 
     // 3. POST /api/providers/:id/test emits exactly 1 provider.status SSE event
     const sseEvents: SseEvent[] = [];
@@ -382,24 +384,27 @@ describe("Providers/Roster HTTP API, :4311 security isolation, SSE provider.stat
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        worker: {
-          agent: "claude",
-          model: "claude-sonnet-4-6",
-          backend_id: "fake",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: false,
+        roles: {
+          worker: {
+            agent: "claude",
+            model: "claude-sonnet-4-6",
+            backend_id: "fake",
+            allow_full_access_fallback: false,
+          },
+          reviewer: {
+            agent: "claude",
+            model: "claude-sonnet-4-6",
+            backend_id: "fake",
+            allow_full_access_fallback: false,
+          },
         },
-        reviewer: {
-          agent: "claude",
-          model: "claude-sonnet-4-6",
-          backend_id: "fake",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
     await server.start();
 
     // Create task directly in review stage and simulate reviewer mutating worktree file

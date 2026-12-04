@@ -1,30 +1,16 @@
-import { randomUUID } from "node:crypto";
-import fs from "node:fs";
 import {
-  TaskCardSchema,
   WbSplitCardsPlanInputSchema,
   validateSplitCardsDag,
-  type PendingDecision,
-  type TaskAttachment,
   type TaskCard,
   type WbSplitCardsPlanInput,
 } from "@kiln/protocol";
 import type { TaskStateMachine } from "../state/index.js";
 import type { DerivedTaskState, KilnStore } from "../store/index.js";
-import { copyDraftAttachmentsToTask, validateCommitAttachments } from "./attachments.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import { ServerHttpError } from "./errors.js";
-import {
-  countRunningLeafTasks,
-  PendingDecisionStore,
-  resolveCardLimits,
-} from "./pending-decisions.js";
-import {
-  validateCommitContract,
-  validateCommitWorkflow,
-  validateCommitWorkspace,
-} from "./space-inspect.js";
+import type { PendingDecisionStore } from "./pending-decisions.js";
 import type { SseHub } from "./sse.js";
+import { commitTaskCardsBatch, type TaskCommitInputItem } from "./task-commit.js";
 
 export interface CommitSplitCardsDeps {
   store: KilnStore;
@@ -52,19 +38,15 @@ export function commitSplitCards(
   deps: CommitSplitCardsDeps,
   rawInput: WbSplitCardsPlanInput,
 ): CommitSplitCardsResult {
-  const { store, stateMachine, pendingDecisions, sseHub, caffeinate, onTaskQueued } = deps;
+  const { store } = deps;
   const input = WbSplitCardsPlanInputSchema.parse(rawInput);
 
-  if (input.draft_id !== undefined) {
-    // assert valid segment via readDraft below
-    const existingDraft = store.readDraft(input.draft_id);
-    if (!existingDraft) {
-      throw new ServerHttpError(404, {
-        error: "draft_not_found",
-        draftId: input.draft_id,
-        message: `Draft "${input.draft_id}" does not exist`,
-      });
-    }
+  if (input.draft_id !== undefined && !store.readDraft(input.draft_id)) {
+    throw new ServerHttpError(404, {
+      error: "draft_not_found",
+      draftId: input.draft_id,
+      message: `Draft "${input.draft_id}" does not exist`,
+    });
   }
 
   const dag = validateSplitCardsDag(input.cards);
@@ -76,14 +58,8 @@ export function commitSplitCards(
     });
   }
 
-  const roster = store.readEffectiveRosterConfig();
-  const byTempId = new Map(input.cards.map((c) => [c.temp_id.trim(), c]));
   const existingTaskIds = new Set(store.listTasks().map((t) => t.id));
-
   for (const item of input.cards) {
-    validateCommitWorkspace(store, item.space, item.workspace_mode);
-    validateCommitContract(store, item.contract);
-    validateCommitWorkflow(item.workspace_mode, item.workflow, roster);
     for (const depId of item.depends_on) {
       if (!existingTaskIds.has(depId)) {
         throw new ServerHttpError(400, {
@@ -96,141 +72,52 @@ export function commitSplitCards(
     }
   }
 
-  const tempIdToTaskId = new Map<string, string>();
-  for (const tempId of dag.order) {
-    let candidate = `t-${randomUUID().slice(0, 8)}`;
-    while (
-      existingTaskIds.has(candidate) ||
-      fs.existsSync(store.paths.cardYaml(candidate)) ||
-      Array.from(tempIdToTaskId.values()).includes(candidate)
-    ) {
-      candidate = `t-${randomUUID().slice(0, 8)}`;
-    }
-    tempIdToTaskId.set(tempId, candidate);
-  }
-
+  const byTempId = new Map(input.cards.map((c) => [c.temp_id.trim(), c]));
   const draftResearch =
     input.draft_id !== undefined ? store.readDraftResearch(input.draft_id) : null;
-  const now = new Date().toISOString();
-  const createdTaskIds: string[] = [];
-  const createdCards: TaskCard[] = [];
-  const createdStates: Array<DerivedTaskState & { effectivePriority: TaskCard["priority"] }> = [];
 
-  try {
-    for (const tempId of dag.order) {
-      const item = byTempId.get(tempId)!;
-      const taskId = tempIdToTaskId.get(tempId)!;
-      createdTaskIds.push(taskId);
+  const items: TaskCommitInputItem[] = dag.order.map((tempId) => {
+    const item = byTempId.get(tempId)!;
+    const trimmedTempId = item.temp_id.trim();
+    return {
+      key: trimmedTempId,
+      title: item.title,
+      space: item.space,
+      priority: item.priority,
+      track: item.track,
+      workspace_mode: item.workspace_mode,
+      depends_on: Array.from(
+        new Set([...item.depends_on, ...item.depends_on_temp_ids.map((tid) => tid.trim())]),
+      ),
+      ...(item.workflow !== undefined ? { workflow: item.workflow } : {}),
+      ...(input.draft_id !== undefined
+        ? {
+            source_draft_id: input.draft_id,
+            ...(item.attachments !== undefined
+              ? { source_draft_attachments: item.attachments }
+              : {}),
+          }
+        : item.attachments !== undefined && item.attachments.length > 0
+          ? { attachments: item.attachments }
+          : {}),
+      contract: item.contract,
+      ...(item.limits !== undefined ? { limits: item.limits } : {}),
+      brief_markdown: item.brief_markdown,
+      ...(draftResearch ? { research_markdown: draftResearch } : {}),
+    };
+  });
 
-      const resolvedDependsOn = Array.from(
-        new Set([
-          ...item.depends_on,
-          ...item.depends_on_temp_ids.map((tid) => {
-            const trimmed = tid.trim();
-            const mapped = tempIdToTaskId.get(trimmed);
-            if (!mapped) {
-              throw new Error(`Missing mapped taskId for temp_id "${tid}"`);
-            }
-            return mapped;
-          }),
-        ]),
-      );
-
-      let resolvedAttachments: TaskAttachment[] | undefined;
-      if (input.draft_id !== undefined) {
-        const copied = copyDraftAttachmentsToTask(store, input.draft_id, taskId, item.attachments);
-        if (copied.length > 0) {
-          resolvedAttachments = copied;
-        }
-      } else if (item.attachments !== undefined && item.attachments.length > 0) {
-        resolvedAttachments = item.attachments;
-      }
-
-      if (resolvedAttachments) {
-        validateCommitAttachments(resolvedAttachments, taskId);
-      }
-
-      const card = TaskCardSchema.parse({
-        schema_version: 1,
-        id: taskId,
-        title: item.title,
-        space: item.space,
-        priority: item.priority,
-        track: item.track,
-        workspace_mode: item.workspace_mode,
-        parent: null,
-        depends_on: resolvedDependsOn,
-        ...(item.workflow !== undefined ? { workflow: item.workflow } : {}),
-        ...(resolvedAttachments !== undefined ? { attachments: resolvedAttachments } : {}),
-        contract_version: 1,
-        contract: item.contract,
-        limits: resolveCardLimits(store, item.limits),
-        created_at: now,
-        updated_at: now,
-      });
-
-      const created = stateMachine.createTask(card, item.brief_markdown);
-      if (draftResearch && draftResearch.trim().length > 0) {
-        store.writeTaskResearch(created.card.id, draftResearch);
-      }
-      createdCards.push(created.card);
-      createdStates.push({
-        ...created.state,
-        effectivePriority: created.effectivePriority,
-      });
-    }
-  } catch (err) {
-    for (let i = createdTaskIds.length - 1; i >= 0; i--) {
-      try {
-        store.deleteTaskOnRollback(createdTaskIds[i]!);
-      } catch {
-        // Ignore rollback cleanup errors so the primary failure is preserved.
-      }
-    }
-    throw err;
-  }
-
-  if (input.draft_id !== undefined) {
-    store.deleteDraft(input.draft_id);
-  }
-
-  caffeinate.syncRunningCount(countRunningLeafTasks(store));
-
-  for (let i = 0; i < createdCards.length; i++) {
-    const card = createdCards[i]!;
-    const st = createdStates[i]!;
-    let dec: PendingDecision | null = null;
-    if (st.status === "waiting") {
-      dec = pendingDecisions.ensureUpstreamCancelledDecision(card.id);
-      if (dec) {
-        sseHub.publish({
-          type: "decision.requested",
-          taskId: card.id,
-          priority: card.priority,
-          question: dec.question,
-        });
-      }
-    }
-    sseHub.publish({
-      type: "task.updated",
-      taskId: card.id,
-      patch: {
-        status: st.status,
-        priority: card.priority,
-        effectivePriority: st.effectivePriority,
-        contractVersion: card.contract_version,
-      },
-    });
-    if (st.status === "queued") {
-      onTaskQueued?.(card.id);
-    }
-  }
+  const batch = commitTaskCardsBatch(
+    deps,
+    items,
+    input.draft_id !== undefined ? { archiveDraftId: input.draft_id } : {},
+  );
 
   return {
     ok: true,
     mode: "commit_split_cards",
-    tempIdToTaskId: Object.fromEntries(tempIdToTaskId),
-    cards: createdCards,
-    states: createdStates,
+    tempIdToTaskId: batch.refToTaskId,
+    cards: batch.items.map((i) => i.card),
+    states: batch.items.map((i) => i.state),
   };
 }

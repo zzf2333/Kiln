@@ -227,7 +227,7 @@ export function DecisionBox({
             <summary style={{ cursor: "pointer" }}>展开技术详情</summary>
             <div className="mono" style={{ marginTop: "4px", whiteSpace: "pre-wrap" }}>
               {`category=${decision.category} | reason=${decision.reason}${
-                isDispatchError ? "\n相关配置：workflows.yaml / roster.yaml / roles.yaml" : ""
+                isDispatchError ? "\n相关配置：workflows.yaml / roster.yaml" : ""
               }\n${decision.question}`}
             </div>
           </details>

@@ -33,6 +33,7 @@ import {
   type ExecutionBackend,
   type ProviderTelemetryBackend,
 } from "../../backend/index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 import { mapDomainError } from "../errors.js";
 import {
   InvalidSpacePathError,
@@ -675,19 +676,19 @@ complexity_escalate: false
     const pending = server.pendingDecisions.get("t-102");
     expect(pending?.reason).toBe("dispatch_error");
 
-    // Configure Pi for worker + reviewer (with heterogeneous_review: false for single provider)
     const putRolesRes = await server.app.request(
-      new Request("http://127.0.0.1/api/settings/roles", {
+      new Request("http://127.0.0.1/api/settings/roster", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          schema_version: 1,
-          heterogeneous_review: false,
-          roles: {
-            worker: { backend_id: "mock-pi", agent: "pi", model: "local/qwen3-4b" },
-            reviewer: { backend_id: "mock-pi", agent: "pi", model: "local/qwen3-4b" },
-          },
-        }),
+        body: JSON.stringify(
+          makeRosterFromLegacyRoles({
+            heterogeneous_review: false,
+            roles: {
+              worker: { backend_id: "mock-pi", agent: "pi", model: "local/qwen3-4b" },
+              reviewer: { backend_id: "mock-pi", agent: "pi", model: "local/qwen3-4b" },
+            },
+          }),
+        ),
       }),
     );
     expect(putRolesRes.status).toBe(200);

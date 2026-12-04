@@ -174,7 +174,6 @@ function makeBootstrap(workflows?: WorkflowsConfig): BootstrapResponse {
       byAgentModel: {},
     },
     runningCount: 0,
-    roles: { schema_version: 1, heterogeneous_review: true, roles: {} },
     limits: {
       schema_version: 1,
       max_concurrent_slots: 4,
@@ -188,7 +187,6 @@ function makeBootstrap(workflows?: WorkflowsConfig): BootstrapResponse {
     },
     pricing: { schema_version: 1, models: {} },
     settings: {
-      roles: { schema_version: 1, heterogeneous_review: true, roles: {} },
       providers: makeProviders(),
       roster: {
         schema_version: 2,

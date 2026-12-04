@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { promisify } from "node:util";
 import {
   PendingDecisionSchema,
+  TaskCardSchema,
   resolveStageSessionContinuity,
   resolveWorkflowStepAt,
   type BackendCapabilities,
@@ -17,7 +18,12 @@ import {
 } from "@kiln/protocol";
 import type { ExecutionBackend } from "../backend/index.js";
 import { buildSanitizedEnv } from "../gate/index.js";
-import { deriveTaskStatus, type DerivedTaskState, type KilnStore } from "../store/index.js";
+import {
+  deriveTaskStatus,
+  readYamlOptional,
+  type DerivedTaskState,
+  type KilnStore,
+} from "../store/index.js";
 import {
   WARM_CONTEXT_PERCENT_LIMIT,
   WARM_MAX_CONSECUTIVE_REUSES,
@@ -25,6 +31,7 @@ import {
   WarmSessionPool,
   buildStageSessionSlotKey,
 } from "./orchestrator-warm-pool.js";
+import type { RunRuntimeTracker } from "./run-runtime-tracker.js";
 import { probeSessionWithTimeout } from "./stall-watchdog.js";
 
 const execFileAsync = promisify(execFile);
@@ -174,24 +181,20 @@ export interface SoftSteerHandleLike {
   sessionRef: SessionRef;
   consumePromise: Promise<void>;
   cancelledByControl: boolean;
+  abortController?: AbortController;
+  inPlaceSteerWaiter?: Promise<"sent" | "fallback">;
 }
 
 export interface WarmSessionMapsContext {
   store: KilnStore;
   warmPool: WarmSessionPool;
   agentCapabilitiesMap: ReadonlyMap<string, BackendCapabilities>;
-  sessionKeyByRunId: Map<string, string>;
-  reuseCountByRunId: Map<string, number>;
-  warmStepMetaByRunId: Map<
-    string,
-    { stepIndex: number | null; stepLabel?: string; customInstructions?: string }
-  >;
-  latestContextPercentByRunId: Map<string, number>;
+  runRuntime: RunRuntimeTracker;
   getGitWorktreeDir: (taskId: string) => string;
   getWarmCacheTtlMs: () => number;
 }
 
-function resolveStageContinuityForRun(
+export function resolveStageContinuityForRun(
   card: TaskCard,
   runMeta: RunMeta,
   stepIndex: number | null,
@@ -230,6 +233,9 @@ export async function trySoftInterruptAndParkActiveRun(
   const { handle, hasActiveAcceptEnv, hasInFlightOperation } = ctx;
   if (
     !handle ||
+    handle.cancelledByControl ||
+    handle.abortController?.signal.aborted ||
+    handle.inPlaceSteerWaiter !== undefined ||
     hasActiveAcceptEnv ||
     hasInFlightOperation ||
     typeof handle.backend.interruptTurn !== "function"
@@ -238,12 +244,12 @@ export async function trySoftInterruptAndParkActiveRun(
   }
 
   const card = ctx.store.readTaskCard(handle.taskId);
-  const stepMeta = ctx.warmStepMetaByRunId.get(handle.runId);
+  const stepMeta = ctx.runRuntime.getWarmStepMeta(handle.runId);
   const effectiveStepIndex = stepMeta?.stepIndex ?? handle.runMeta.step_index ?? null;
   const continuity = resolveStageContinuityForRun(card, handle.runMeta, effectiveStepIndex);
-  const sessionKey = ctx.sessionKeyByRunId.get(handle.runId);
-  const reuseCount = ctx.reuseCountByRunId.get(handle.runId) ?? 0;
-  const lastContextPercent = ctx.latestContextPercentByRunId.get(handle.runId) ?? null;
+  const sessionKey = ctx.runRuntime.getSessionKey(handle.runId);
+  const reuseCount = ctx.runRuntime.getReuseCount(handle.runId) ?? 0;
+  const lastContextPercent = ctx.runRuntime.getContextPercent(handle.runId) ?? null;
   const caps =
     ctx.agentCapabilitiesMap.get(handle.runMeta.agent) ??
     (await handle.backend.capabilities(handle.runMeta.agent).catch(() => undefined));
@@ -265,10 +271,7 @@ export async function trySoftInterruptAndParkActiveRun(
     .catch(() => ({ interrupted: false, sessionReusable: false }));
 
   const cleanupRunMaps = () => {
-    ctx.latestContextPercentByRunId.delete(handle.runId);
-    ctx.sessionKeyByRunId.delete(handle.runId);
-    ctx.reuseCountByRunId.delete(handle.runId);
-    ctx.warmStepMetaByRunId.delete(handle.runId);
+    ctx.runRuntime.clearWarmTracking(handle.runId);
     ctx.clearActiveRunIfMatching(handle.taskId, handle.runId);
   };
 
@@ -354,7 +357,7 @@ export async function trySoftInterruptAndParkActiveRun(
   return { parked: true, readOnlyMutated: false };
 }
 
-function buildSteerReadOnlyMutationDecision(card: TaskCard, runId: string): PendingDecision {
+export function buildSteerReadOnlyMutationDecision(card: TaskCard, runId: string): PendingDecision {
   return PendingDecisionSchema.parse({
     id: `dec-${randomUUID().slice(0, 8)}`,
     task_id: card.id,
@@ -393,13 +396,23 @@ export async function interruptActiveRunForSteer(
     removeAbortingBeforeDispatch: (taskId: string) => void;
     clearRateTracker: (taskId: string) => void;
     clearActiveRunIfMatching: (taskId: string, runId: string) => void;
-    checkReadOnlyWorkspaceMutated: (card: TaskCard, runId: string) => Promise<boolean>;
+    checkReadOnlyWorkspaceMutated: (
+      card: TaskCard,
+      runId: string,
+      keepBaseline?: boolean,
+    ) => Promise<boolean>;
     abortActiveRun: (
       taskId: string,
       opts?: { preserveReadOnlySignature?: boolean },
     ) => Promise<void>;
     expireActiveLease: (taskId: string) => void;
-    transitionTaskToWaiting: (taskId: string, decision: PendingDecision) => boolean;
+    transitionTaskToWaiting: (
+      taskId: string,
+      decision: PendingDecision,
+      expected?: { runId: string; contractVersion: number },
+    ) => boolean;
+    isStopped?: () => boolean;
+    skipSoftInterrupt?: boolean;
   },
 ): Promise<{ nextState?: DerivedTaskState; interrupted: boolean }> {
   const { taskId, beforeState, handle, inFlightRunId } = ctx;
@@ -407,23 +420,22 @@ export async function interruptActiveRunForSteer(
   const effectiveStage = handle?.stage ?? beforeState.stage;
   ctx.addAbortingBeforeDispatch(taskId);
   try {
-    const softRes = await trySoftInterruptAndParkActiveRun({
-      store: ctx.store,
-      warmPool: ctx.warmPool,
-      agentCapabilitiesMap: ctx.agentCapabilitiesMap,
-      sessionKeyByRunId: ctx.sessionKeyByRunId,
-      reuseCountByRunId: ctx.reuseCountByRunId,
-      warmStepMetaByRunId: ctx.warmStepMetaByRunId,
-      latestContextPercentByRunId: ctx.latestContextPercentByRunId,
-      getGitWorktreeDir: ctx.getGitWorktreeDir,
-      getWarmCacheTtlMs: ctx.getWarmCacheTtlMs,
-      handle,
-      hasActiveAcceptEnv: ctx.hasActiveAcceptEnv,
-      hasInFlightOperation: inFlightRunId !== undefined,
-      clearRateTracker: ctx.clearRateTracker,
-      clearActiveRunIfMatching: ctx.clearActiveRunIfMatching,
-      checkReadOnlyWorkspaceMutated: ctx.checkReadOnlyWorkspaceMutated,
-    });
+    const softRes = ctx.skipSoftInterrupt
+      ? { parked: false, readOnlyMutated: false }
+      : await trySoftInterruptAndParkActiveRun({
+          store: ctx.store,
+          warmPool: ctx.warmPool,
+          agentCapabilitiesMap: ctx.agentCapabilitiesMap,
+          runRuntime: ctx.runRuntime,
+          getGitWorktreeDir: ctx.getGitWorktreeDir,
+          getWarmCacheTtlMs: ctx.getWarmCacheTtlMs,
+          handle,
+          hasActiveAcceptEnv: ctx.hasActiveAcceptEnv,
+          hasInFlightOperation: inFlightRunId !== undefined,
+          clearRateTracker: ctx.clearRateTracker,
+          clearActiveRunIfMatching: ctx.clearActiveRunIfMatching,
+          checkReadOnlyWorkspaceMutated: ctx.checkReadOnlyWorkspaceMutated,
+        });
 
     let readOnlyMutated = softRes.readOnlyMutated;
     if (!softRes.parked && !readOnlyMutated) {
@@ -438,33 +450,49 @@ export async function interruptActiveRunForSteer(
       }
     }
 
-    ctx.expireActiveLease(taskId);
-    const latestCard = ctx.store.readTaskCard(taskId);
-
     if (readOnlyMutated && effectiveRunId !== undefined) {
       ctx.warmPool.evictTask(taskId);
+    }
+
+    const latestCard = readYamlOptional(ctx.store.paths.cardYaml(taskId), TaskCardSchema);
+    if (!latestCard) {
+      return { interrupted: false };
+    }
+    const currentDerived = deriveTaskStatus(latestCard, ctx.store.readStateEvents(taskId));
+    const stillCurrentRunning =
+      !ctx.isStopped?.() &&
+      latestCard.contract_version === beforeState.contractVersion &&
+      currentDerived.status === "running" &&
+      (effectiveRunId === undefined || currentDerived.activeRunId === effectiveRunId);
+
+    if (!stillCurrentRunning) {
+      return { nextState: currentDerived, interrupted: false };
+    }
+
+    ctx.expireActiveLease(taskId);
+
+    if (readOnlyMutated && effectiveRunId !== undefined) {
       const pending = buildSteerReadOnlyMutationDecision(latestCard, effectiveRunId);
-      ctx.transitionTaskToWaiting(taskId, pending);
+      ctx.transitionTaskToWaiting(taskId, pending, {
+        runId: effectiveRunId,
+        contractVersion: latestCard.contract_version,
+      });
       return {
         nextState: deriveTaskStatus(latestCard, ctx.store.readStateEvents(taskId)),
         interrupted: false,
       };
     }
 
-    const currentDerived = deriveTaskStatus(latestCard, ctx.store.readStateEvents(taskId));
-    if (currentDerived.status === "running") {
-      const targetStage = currentDerived.stage ?? beforeState.stage ?? "implement";
-      const targetStepIndex =
-        currentDerived.stepIndex !== null ? currentDerived.stepIndex : beforeState.stepIndex;
-      const resumedState = ctx.store.appendStateEvent(taskId, {
-        type: "resumed",
-        at: new Date().toISOString(),
-        stage: targetStage,
-        ...(targetStepIndex !== null ? { step_index: targetStepIndex } : {}),
-      });
-      return { nextState: resumedState, interrupted: true };
-    }
-    return { interrupted: false };
+    const targetStage = currentDerived.stage ?? beforeState.stage ?? "implement";
+    const targetStepIndex =
+      currentDerived.stepIndex !== null ? currentDerived.stepIndex : beforeState.stepIndex;
+    const resumedState = ctx.store.appendStateEvent(taskId, {
+      type: "resumed",
+      at: new Date().toISOString(),
+      stage: targetStage,
+      ...(targetStepIndex !== null ? { step_index: targetStepIndex } : {}),
+    });
+    return { nextState: resumedState, interrupted: true };
   } finally {
     ctx.removeAbortingBeforeDispatch(taskId);
   }
@@ -484,14 +512,11 @@ export async function parkWaitingRunSessionIfEligible(
   },
 ): Promise<boolean> {
   const { taskId, card, runMeta, exitEvent, backend } = ctx;
-  const sessionKey = ctx.sessionKeyByRunId.get(runMeta.run_id);
-  const reuseCount = ctx.reuseCountByRunId.get(runMeta.run_id) ?? 0;
-  const warmStepMeta = ctx.warmStepMetaByRunId.get(runMeta.run_id);
-  const lastContextPercent = ctx.latestContextPercentByRunId.get(runMeta.run_id) ?? null;
-  ctx.sessionKeyByRunId.delete(runMeta.run_id);
-  ctx.reuseCountByRunId.delete(runMeta.run_id);
-  ctx.warmStepMetaByRunId.delete(runMeta.run_id);
-  ctx.latestContextPercentByRunId.delete(runMeta.run_id);
+  const sessionKey = ctx.runRuntime.getSessionKey(runMeta.run_id);
+  const reuseCount = ctx.runRuntime.getReuseCount(runMeta.run_id) ?? 0;
+  const warmStepMeta = ctx.runRuntime.getWarmStepMeta(runMeta.run_id);
+  const lastContextPercent = ctx.runRuntime.getContextPercent(runMeta.run_id) ?? null;
+  ctx.runRuntime.clearWarmTracking(runMeta.run_id);
 
   const effectiveStepIndex = warmStepMeta?.stepIndex ?? runMeta.step_index ?? null;
   const continuity = resolveStageContinuityForRun(card, runMeta, effectiveStepIndex);

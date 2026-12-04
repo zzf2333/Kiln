@@ -1,42 +1,21 @@
-import { randomUUID } from "node:crypto";
-import fs from "node:fs";
 import {
-  AcceptVerificationReportSchema,
   DispatchTasksRequestSchema,
   ExpressTaskRequestSchema,
-  GateReportSchema,
-  TaskCardSchema,
   buildWorkflowPreset,
-  describeTaskAcceptanceMode,
   type AutonomyMode,
   type DeliverConfig,
-  type DispatchTaskItem,
-  type DoneCardEvidenceDigest,
   type ExpressTaskRequest,
   type SpaceConfig,
   type TaskCard,
 } from "@kiln/protocol";
 import { getTaskPipelineStages, type TaskStateMachine } from "../state/index.js";
-import {
-  assertSafeSegment,
-  readYamlOptional,
-  type DerivedTaskState,
-  type KilnStore,
-} from "../store/index.js";
+import { assertSafeSegment, type DerivedTaskState, type KilnStore } from "../store/index.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import { ServerHttpError } from "./errors.js";
-import {
-  countRunningLeafTasks,
-  PendingDecisionStore,
-  resolveCardLimits,
-} from "./pending-decisions.js";
-import {
-  inspectGitSpacePath,
-  validateCommitContract,
-  validateCommitWorkflow,
-  validateCommitWorkspace,
-} from "./space-inspect.js";
+import type { PendingDecisionStore } from "./pending-decisions.js";
+import { inspectGitSpacePath } from "./space-inspect.js";
 import type { SseHub } from "./sse.js";
+import { commitTaskCardsBatch, type TaskCommitInputItem } from "./task-commit.js";
 
 export interface ExpressTaskDeps {
   store: KilnStore;
@@ -182,73 +161,15 @@ async function resolveExpressAcceptCmd(
   });
 }
 
-function finalizeCreatedExpressTask(
-  deps: ExpressTaskDeps,
-  created: { card: TaskCard; state: DerivedTaskState; effectivePriority: TaskCard["priority"] },
-): ExpressTaskCreatedResult {
-  const { pendingDecisions, sseHub, onTaskQueued } = deps;
-  if (created.state.status === "waiting") {
-    const dec = pendingDecisions.ensureUpstreamCancelledDecision(created.card.id);
-    if (dec) {
-      sseHub.publish({
-        type: "decision.requested",
-        taskId: created.card.id,
-        priority: created.card.priority,
-        question: dec.question,
-      });
-    }
-  }
-  sseHub.publish({
-    type: "task.updated",
-    taskId: created.card.id,
-    patch: {
-      status: created.state.status,
-      priority: created.card.priority,
-      effectivePriority: created.effectivePriority,
-      contractVersion: created.card.contract_version,
-    },
-  });
-  if (created.state.status === "queued") {
-    onTaskQueued?.(created.card.id);
-  }
-  return {
-    ok: true,
-    card: created.card,
-    state: {
-      ...created.state,
-      effectivePriority: created.effectivePriority,
-    },
-    workflow_summary: {
-      accept_mode: describeTaskAcceptanceMode({
-        track: created.card.track,
-        human_accept: created.card.contract.human_accept,
-        workflow: created.card.workflow,
-      }),
-      stages: getTaskPipelineStages(created.card, created.card.track),
-    },
-  };
-}
-
-async function createExpressTaskRecord(
-  deps: ExpressTaskDeps,
+async function buildExpressCommitItem(
+  store: KilnStore,
   rawInput: unknown,
-): Promise<{ card: TaskCard; state: DerivedTaskState; effectivePriority: TaskCard["priority"] }> {
-  const { store, stateMachine } = deps;
+  key?: string,
+): Promise<TaskCommitInputItem> {
   const input = ExpressTaskRequestSchema.parse(rawInput);
-
-  const taskId = assertSafeSegment(input.id ?? `t-${randomUUID().slice(0, 8)}`, "taskId");
-  if (store.getTaskIndex(taskId) !== null || fs.existsSync(store.paths.cardYaml(taskId))) {
-    throw new ServerHttpError(409, {
-      error: "task_already_exists",
-      taskId,
-      message: `Task "${taskId}" already exists`,
-    });
-  }
-
   const { spaceId, spaceConfig } = resolveTargetSpace(store, input);
   const workspaceMode =
     input.workspace_mode ?? (spaceId === "local" ? "scratch_dir" : "git_worktree");
-  validateCommitWorkspace(store, spaceId, workspaceMode);
 
   const acceptCmd = await resolveExpressAcceptCmd(input, workspaceMode, spaceId, spaceConfig);
   if (
@@ -269,8 +190,6 @@ async function createExpressTaskRecord(
     workspaceMode === "host_scoped"
       ? buildWorkflowPreset("host_op")
       : buildWorkflowPreset(input.preset, { humanAccept: false });
-  const roster = store.readEffectiveRosterConfig();
-  validateCommitWorkflow(workspaceMode, workflow, roster);
 
   const deliver: DeliverConfig =
     workspaceMode === "scratch_dir" || workspaceMode === "host_scoped"
@@ -280,20 +199,17 @@ async function createExpressTaskRecord(
   const effectiveBriefAutonomy: AutonomyMode =
     input.autonomy ?? store.readConfig("workflows")?.default_autonomy ?? "cruise";
 
-  const now = new Date().toISOString();
-  const card = TaskCardSchema.parse({
-    schema_version: 1,
-    id: taskId,
+  return {
+    ...(key !== undefined ? { key } : {}),
+    ...(input.id !== undefined ? { id: input.id } : {}),
     title,
     space: spaceId,
     priority: input.priority,
     track: input.preset === "quick" && workspaceMode !== "host_scoped" ? "L1" : "L2",
     workspace_mode: workspaceMode,
-    parent: null,
     depends_on: input.depends_on ?? [],
     workflow,
     ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
-    contract_version: 1,
     contract: {
       goal: input.prompt.trim(),
       end: `通过 ${acceptCmd} 验证并完成交付`,
@@ -304,93 +220,23 @@ async function createExpressTaskRecord(
       human_accept: false,
       external_actions: "ask",
     },
-    limits: resolveCardLimits(store),
-    created_at: now,
-    updated_at: now,
-  });
-
-  validateCommitContract(store, card.contract);
-  const brief = buildExpressBriefMarkdown({
-    title,
-    prompt: input.prompt,
-    space: spaceId,
-    acceptCmd,
-    scope,
-    autonomy: effectiveBriefAutonomy,
-  });
-
-  try {
-    return stateMachine.createTask(card, brief);
-  } catch (err) {
-    store.deleteTaskOnRollback(taskId);
-    throw err;
-  }
+    brief_markdown: buildExpressBriefMarkdown({
+      title,
+      prompt: input.prompt,
+      space: spaceId,
+      acceptCmd,
+      scope,
+      autonomy: effectiveBriefAutonomy,
+    }),
+  };
 }
 
 export async function createExpressTask(
   deps: ExpressTaskDeps,
   rawInput: unknown,
 ): Promise<ExpressTaskCreatedResult> {
-  const created = await createExpressTaskRecord(deps, rawInput);
-  deps.caffeinate.syncRunningCount(countRunningLeafTasks(deps.store));
-  return finalizeCreatedExpressTask(deps, created);
-}
-
-function sortDispatchBatchTopologically(items: readonly DispatchTaskItem[]): DispatchTaskItem[] {
-  const byRef = new Map<string, DispatchTaskItem>();
-  const seenKeys = new Set<string>();
-  const seenIds = new Set<string>();
-  for (const item of items) {
-    if (item.key) {
-      if (seenKeys.has(item.key)) {
-        throw new ServerHttpError(400, {
-          error: "duplicate_dispatch_key",
-          key: item.key,
-          message: `Duplicate dispatch key "${item.key}"`,
-        });
-      }
-      seenKeys.add(item.key);
-      byRef.set(item.key, item);
-    }
-    if (item.id) {
-      if (seenIds.has(item.id)) {
-        throw new ServerHttpError(400, {
-          error: "duplicate_dispatch_id",
-          taskId: item.id,
-          message: `Duplicate dispatch task id "${item.id}"`,
-        });
-      }
-      seenIds.add(item.id);
-      if (!byRef.has(item.id)) {
-        byRef.set(item.id, item);
-      }
-    }
-  }
-
-  const state = new Map<DispatchTaskItem, 0 | 1 | 2>();
-  const ordered: DispatchTaskItem[] = [];
-  const visit = (item: DispatchTaskItem): void => {
-    const mark = state.get(item) ?? 0;
-    if (mark === 1) {
-      throw new ServerHttpError(400, {
-        error: "dependency_cycle",
-        message: "Dependency cycle detected in dispatch batch",
-      });
-    }
-    if (mark === 2) return;
-    state.set(item, 1);
-    for (const dep of item.depends_on ?? []) {
-      const target = byRef.get(dep);
-      if (target) visit(target);
-    }
-    state.set(item, 2);
-    ordered.push(item);
-  };
-
-  for (const item of items) {
-    visit(item);
-  }
-  return ordered;
+  const item = await buildExpressCommitItem(deps.store, rawInput);
+  return commitTaskCardsBatch(deps, [item]).items[0]!;
 }
 
 export async function dispatchBatchTasks(
@@ -411,116 +257,38 @@ export async function dispatchBatchTasks(
     };
   }
 
-  const ordered = sortDispatchBatchTopologically(parsed.tasks);
+  const batchItems: TaskCommitInputItem[] = [];
+  for (const item of parsed.tasks) {
+    const itemAutonomy = item.autonomy ?? parsed.autonomy;
+    batchItems.push(
+      await buildExpressCommitItem(
+        deps.store,
+        {
+          ...item,
+          ...(item.space === undefined && parsed.space !== undefined
+            ? { space: parsed.space }
+            : {}),
+          ...(itemAutonomy !== undefined ? { autonomy: itemAutonomy } : {}),
+          preset: item.preset ?? parsed.preset ?? "quick",
+        },
+        item.key,
+      ),
+    );
+  }
+
+  const res = commitTaskCardsBatch(deps, batchItems);
   const keyToTaskId: Record<string, string> = {};
-  for (const item of ordered) {
-    if (item.key) {
-      keyToTaskId[item.key] = assertSafeSegment(
-        item.id ?? `t-${randomUUID().slice(0, 8)}`,
-        "taskId",
-      );
+  for (const item of batchItems) {
+    if (item.key !== undefined && res.refToTaskId[item.key] !== undefined) {
+      keyToTaskId[item.key] = res.refToTaskId[item.key]!;
     }
   }
-
-  const preparedList: Array<{
-    card: TaskCard;
-    state: DerivedTaskState;
-    effectivePriority: TaskCard["priority"];
-  }> = [];
-  try {
-    for (const item of ordered) {
-      const mappedDeps = (item.depends_on ?? []).map((dep) => keyToTaskId[dep] ?? dep);
-      const assignedId = item.key ? keyToTaskId[item.key] : item.id;
-      const itemAutonomy = item.autonomy ?? parsed.autonomy;
-      const itemRes = await createExpressTaskRecord(deps, {
-        ...item,
-        ...(assignedId !== undefined ? { id: assignedId } : {}),
-        ...(item.space === undefined && parsed.space !== undefined ? { space: parsed.space } : {}),
-        ...(itemAutonomy !== undefined ? { autonomy: itemAutonomy } : {}),
-        preset: item.preset ?? parsed.preset ?? "quick",
-        depends_on: mappedDeps,
-      });
-      preparedList.push(itemRes);
-    }
-  } catch (err) {
-    if (preparedList.length > 0) {
-      for (let i = preparedList.length - 1; i >= 0; i -= 1) {
-        deps.store.deleteTaskOnRollback(preparedList[i]!.card.id);
-      }
-      deps.stateMachine.syncAllEffectivePriorities();
-    }
-    deps.caffeinate.syncRunningCount(countRunningLeafTasks(deps.store));
-    throw err;
-  }
-
-  deps.caffeinate.syncRunningCount(countRunningLeafTasks(deps.store));
-  const createdList = preparedList.map((item) => finalizeCreatedExpressTask(deps, item));
 
   return {
     ok: true,
-    tasks: createdList,
+    tasks: res.items,
     key_to_task_id: keyToTaskId,
   };
 }
 
-export function computeDoneCardDigest(
-  store: KilnStore,
-  taskId: string,
-  taskUsage: { inputTokens: number; cachedInputTokens: number },
-): DoneCardEvidenceDigest | undefined {
-  const runsDir = store.paths.runsDir(taskId);
-  if (!fs.existsSync(runsDir)) {
-    return undefined;
-  }
-  const dirNames = fs
-    .readdirSync(runsDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
-    .map((e) => assertSafeSegment(e.name, "runDirName"))
-    .sort((a, b) => a.localeCompare(b));
-
-  let gatePassed = true;
-  let hasGate = false;
-  let evidenceCount = 0;
-
-  for (let i = dirNames.length - 1; i >= 0; i -= 1) {
-    const dir = dirNames[i]!;
-    if (!hasGate) {
-      const gate = readYamlOptional(store.paths.gateYaml(taskId, dir), GateReportSchema);
-      if (gate) {
-        hasGate = true;
-        gatePassed =
-          gate.schema_ok && gate.scope_ok && gate.artifacts_ok && gate.accept_exit_code === 0;
-      }
-    }
-    if (evidenceCount === 0) {
-      const acceptReport = readYamlOptional(
-        store.paths.runAcceptReportYaml(taskId, dir),
-        AcceptVerificationReportSchema,
-      );
-      if (acceptReport) {
-        evidenceCount = acceptReport.evidence_files.filter((f) => f.valid).length;
-      }
-    }
-    if (hasGate && evidenceCount > 0) {
-      break;
-    }
-  }
-
-  if (!hasGate && evidenceCount === 0 && taskUsage.cachedInputTokens <= 0) {
-    return undefined;
-  }
-
-  const cacheSavedPct =
-    taskUsage.inputTokens > 0 && taskUsage.cachedInputTokens > 0
-      ? Math.min(
-          100,
-          Math.max(0, Math.round((taskUsage.cachedInputTokens / taskUsage.inputTokens) * 100)),
-        )
-      : undefined;
-
-  return {
-    gate_passed: gatePassed,
-    evidence_count: evidenceCount,
-    ...(cacheSavedPct !== undefined ? { cache_saved_pct: cacheSavedPct } : {}),
-  };
-}
+export { computeDoneCardDigest } from "../store/index.js";

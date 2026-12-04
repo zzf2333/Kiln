@@ -6,7 +6,6 @@ import {
   AdvisorRequestSchema,
   LimitsConfigSchema,
   RemoteConfigSchema,
-  RolesConfigSchema,
   RunEventSchema,
   TaskCardSchema,
   type RunEvent,
@@ -14,6 +13,7 @@ import {
 import { BackendRegistry, FakeBackend, type BackendAgentDescriptor } from "../../backend/index.js";
 import { KilnStore, readNdjsonValidated, readYamlOptional } from "../../store/index.js";
 import { KilndServer, evaluateRunStallState } from "../index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 const tempDirs: string[] = [];
 
@@ -186,8 +186,8 @@ describe("Track 5 [B12.1] Run heartbeat stall watchdog (Witness)", () => {
     const store = new KilnStore({ kilnHome: home });
     stores.push(store);
     store.writeConfig(
-      "roles",
-      RolesConfigSchema.parse({
+      "roster",
+      makeRosterFromLegacyRoles({
         schema_version: 1,
         heterogeneous_review: true,
         roles: {
@@ -386,8 +386,8 @@ describe("Track 5 [B12.1] Run heartbeat stall watchdog (Witness)", () => {
     const store = new KilnStore({ kilnHome: home });
     stores.push(store);
     store.writeConfig(
-      "roles",
-      RolesConfigSchema.parse({
+      "roster",
+      makeRosterFromLegacyRoles({
         schema_version: 1,
         heterogeneous_review: false,
         roles: {

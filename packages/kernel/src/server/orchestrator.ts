@@ -14,7 +14,6 @@ import {
   TaskCardSchema,
   applyAdvisorWorkflowPatch,
   buildCustomWorkflow,
-  deriveLegacyRolesConfigFromRoster,
   findLoopRestartStepIndex,
   flattenWorkflowSteps,
   getVerifyGateCheckMode,
@@ -103,7 +102,6 @@ import {
   getRoleForStage,
   resolveDualSynthesisPeerAssignment,
   resolveImplementRosterRole,
-  resolveRoleAssignment,
   resolveRosterStageAssignment,
   type DispatchPlan,
   type ResolvedRoleAssignment,
@@ -169,9 +167,10 @@ import {
   isWriteToolName,
   parkWaitingRunSessionIfEligible,
   stripOuterMarkdownFence,
-  interruptActiveRunForSteer,
   unwrapShellCommandInvocation,
 } from "./orchestrator-soft-steer.js";
+import { performTaskSteer, type SteerMode } from "./orchestrator-in-place-steer.js";
+import { routeOvernightWaitingToColdAdvisor } from "./overnight-advisor.js";
 import {
   collectRelativeFiles,
   commitVerifiedWorktreeChanges,
@@ -181,7 +180,6 @@ import {
 } from "./orchestrator-git.js";
 import {
   buildHandoffPayload,
-  extractActiveSteerNotes,
   extractDecisionFromNeedDecisionReceipt,
   extractSection,
   hasUnconsumedPostDispatchSteer,
@@ -215,6 +213,7 @@ import {
   readOptionalText,
 } from "./pending-decisions.js";
 import type { LiveRateTracker } from "./rate-tracker.js";
+import { RunRuntimeTracker } from "./run-runtime-tracker.js";
 import type { KilnScriptRunner } from "./script-runner.js";
 import type { SseHub } from "./sse.js";
 import { SpaceMergeLock } from "./merge-queue.js";
@@ -357,6 +356,7 @@ interface ActiveRunHandle {
   lastEventAtMs: number;
   stallWarnedAtMs: number | null;
   stallRecovering: boolean;
+  inPlaceSteerWaiter?: Promise<"sent" | "fallback">;
 }
 
 interface InFlightStageOperation {
@@ -559,12 +559,7 @@ export class KilnOrchestrator {
   private readonly activeRuns = new Map<string, ActiveRunHandle>();
   private readonly inFlightOperations = new Map<string, InFlightStageOperation>();
   private readonly abortingBeforeDispatch = new Set<string>();
-  private readonly advisorPreRunDirtySignatures = new Map<string, string>();
-  private readonly testFirstLockPreHeadByRunId = new Map<string, string>();
-  private readonly activeAuxiliaryReceipts = new Map<
-    string,
-    { taskId: string; contractVersion: number; rawMarkdown?: string }
-  >();
+  private readonly runRuntime = new RunRuntimeTracker();
   private readonly auxiliaryActiveHandles = new Map<
     string,
     {
@@ -586,14 +581,7 @@ export class KilnOrchestrator {
   private readonly scheduler: KilnScheduler;
   private readonly warmPool = new WarmSessionPool();
   private readonly spaceMergeLock = new SpaceMergeLock();
-  private readonly latestContextPercentByRunId = new Map<string, number>();
   private readonly recentSpaceCompletedAtMs = new Map<string, number>();
-  private readonly sessionKeyByRunId = new Map<string, string>();
-  private readonly reuseCountByRunId = new Map<string, number>();
-  private readonly warmStepMetaByRunId = new Map<
-    string,
-    { stepIndex: number | null; stepLabel?: string; customInstructions?: string }
-  >();
   private readonly stallCheckIntervalMs: number;
   private readonly overnightDecisionTimeoutMs: number;
   private readonly nowMs: () => number;
@@ -843,7 +831,7 @@ export class KilnOrchestrator {
     }
     const auxHandles = Array.from(this.auxiliaryActiveHandles.values());
     this.auxiliaryActiveHandles.clear();
-    this.activeAuxiliaryReceipts.clear();
+    this.runRuntime.clearAll();
     for (const aux of auxHandles) {
       await aux.backend.cancel(aux.sessionRef).catch(() => {});
     }
@@ -859,9 +847,7 @@ export class KilnOrchestrator {
     this.inFlightOperations.clear();
     this.abortingBeforeDispatch.clear();
     await this.warmPool.evictAll();
-    this.latestContextPercentByRunId.clear();
-    this.sessionKeyByRunId.clear();
-    this.reuseCountByRunId.clear();
+    this.runRuntime.clearAll();
     const activeEnvs = Array.from(this.activeAcceptEnvs.values());
     this.activeAcceptEnvs.clear();
     this.activeAcceptEnvConfigs.clear();
@@ -916,13 +902,9 @@ export class KilnOrchestrator {
       handle.abortController.abort();
       await handle.backend.cancel(handle.sessionRef).catch(() => {});
       await handle.consumePromise.catch(() => {});
-      this.latestContextPercentByRunId.delete(handle.runId);
-      this.sessionKeyByRunId.delete(handle.runId);
-      this.reuseCountByRunId.delete(handle.runId);
-      this.warmStepMetaByRunId.delete(handle.runId);
-      if (!options?.preserveReadOnlySignature) {
-        this.advisorPreRunDirtySignatures.delete(handle.runId);
-      }
+      this.runRuntime.clearRun(handle.runId, {
+        preserveReadOnlySignature: options?.preserveReadOnlySignature,
+      });
       if (this.activeRuns.get(safeTaskId)?.runId === handle.runId) {
         this.activeRuns.delete(safeTaskId);
       }
@@ -942,7 +924,7 @@ export class KilnOrchestrator {
         this.inFlightOperations.delete(safeTaskId);
       }
       if (!options?.preserveReadOnlySignature) {
-        this.advisorPreRunDirtySignatures.delete(op.runId);
+        this.runRuntime.deleteAdvisorPreRunDirtySig(op.runId);
       }
     }
   }
@@ -951,7 +933,7 @@ export class KilnOrchestrator {
     claims: { taskId: string; runId: string; contractVersion: number };
     rawMarkdown: string;
   }): boolean {
-    const entry = this.activeAuxiliaryReceipts.get(input.claims.runId);
+    const entry = this.runRuntime.getAuxiliaryReceipt(input.claims.runId);
     if (
       !entry ||
       entry.taskId !== input.claims.taskId ||
@@ -1121,6 +1103,15 @@ export class KilnOrchestrator {
       publishTaskUpdated: (taskId, patch) => this.publishTaskUpdated(taskId, patch),
       syncCaffeinate: () => this.syncCaffeinate(),
       wake: () => this.wake(),
+      tryRouteToColdAdvisor: (ctx) =>
+        routeOvernightWaitingToColdAdvisor({
+          ...ctx,
+          store: this.store,
+          stateMachine: this.stateMachine,
+          canInvokeAdvisorForTask: (tid, c, st, rid) =>
+            this.canInvokeAdvisorForTask(tid, c, st, rid),
+          writeAdvisorRequest: (tid, req) => this.writeAdvisorRequest(tid, req),
+        }),
     });
   }
 
@@ -1176,9 +1167,7 @@ export class KilnOrchestrator {
       }),
     ]);
 
-    this.latestContextPercentByRunId.delete(handle.runId);
-    this.sessionKeyByRunId.delete(handle.runId);
-    this.reuseCountByRunId.delete(handle.runId);
+    this.runRuntime.clearWarmTracking(handle.runId);
     if (this.activeRuns.get(handle.taskId)?.runId === handle.runId) {
       this.activeRuns.delete(handle.taskId);
     }
@@ -1313,110 +1302,41 @@ export class KilnOrchestrator {
     );
   }
 
-  /**
-   * Records a mid-flight steering directive without mutating `contract_version`.
-   * Optionally interrupts the currently active run and immediately re-queues the same
-   * `(stage, stepIndex)` with the steering note injected into `HANDOFF.md`.
-   */
+  /** Records a steer directive without mutating contract_version. */
   async steerTask(
     taskId: string,
     input: SteerTaskRequest,
-  ): Promise<{ steer: SteerNote; state: DerivedTaskState; interrupted: boolean }> {
-    const safeTaskId = assertSafeSegment(taskId, "taskId");
-    const card = readYamlOptional(this.store.paths.cardYaml(safeTaskId), TaskCardSchema);
-    if (!card) {
-      throw new ServerHttpError(404, {
-        error: "task_not_found",
-        taskId: safeTaskId,
-        message: `Task "${safeTaskId}" does not exist`,
-      });
-    }
-
-    const before = deriveTaskStatus(card, this.store.readStateEvents(safeTaskId));
-    if (before.status !== "queued" && before.status !== "running" && before.status !== "paused") {
-      throw new ServerHttpError(409, {
-        error: "invalid_task_state",
-        taskId: safeTaskId,
-        status: before.status,
-        message: `Cannot steer task "${safeTaskId}" in status "${before.status}"`,
-      });
-    }
-
-    const now = new Date().toISOString();
-    const steerId = `steer-${randomUUID().slice(0, 8)}`;
-    const wantsInterrupt = Boolean(input.interrupt) && before.status === "running";
-
-    let nextState = this.store.appendStateEvent(safeTaskId, {
-      type: "steered",
-      at: now,
-      steer_id: steerId,
-      message: input.message,
-      interrupt: wantsInterrupt,
-      contract_version: before.contractVersion,
-      ...(before.stage !== null ? { stage: before.stage } : {}),
+  ): Promise<{ steer: SteerNote; state: DerivedTaskState; interrupted: boolean; mode: SteerMode }> {
+    return await performTaskSteer({
+      taskId,
+      input,
+      store: this.store,
+      warmPool: this.warmPool,
+      agentCapabilitiesMap: this.agentCapabilitiesMap,
+      runRuntime: this.runRuntime,
+      nowMs: () => this.nowMs(),
+      isStopped: () => this.stopped,
+      getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
+      getWarmCacheTtlMs: () => this.getWarmCacheTtlMs(),
+      getHandle: (id) => this.activeRuns.get(id),
+      getInFlightRunId: (id) => this.inFlightOperations.get(id)?.runId,
+      hasActiveAcceptEnv: (id) => this.activeAcceptEnvs.has(id),
+      addAbortingBeforeDispatch: (id) => this.abortingBeforeDispatch.add(id),
+      removeAbortingBeforeDispatch: (id) => this.abortingBeforeDispatch.delete(id),
+      clearRateTracker: (id) => this.rateTracker.clearTask(id),
+      clearActiveRunIfMatching: (id, rid) => {
+        if (this.activeRuns.get(id)?.runId === rid) this.activeRuns.delete(id);
+      },
+      checkReadOnlyWorkspaceMutated: (c, rid, kb) =>
+        this.detectAdvisorWorkspaceMutation(c, rid, kb),
+      abortActiveRun: (id, o) => this.abortActiveRun(id, o),
+      expireActiveLease: (id) =>
+        this.store.sqlite.expireActiveLeaseByTask(id, new Date().toISOString(), "expired"),
+      transitionTaskToWaiting: (id, dec, exp) => this.transitionTaskToWaiting(id, dec, exp),
+      syncCaffeinate: () => this.syncCaffeinate(),
+      publishTaskUpdated: (id, patch) => this.publishTaskUpdated(id, patch),
+      wake: () => this.wake(),
     });
-
-    let interrupted = false;
-    if (wantsInterrupt) {
-      const steerRes = await interruptActiveRunForSteer({
-        store: this.store,
-        warmPool: this.warmPool,
-        agentCapabilitiesMap: this.agentCapabilitiesMap,
-        sessionKeyByRunId: this.sessionKeyByRunId,
-        reuseCountByRunId: this.reuseCountByRunId,
-        warmStepMetaByRunId: this.warmStepMetaByRunId,
-        latestContextPercentByRunId: this.latestContextPercentByRunId,
-        getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
-        getWarmCacheTtlMs: () => this.getWarmCacheTtlMs(),
-        taskId: safeTaskId,
-        beforeState: before,
-        handle: this.activeRuns.get(safeTaskId),
-        inFlightRunId: this.inFlightOperations.get(safeTaskId)?.runId,
-        hasActiveAcceptEnv: this.activeAcceptEnvs.has(safeTaskId),
-        addAbortingBeforeDispatch: (id) => this.abortingBeforeDispatch.add(id),
-        removeAbortingBeforeDispatch: (id) => this.abortingBeforeDispatch.delete(id),
-        clearRateTracker: (id) => this.rateTracker.clearTask(id),
-        clearActiveRunIfMatching: (id, rid) => {
-          if (this.activeRuns.get(id)?.runId === rid) this.activeRuns.delete(id);
-        },
-        checkReadOnlyWorkspaceMutated: (c, rid) => this.detectAdvisorWorkspaceMutation(c, rid),
-        abortActiveRun: (id, o) => this.abortActiveRun(id, o),
-        expireActiveLease: (id) =>
-          this.store.sqlite.expireActiveLeaseByTask(id, new Date().toISOString(), "expired"),
-        transitionTaskToWaiting: (id, dec) => this.transitionTaskToWaiting(id, dec),
-      });
-      nextState = steerRes.nextState ?? nextState;
-      interrupted = steerRes.interrupted;
-    }
-
-    this.syncCaffeinate();
-    this.publishTaskUpdated(safeTaskId, {
-      status: nextState.status,
-      ...(nextState.stage !== null ? { stage: nextState.stage } : {}),
-      contractVersion: nextState.contractVersion,
-    });
-    if (interrupted) {
-      void this.wake();
-    }
-
-    const activeSteers = extractActiveSteerNotes(
-      this.store.readStateEvents(safeTaskId),
-      before.contractVersion,
-    );
-    const createdSteer = activeSteers.find((s) => s.id === steerId) ?? {
-      id: steerId,
-      at: now,
-      message: input.message,
-      interrupt: wantsInterrupt,
-      contract_version: before.contractVersion,
-      ...(before.stage !== null ? { stage: before.stage } : {}),
-    };
-
-    return {
-      steer: createdSteer,
-      state: nextState,
-      interrupted,
-    };
   }
 
   private isRunStillCurrent(
@@ -2548,7 +2468,7 @@ export class KilnOrchestrator {
     const msg = error instanceof Error ? error.message : String(error);
     return (
       isModelOrAuthConfigErrorMessage(msg) ||
-      /is not configured in roles\.yaml/i.test(msg) ||
+      /is not configured in roster\.yaml/i.test(msg) ||
       /No registered ExecutionBackend available/i.test(msg) ||
       /No enabled provider adapter registered/i.test(msg) ||
       /No connected ExecutionBackend exposes/i.test(msg) ||
@@ -2614,7 +2534,7 @@ export class KilnOrchestrator {
     }
 
     if (
-      /is not configured in roles\.yaml/i.test(rawMessage) ||
+      /is not configured in roster\.yaml/i.test(rawMessage) ||
       /Roster role .* is unavailable/i.test(rawMessage)
     ) {
       if (authRequired) {
@@ -2667,15 +2587,14 @@ export class KilnOrchestrator {
     }
 
     const rosterConfig = this.store.readConfig("roster");
-    const rolesConfig = rosterConfig === null ? this.store.readConfig("roles") : null;
-    if (rosterConfig === null && rolesConfig === null) {
+    if (rosterConfig === null) {
       return {
         ok: false,
         reason: "role_unconfigured",
         message: this.formatConfigDispatchQuestion(
           taskId,
           stage,
-          `Role "${getRoleForStage(stage) ?? stage}" is not configured in roles.yaml`,
+          `Role "${getRoleForStage(stage) ?? stage}" is not configured in roster.yaml`,
         ),
       };
     }
@@ -2796,29 +2715,6 @@ export class KilnOrchestrator {
             ...(nodeOverride !== undefined ? { nodeOverride } : {}),
             ...(avoidPeers.length > 0 ? { avoidPeers } : {}),
           });
-        } else if (rolesConfig !== null && role !== null) {
-          if (nodeOverride?.binding) {
-            roleAssignment = {
-              role,
-              ...(nodeOverride.binding.backend_id !== undefined
-                ? { backendId: nodeOverride.binding.backend_id }
-                : {}),
-              agent: nodeOverride.binding.provider,
-              model: nodeOverride.binding.model,
-              ...(nodeOverride.binding.effort !== undefined
-                ? { reasoningEffort: nodeOverride.binding.effort }
-                : {}),
-              freshContext: stage !== "implement",
-              allowFullAccessFallback: false,
-              usedFallback: false,
-            };
-          } else {
-            const shouldResolveRole =
-              (stage !== "accept" && stage !== "plan") || rolesConfig.roles[role] !== undefined;
-            if (shouldResolveRole) {
-              roleAssignment = resolveRoleAssignment(rolesConfig, role);
-            }
-          }
         }
       }
     } catch (err) {
@@ -2846,7 +2742,7 @@ export class KilnOrchestrator {
         message: this.formatConfigDispatchQuestion(
           taskId,
           stage,
-          `Role "${role ?? stage}" is not configured in roles.yaml`,
+          `Role "${role ?? stage}" is not configured in roster.yaml`,
         ),
       };
     }
@@ -3129,7 +3025,7 @@ export class KilnOrchestrator {
 
     if (!plan.role || !plan.roleAssignment) {
       throw new Error(
-        `Role "${plan.role ?? plan.stage}" is not configured in roles.yaml for task "${plan.taskId}"`,
+        `Role "${plan.role ?? plan.stage}" is not configured in roster.yaml for task "${plan.taskId}"`,
       );
     }
 
@@ -3641,7 +3537,7 @@ export class KilnOrchestrator {
       plan.card.workspace_mode === "git_worktree"
     ) {
       const preDirtySig = await this.computeWorktreeDirtySignature(workspace.cwd);
-      this.advisorPreRunDirtySignatures.set(runId, preDirtySig);
+      this.runRuntime.setAdvisorPreRunDirtySig(runId, preDirtySig);
     }
 
     let pathologicallyBlocked = false;
@@ -3734,7 +3630,7 @@ export class KilnOrchestrator {
       };
       const leaseResult = this.store.persistRunBeforeDispatch(warmRunMeta, runDirName, warmMessage);
       if (!leaseResult.acquired) {
-        this.advisorPreRunDirtySignatures.delete(runId);
+        this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
         void backend.cancel(warmEntry.sessionRef).catch(() => {});
         return;
       }
@@ -3747,9 +3643,9 @@ export class KilnOrchestrator {
         contractVersion: plan.contractVersion,
       });
 
-      this.sessionKeyByRunId.set(runId, warmEntry.sessionKey);
-      this.reuseCountByRunId.set(runId, warmEntry.reuseCount + 1);
-      this.warmStepMetaByRunId.set(runId, {
+      this.runRuntime.setSessionKey(runId, warmEntry.sessionKey);
+      this.runRuntime.setReuseCount(runId, warmEntry.reuseCount + 1);
+      this.runRuntime.setWarmStepMeta(runId, {
         stepIndex: plan.stepIndex,
         ...(assignment.stepLabel !== undefined ? { stepLabel: assignment.stepLabel } : {}),
         ...(assignment.customInstructions !== undefined
@@ -3762,9 +3658,7 @@ export class KilnOrchestrator {
         await backend.send(warmEntry.sessionRef, warmMessage);
         sendSucceeded = true;
       } catch {
-        this.sessionKeyByRunId.delete(runId);
-        this.reuseCountByRunId.delete(runId);
-        this.warmStepMetaByRunId.delete(runId);
+        this.runRuntime.clearWarmTracking(runId);
         void backend.cancel(warmEntry.sessionRef).catch(() => {});
         warmEntry = null;
       } finally {
@@ -3864,7 +3758,7 @@ export class KilnOrchestrator {
         initialPromptForPersist,
       );
       if (!leaseResult.acquired) {
-        this.advisorPreRunDirtySignatures.delete(runId);
+        this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
         return;
       }
       this.syncCaffeinate();
@@ -3877,12 +3771,12 @@ export class KilnOrchestrator {
     }
 
     if (coldSessionKey !== undefined) {
-      this.sessionKeyByRunId.set(runId, coldSessionKey);
-      this.reuseCountByRunId.set(
+      this.runRuntime.setSessionKey(runId, coldSessionKey);
+      this.runRuntime.setReuseCount(
         runId,
         diskResumeTarget ? diskResumeTarget.priorReuseCount + 1 : 0,
       );
-      this.warmStepMetaByRunId.set(runId, {
+      this.runRuntime.setWarmStepMeta(runId, {
         stepIndex: plan.stepIndex,
         ...(assignment.stepLabel !== undefined ? { stepLabel: assignment.stepLabel } : {}),
         ...(assignment.customInstructions !== undefined
@@ -3986,7 +3880,7 @@ export class KilnOrchestrator {
         await runGitCommand(["-C", workspace.cwd, "rev-parse", "HEAD"]).catch(() => "")
       ).trim();
       if (preHead.length > 0) {
-        this.testFirstLockPreHeadByRunId.set(runId, preHead);
+        this.runRuntime.setTestFirstLockPreHead(runId, preHead);
       }
     }
 
@@ -4011,8 +3905,8 @@ export class KilnOrchestrator {
         } = runMeta;
         if (activeSessionKey !== undefined) {
           activeSessionKey = `sk-${randomUUID().slice(0, 12)}`;
-          this.sessionKeyByRunId.set(runId, activeSessionKey);
-          this.reuseCountByRunId.set(runId, 0);
+          this.runRuntime.setSessionKey(runId, activeSessionKey);
+          this.runRuntime.setReuseCount(runId, 0);
         }
         const rotatedPlaceholderRef: SessionRef = {
           backendId: backend.backendId,
@@ -4054,10 +3948,7 @@ export class KilnOrchestrator {
         sessionRef = await backend.start(effectiveColdRunSpec);
       }
     } catch (err) {
-      this.advisorPreRunDirtySignatures.delete(runId);
-      this.sessionKeyByRunId.delete(runId);
-      this.reuseCountByRunId.delete(runId);
-      this.warmStepMetaByRunId.delete(runId);
+      this.runRuntime.clearRun(runId);
       if (plan.stage === "accept") {
         await this.stopAcceptEnv(plan.taskId);
         this.activeAcceptEnvConfigs.delete(plan.taskId);
@@ -4103,7 +3994,7 @@ export class KilnOrchestrator {
       (existingLease.state === "active" || existingLease.state === "completed");
 
     if (!runStillValid) {
-      this.advisorPreRunDirtySignatures.delete(runId);
+      this.runRuntime.clearRun(runId);
       if (plan.stage === "accept") {
         await this.stopAcceptEnv(plan.taskId);
         this.activeAcceptEnvConfigs.delete(plan.taskId);
@@ -4276,7 +4167,7 @@ export class KilnOrchestrator {
 
     if (plan.card.workspace_mode === "git_worktree") {
       const preDirtySig = await this.computeWorktreeDirtySignature(workspace.cwd);
-      this.advisorPreRunDirtySignatures.set(runId, preDirtySig);
+      this.runRuntime.setAdvisorPreRunDirtySig(runId, preDirtySig);
     }
 
     const opAbortController = new AbortController();
@@ -4469,7 +4360,7 @@ export class KilnOrchestrator {
             ]
           : undefined;
 
-        this.activeAuxiliaryReceipts.set(auxRunId, {
+        this.runRuntime.setAuxiliaryReceipt(auxRunId, {
           taskId: plan.taskId,
           contractVersion: plan.contractVersion,
         });
@@ -4622,7 +4513,7 @@ export class KilnOrchestrator {
         }
 
         const exitEvent = await consumeTurnEvents(brain, backend, sessionRef, assign, "cand");
-        let rawReceipt = this.activeAuxiliaryReceipts.get(auxRunId)?.rawMarkdown ?? null;
+        let rawReceipt = this.runRuntime.getAuxiliaryReceipt(auxRunId)?.rawMarkdown ?? null;
         if (!rawReceipt && !caps.mcpInjection) {
           rawReceipt = readOptionalText(candReceiptPath);
         }
@@ -4901,7 +4792,7 @@ export class KilnOrchestrator {
             resB.parsed.body.trim(),
           ].join("\n");
 
-          const auxEntryA = this.activeAuxiliaryReceipts.get(runIdA);
+          const auxEntryA = this.runRuntime.getAuxiliaryReceipt(runIdA);
           if (auxEntryA) {
             auxEntryA.rawMarkdown = undefined;
           }
@@ -4914,7 +4805,7 @@ export class KilnOrchestrator {
               await backendA.send(resA.sessionRef, synthesisPrompt);
               reusedBrainASession = true;
               await consumeTurnEvents("S", backendA, resA.sessionRef, primaryAssignment, "synth");
-              synthRaw = this.activeAuxiliaryReceipts.get(runIdA)?.rawMarkdown ?? null;
+              synthRaw = this.runRuntime.getAuxiliaryReceipt(runIdA)?.rawMarkdown ?? null;
               if (!synthRaw && !resA.caps.mcpInjection) {
                 synthRaw = readOptionalText(synthReceiptPath);
               }
@@ -5096,8 +4987,8 @@ export class KilnOrchestrator {
         );
         await dispatchFinalizer();
       } finally {
-        this.activeAuxiliaryReceipts.delete(runIdA);
-        this.activeAuxiliaryReceipts.delete(runIdB);
+        this.runRuntime.deleteAuxiliaryReceipt(runIdA);
+        this.runRuntime.deleteAuxiliaryReceipt(runIdB);
         for (const { backend, sessionRef } of registeredSessions) {
           this.auxiliaryActiveHandles.delete(`${backend.backendId}:${sessionRef.sessionId}`);
           await backend.cancel(sessionRef).catch(() => {});
@@ -5106,7 +4997,7 @@ export class KilnOrchestrator {
           this.inFlightOperations.delete(plan.taskId);
         }
         if (!signal.aborted) {
-          this.advisorPreRunDirtySignatures.delete(runId);
+          this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
         }
       }
     })();
@@ -5390,7 +5281,7 @@ export class KilnOrchestrator {
                   (ev.contextWindowTokens > 0
                     ? Math.min(100, Math.max(0, (ev.usedTokens / ev.contextWindowTokens) * 100))
                     : 0);
-                this.latestContextPercentByRunId.set(runMeta.run_id, pct);
+                this.runRuntime.setContextPercent(runMeta.run_id, pct);
               }
 
               if (ev.kind === "rate_limited") {
@@ -5496,6 +5387,23 @@ export class KilnOrchestrator {
               }
             }
 
+            if (handle.inPlaceSteerWaiter) {
+              const steerOutcome = await handle.inPlaceSteerWaiter;
+              handle.inPlaceSteerWaiter = undefined;
+              if (
+                steerOutcome === "sent" &&
+                !this.stopped &&
+                !handle.cancelledByControl &&
+                !abortController.signal.aborted &&
+                !handle.stallRecovering
+              ) {
+                exitEvent = null;
+                readOnlySpinReason = null;
+                handle.lastEventAtMs = this.nowMs();
+                continue;
+              }
+            }
+
             if (
               this.stopped ||
               handle.cancelledByControl ||
@@ -5524,7 +5432,7 @@ export class KilnOrchestrator {
             const caps =
               this.agentCapabilitiesMap.get(runMeta.agent) ??
               (await backend.capabilities(runMeta.agent).catch(() => undefined));
-            const lastContextPct = this.latestContextPercentByRunId.get(runMeta.run_id) ?? 0;
+            const lastContextPct = this.runRuntime.getContextPercent(runMeta.run_id) ?? 0;
             if (caps?.warmSessionReuse !== true || lastContextPct >= WARM_CONTEXT_PERCENT_LIMIT) {
               break;
             }
@@ -5775,10 +5683,7 @@ export class KilnOrchestrator {
         store: this.store,
         warmPool: this.warmPool,
         agentCapabilitiesMap: this.agentCapabilitiesMap,
-        sessionKeyByRunId: this.sessionKeyByRunId,
-        reuseCountByRunId: this.reuseCountByRunId,
-        warmStepMetaByRunId: this.warmStepMetaByRunId,
-        latestContextPercentByRunId: this.latestContextPercentByRunId,
+        runRuntime: this.runRuntime,
         getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
         getWarmCacheTtlMs: () => this.getWarmCacheTtlMs(),
         taskId,
@@ -5847,14 +5752,11 @@ export class KilnOrchestrator {
     }
 
     this.recentSpaceCompletedAtMs.set(card.space, Date.now());
-    const sessionKey = this.sessionKeyByRunId.get(runMeta.run_id);
-    const reuseCount = this.reuseCountByRunId.get(runMeta.run_id) ?? 0;
-    const warmStepMeta = this.warmStepMetaByRunId.get(runMeta.run_id);
-    const lastContextPercent = this.latestContextPercentByRunId.get(runMeta.run_id) ?? null;
-    this.sessionKeyByRunId.delete(runMeta.run_id);
-    this.reuseCountByRunId.delete(runMeta.run_id);
-    this.warmStepMetaByRunId.delete(runMeta.run_id);
-    this.latestContextPercentByRunId.delete(runMeta.run_id);
+    const sessionKey = this.runRuntime.getSessionKey(runMeta.run_id);
+    const reuseCount = this.runRuntime.getReuseCount(runMeta.run_id) ?? 0;
+    const warmStepMeta = this.runRuntime.getWarmStepMeta(runMeta.run_id);
+    const lastContextPercent = this.runRuntime.getContextPercent(runMeta.run_id) ?? null;
+    this.runRuntime.clearWarmTracking(runMeta.run_id);
 
     const latestRunMeta =
       readYamlOptional(this.store.paths.runYaml(taskId, runDirName), RunMetaSchema) ?? runMeta;
@@ -6128,12 +6030,12 @@ export class KilnOrchestrator {
     runId: string,
     keepBaseline = false,
   ): Promise<boolean> {
-    const preSig = this.advisorPreRunDirtySignatures.get(runId);
-    if (!keepBaseline) this.advisorPreRunDirtySignatures.delete(runId);
+    const preSig = this.runRuntime.getAdvisorPreRunDirtySig(runId);
+    if (!keepBaseline) this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
     if (preSig === undefined || card.workspace_mode !== "git_worktree") return false;
     const postSig = await this.computeWorktreeDirtySignature(this.getGitWorktreeDir(card.id));
     if (postSig !== preSig) {
-      this.advisorPreRunDirtySignatures.delete(runId);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
       return true;
     }
     return false;
@@ -6401,12 +6303,25 @@ export class KilnOrchestrator {
     return this.listCurrentWindowRuns(taskId, card).filter((r) => r.meta.started_at >= resetIso);
   }
 
+  private isExplicitRosterRoleEnabled(roleKey: "triage" | "reviewer"): boolean {
+    const roster = this.store.readConfig("roster");
+    const entry = roster?.roster[roleKey];
+    return Boolean(entry?.enabled && entry.mode === "agent" && entry.primary);
+  }
+
   private isAdvisorConfigured(): boolean {
     const roster = this.store.readConfig("roster");
-    if (roster !== null) {
-      return deriveLegacyRolesConfigFromRoster(roster).roles.advisor !== undefined;
+    if (!roster) {
+      return false;
     }
-    return this.store.readConfig("roles")?.roles.advisor !== undefined;
+    const advisor = roster.roster.advisor;
+    if (advisor?.enabled && advisor.primary) {
+      return true;
+    }
+    const architect = roster.roster.architect;
+    return Boolean(
+      architect?.enabled && architect.secondary_stages.includes("advise") && architect.primary,
+    );
   }
 
   private canInvokeAdvisorForTask(
@@ -6877,8 +6792,7 @@ export class KilnOrchestrator {
     }
 
     if (decision.action === "invoke_triage") {
-      const roles = this.store.readConfig("roles");
-      if (roles?.roles.triage) {
+      if (this.isExplicitRosterRoleEnabled("triage")) {
         await this.advanceToNextStage(taskId, "triage", guard);
         return;
       }
@@ -7499,8 +7413,7 @@ export class KilnOrchestrator {
       !gateResult.report.scope_ok &&
       latestCard.track === "L2"
     ) {
-      const roles = this.store.readConfig("roles");
-      if (roles?.roles.reviewer) {
+      if (this.isExplicitRosterRoleEnabled("reviewer")) {
         await this.advanceToNextStage(taskId, "review", guard);
         return;
       }
@@ -7547,8 +7460,7 @@ export class KilnOrchestrator {
     }
 
     if (stageDecision.action === "invoke_triage") {
-      const roles = this.store.readConfig("roles");
-      if (roles?.roles.triage) {
+      if (this.isExplicitRosterRoleEnabled("triage")) {
         await this.advanceToNextStage(taskId, "triage", guard);
         return;
       }
@@ -7856,8 +7768,7 @@ export class KilnOrchestrator {
         return;
       }
       if (stageDecision.action === "invoke_triage") {
-        const roles = this.store.readConfig("roles");
-        if (roles?.roles.triage) {
+        if (this.isExplicitRosterRoleEnabled("triage")) {
           await this.advanceToNextStage(taskId, "triage", guard);
           return;
         }
@@ -7910,8 +7821,8 @@ export class KilnOrchestrator {
       return;
     }
 
-    const recordedPreHead = this.testFirstLockPreHeadByRunId.get(runMeta.run_id);
-    this.testFirstLockPreHeadByRunId.delete(runMeta.run_id);
+    const recordedPreHead = this.runRuntime.getTestFirstLockPreHead(runMeta.run_id);
+    this.runRuntime.deleteTestFirstLockPreHead(runMeta.run_id);
     const preHeadSha = recordedPreHead && recordedPreHead.length > 0 ? recordedPreHead : "HEAD";
     const rollbackWorktree = async () => {
       await runGitCommand(["-C", worktreePath, "reset", "--hard", preHeadSha]).catch(() => {});
@@ -8168,14 +8079,14 @@ export class KilnOrchestrator {
       contractVersion: runMeta.contract_version,
     };
     if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       this.syncCaffeinate();
       return;
     }
 
     const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok) {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       if (receiptLoad.reason === "lease_expired") {
         this.syncCaffeinate();
         return;
@@ -8375,8 +8286,7 @@ export class KilnOrchestrator {
     }
 
     if (reviewDecision.action === "invoke_triage") {
-      const roles = this.store.readConfig("roles");
-      if (roles?.roles.triage) {
+      if (this.isExplicitRosterRoleEnabled("triage")) {
         await this.advanceToNextStage(taskId, "triage", guard);
         return;
       }
@@ -8539,7 +8449,7 @@ export class KilnOrchestrator {
     this.activeAcceptEnvConfigs.delete(taskId);
 
     if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       this.syncCaffeinate();
       return;
     }
@@ -8750,7 +8660,7 @@ export class KilnOrchestrator {
       contractVersion: runMeta.contract_version,
     };
     if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       this.syncCaffeinate();
       return;
     }
@@ -8955,14 +8865,14 @@ export class KilnOrchestrator {
       contractVersion: runMeta.contract_version,
     };
     if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       this.syncCaffeinate();
       return;
     }
 
     const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok && receiptLoad.reason === "lease_expired") {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       this.syncCaffeinate();
       return;
     }
@@ -9250,14 +9160,14 @@ export class KilnOrchestrator {
       contractVersion: runMeta.contract_version,
     };
     if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       this.syncCaffeinate();
       return;
     }
 
     const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
     if (!receiptLoad.ok && receiptLoad.reason === "lease_expired") {
-      this.advisorPreRunDirtySignatures.delete(runMeta.run_id);
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
       this.syncCaffeinate();
       return;
     }

@@ -4,7 +4,7 @@
   <p><strong>Agents are fuel; the workflow is the engine.</strong></p>
   <p>Local-first, multi-agent, multi-subscription workflow orchestration and autonomous Kanban workbench</p>
   <p>
-    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.10-C86D3B?style=flat-square" alt="Latest Release v0.0.10" /></a>
+    <a href="https://github.com/zzf2333/Kiln/releases/latest"><img src="https://img.shields.io/badge/release-v0.0.11-C86D3B?style=flat-square" alt="Latest Release v0.0.11" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2E7D6B?style=flat-square" alt="Apache-2.0 License" /></a>
     <a href="#installation"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-2F353D?style=flat-square" alt="Platforms" /></a>
     <a href="#1-open-multi-cli-adapters--17-role-roster-lineup"><img src="https://img.shields.io/badge/protocols-ACP%20%2B%20MCP-2F353D?style=flat-square" alt="ACP + MCP" /></a>
@@ -96,7 +96,7 @@ Most AI coding tools trap you inside a "one conversation window, one manually pi
 
 ## Installation
 
-> **Release Status**: **`v0.0.10`** builds on [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest) with 4 native adapters (`codex_app_server`, `acp`, `pi_rpc`, `claude_direct`), zero-step Express (`⌘K` / `kiln run`), batch DAG scheduling (`kiln dispatch` / `kiln watch`), zero-kill Soft Steer (`interruptTurn` + `900s` waiting warm pool), three-tier autonomy guardrails (`copilot` / `cruise` / `overnight`), 3-tier quick lineup (`WorkflowQuickTierBar`), and `BoardView` acceptance evidence digests, alongside standalone CLI binaries (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe` + `SHA256SUMS`) and macOS `.dmg` desktop bundles. The Windows NSIS `.exe` desktop installer (built via `.github/workflows/release.yml` Windows runner) and Apple/Windows code-signed **`0.1.0`** GA follow once signing credentials are configured.
+> **Release Status**: **`v0.0.11`** builds on [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest) with 4 native adapters (`codex_app_server`, `acp`, `pi_rpc`, `claude_direct`), zero-step Express (`⌘K` / `kiln run`), batch DAG scheduling (`kiln dispatch` / `kiln watch`), zero-kill Soft Steer (`interruptTurn` + `900s` waiting warm pool), three-tier autonomy guardrails (`copilot` / `cruise` / `overnight`), 3-tier quick lineup (`WorkflowQuickTierBar`), and `BoardView` acceptance evidence digests, alongside standalone CLI binaries (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe` + `SHA256SUMS`) and macOS `.dmg` desktop bundles. The Windows NSIS `.exe` desktop installer (built via `.github/workflows/release.yml` Windows runner) and Apple/Windows code-signed **`0.1.0`** GA follow once signing credentials are configured.
 
 ### 1. Electron Desktop App (macOS `.dmg` / Windows NSIS `.exe`, Zero Prerequisites)
 
@@ -193,7 +193,7 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 | `kiln doctor [--json]`                                                                                                                  | Inspect runtime, Git/APFS, discovered Agents, and daemon/service health                                      |
 | `kiln service <install\|uninstall\|status>`                                                                                             | Explicitly install or remove user-level OS login service (`LaunchAgent` / `systemd --user` / `HKCU\...\Run`) |
 | `kiln uninstall [--purge-data]`                                                                                                         | Stop `kilnd`, remove OS startup entry, inspect worktrees (keeps `~/.kiln` unless `--purge-data`)             |
-| `kiln -h, --help` / `kiln -v, --version`                                                                                                | Show CLI help or version (`0.0.10`)                                                                          |
+| `kiln -h, --help` / `kiln -v, --version`                                                                                                | Show CLI help or version (`0.0.11`)                                                                          |
 
 > Note: Every `kiln` subcommand also accepts `--kiln-home <dir>` (either trailing or leading as `kiln --kiln-home <dir> <command>`) to isolate data directories safely across concurrent instances.
 
@@ -221,7 +221,7 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 
 ## Community, Security & Contributing
 
-- **Changelog**: See [CHANGELOG.md](CHANGELOG.md) for versioned highlights from `v0.0.1` through `v0.0.10` and `Unreleased` `main` work.
+- **Changelog**: See [CHANGELOG.md](CHANGELOG.md) for versioned highlights from `v0.0.1` through `v0.0.11` and `Unreleased` `main` work.
 - **Contributing**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for workspace dependency boundaries, dev setup, and verification commands before opening a PR.
 - **Discussions & Support**: Share workflows, feature ideas, or questions in [GitHub Discussions](https://github.com/zzf2333/Kiln/discussions).
 - **Security**: Please report suspected vulnerabilities privately via [SECURITY.md](SECURITY.md) rather than opening a public issue.

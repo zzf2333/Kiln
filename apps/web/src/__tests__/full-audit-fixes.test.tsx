@@ -102,16 +102,6 @@ function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapRes
         freeze_patterns: [],
       },
     },
-    roles: {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        intake: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        reviewer: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        verifier: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    },
     roster: {
       schema_version: 2,
       heterogeneous_review: false,
@@ -202,14 +192,6 @@ function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapRes
     ],
     backends: [],
     settings: {
-      roles: {
-        schema_version: 1,
-        heterogeneous_review: false,
-        roles: {
-          intake: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        },
-      },
       limits: {
         schema_version: 1,
         max_concurrent_slots: 5,

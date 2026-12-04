@@ -11,7 +11,6 @@ import {
   ImprovementProposalsFileSchema,
   LedgerEntrySchema,
   LedgerFileSchema,
-  RolesConfigSchema,
   RunEventSchema,
   RunMetaSchema,
   SpaceConfigSchema,
@@ -22,6 +21,7 @@ import {
   type TaskCard,
 } from "@kiln/protocol";
 import { BackendRegistry, FakeBackend, type BackendAgentDescriptor } from "../../backend/index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 import { TaskStateMachine } from "../../state/index.js";
 import {
   KilnStore,
@@ -403,8 +403,8 @@ describe("Track 4 compounding flywheel (B13 + B14 + B15)", () => {
     const registry = new BackendRegistry();
     registry.register(fakeBackend);
     store.writeConfig(
-      "roles",
-      RolesConfigSchema.parse({
+      "roster",
+      makeRosterFromLegacyRoles({
         schema_version: 1,
         roles: {
           advisor: {

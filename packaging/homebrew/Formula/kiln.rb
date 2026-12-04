@@ -9,8 +9,8 @@
 class Kiln < Formula
   desc "Local-first autonomous developer workbench and kilnd CLI"
   homepage "https://github.com/zzf2333/Kiln"
-  version "0.0.10"
-  # SHA-256 digests matching v0.0.10 GitHub Release SHA256SUMS.
+  version "0.0.11"
+  # SHA-256 digests matching v0.0.11 GitHub Release SHA256SUMS.
   license "Apache-2.0"
 
   on_macos do

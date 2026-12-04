@@ -15,6 +15,7 @@ import {
   parseModelsDevCatalog,
   syncModelPricing,
 } from "../index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 function jsonFetchRes(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -250,30 +251,33 @@ describe("model pricing auto-sync (#4)", () => {
       output_tokens: 500,
       recorded_at: "2026-11-21T08:00:00.000Z",
     });
-    store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        intake: {
-          agent: "antigravity",
-          model: "gemini-pro-orchestrator-neon",
-          allow_full_access_fallback: true,
+    store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          intake: {
+            agent: "antigravity",
+            model: "gemini-pro-orchestrator-neon",
+            allow_full_access_fallback: true,
+          },
+          worker: { agent: "pi", model: "magpie/group/work", allow_full_access_fallback: true },
+          reviewer: {
+            agent: "antigravity",
+            model: "gemini-4-neon-high",
+            allow_full_access_fallback: false,
+          },
+          verifier: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+          triage: {
+            agent: "antigravity",
+            model: "claude-opus-5-5-high",
+            fallback: { agent: "codex", model: "gpt-6.2-astra" },
+            allow_full_access_fallback: false,
+          },
         },
-        worker: { agent: "pi", model: "magpie/group/work", allow_full_access_fallback: true },
-        reviewer: {
-          agent: "antigravity",
-          model: "gemini-4-neon-high",
-          allow_full_access_fallback: false,
-        },
-        verifier: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        triage: {
-          agent: "antigravity",
-          model: "claude-opus-5-5-high",
-          fallback: { agent: "codex", model: "gpt-6.2-astra" },
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
     store.writeConfig("pricing", {
       schema_version: 1,
       models: {
@@ -453,13 +457,16 @@ describe("model pricing auto-sync (#4)", () => {
     });
     servers.push(server);
 
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    });
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        },
+      }),
+    );
 
     const syncRes = await server.app.request("http://127.0.0.1:4310/api/settings/pricing/sync", {
       method: "POST",
@@ -476,21 +483,23 @@ describe("model pricing auto-sync (#4)", () => {
     expect(body.source).toBe("models.dev");
     expect(body.pricing.models["gpt-5.4"]).toEqual({ in: 2.5, cached: 0.25, out: 15 });
 
-    // Saving roles with a newly selected model automatically refreshes pricing from the local cache
-    const updateRolesRes = await server.app.request("http://127.0.0.1:4310/api/settings/roles", {
+    // Saving roster with a newly selected model automatically refreshes pricing from the local cache
+    const updateRolesRes = await server.app.request("http://127.0.0.1:4310/api/settings/roster", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        schema_version: 1,
-        heterogeneous_review: true,
-        roles: {
-          worker: {
-            agent: "antigravity",
-            model: "claude-opus-5-5-high",
-            allow_full_access_fallback: false,
+      body: JSON.stringify(
+        makeRosterFromLegacyRoles({
+          schema_version: 1,
+          heterogeneous_review: true,
+          roles: {
+            worker: {
+              agent: "antigravity",
+              model: "claude-opus-5-5-high",
+              allow_full_access_fallback: false,
+            },
           },
-        },
-      }),
+        }),
+      ),
     });
     expect(updateRolesRes.status).toBe(200);
     await new Promise((r) => setTimeout(r, 30));

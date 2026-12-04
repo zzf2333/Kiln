@@ -66,7 +66,7 @@ import {
 
 export const DEFAULT_KILND_HOST = "127.0.0.1";
 export const DEFAULT_KILND_PORT = 4310;
-export const DEFAULT_SERVER_VERSION = "0.0.10";
+export const DEFAULT_SERVER_VERSION = "0.0.11";
 const HTTP_CLOSE_GRACE_MS = 350;
 
 export interface KilndServerOptions {
@@ -420,7 +420,7 @@ export class KilndServer {
         this.orchestrator.checkTaskStageConfigReadiness(taskId, targetStage),
       getActiveAcceptEnv: (taskId) => this.orchestrator.getActiveAcceptEnvSnapshot(taskId),
       onSettingsUpdated: async (section) => {
-        if (section === "roles" || section === "roster") {
+        if (section === "roster") {
           void this.orchestrator.wake();
           if (
             fs.existsSync(this.store.paths.pricingCacheFile) ||
@@ -968,7 +968,6 @@ export class KilndServer {
     TestProviderResult & {
       seededWorkflows?: AutoSeedWorkflowResult["workflows"];
       seededRoster?: AutoSeedWorkflowResult["roster"];
-      seededRoles?: AutoSeedWorkflowResult["roles"];
     }
   > {
     const providersConfig = this.store.readEffectiveProvidersConfig();
@@ -1035,7 +1034,6 @@ export class KilndServer {
         ? {
             seededWorkflows: autoSeeded.workflows,
             seededRoster: autoSeeded.roster,
-            seededRoles: autoSeeded.roles,
           }
         : {}),
     };
@@ -1051,7 +1049,6 @@ export class KilndServer {
     providers: ProviderRuntimeStatus[];
     seededWorkflows?: AutoSeedWorkflowResult["workflows"];
     seededRoster?: AutoSeedWorkflowResult["roster"];
-    seededRoles?: AutoSeedWorkflowResult["roles"];
   }> {
     const current = this.store.readEffectiveProvidersConfig();
     const nextConfig = await detectProvidersConfigOnHost(current, {
@@ -1089,7 +1086,6 @@ export class KilndServer {
         ? {
             seededWorkflows: autoSeeded.workflows,
             seededRoster: autoSeeded.roster,
-            seededRoles: autoSeeded.roles,
           }
         : {}),
     };

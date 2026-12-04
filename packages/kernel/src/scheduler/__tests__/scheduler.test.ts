@@ -5,12 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BackendCapabilities,
   LimitsConfig,
-  RolesConfig,
   RosterConfig,
   RunMeta,
   TaskCard,
 } from "@kiln/protocol";
 import { RosterConfigSchema, createDefaultBuiltinRosterMetadata } from "@kiln/protocol";
+import {
+  makeRosterFromLegacyRoles,
+  type LegacyRolesInput,
+} from "../../__tests__/helpers/test-roster.js";
 import { IneligibleRoleAgentError } from "../../backend/index.js";
 import { resolveCanonicalHostTarget } from "../../gate/index.js";
 import { TaskStateMachine, handleExecutionFailure } from "../../state/index.js";
@@ -21,7 +24,6 @@ import {
   KilnScheduler,
   RateLimitTracker,
   RoleNotConfiguredError,
-  resolveRoleAssignment,
   resolveRosterStageAssignment,
   scopesOverlap,
   type DispatchPlan,
@@ -92,11 +94,11 @@ function makeRunMeta(
   };
 }
 
-function makeRolesConfig(overrides: Partial<RolesConfig> = {}): RolesConfig {
-  return {
+function makeRolesConfig(overrides: Partial<LegacyRolesInput> = {}): RosterConfig {
+  return makeRosterFromLegacyRoles({
     schema_version: 1,
-    heterogeneous_review: true,
-    roles: {
+    heterogeneous_review: overrides.heterogeneous_review ?? true,
+    roles: overrides.roles ?? {
       intake: {
         agent: "codex",
         model: "gpt-5.4",
@@ -140,8 +142,7 @@ function makeRolesConfig(overrides: Partial<RolesConfig> = {}): RolesConfig {
         allow_full_access_fallback: false,
       },
     },
-    ...overrides,
-  };
+  });
 }
 
 function makeLimitsConfig(overrides: Partial<LimitsConfig> = {}): LimitsConfig {
@@ -255,7 +256,7 @@ describe("RateLimitTracker", () => {
   });
 });
 
-describe("resolveRoleAssignment", () => {
+describe("resolveRosterStageAssignment", () => {
   it("switches reviewer to fallback when colliding with worker under heterogeneous_review", () => {
     const config = makeRolesConfig({
       heterogeneous_review: true,
@@ -281,8 +282,8 @@ describe("resolveRoleAssignment", () => {
       },
     });
 
-    const resolved = resolveRoleAssignment(config, "reviewer");
-    expect(resolved).toEqual({
+    const resolved = resolveRosterStageAssignment(config, "review", "reviewer");
+    expect(resolved).toMatchObject({
       role: "reviewer",
       backendId: "paseo",
       agent: "pi",
@@ -293,7 +294,7 @@ describe("resolveRoleAssignment", () => {
       usedFallback: true,
     });
 
-    // Respects explicit avoid_same_model_as pointing to a custom role
+    // Respects explicit avoid_same_as pointing to a custom stage
     const customAvoidConfig = makeRolesConfig({
       heterogeneous_review: true,
       roles: {
@@ -316,10 +317,10 @@ describe("resolveRoleAssignment", () => {
         },
       },
     });
-    const customResolved = resolveRoleAssignment(customAvoidConfig, "reviewer");
-    expect(customResolved.agent).toBe("pi");
-    expect(customResolved.model).toBe("magpie/review");
-    expect(customResolved.usedFallback).toBe(true);
+    const customResolved = resolveRosterStageAssignment(customAvoidConfig, "review", "reviewer");
+    expect(customResolved?.agent).toBe("pi");
+    expect(customResolved?.model).toBe("magpie/review");
+    expect(customResolved?.usedFallback).toBe(true);
   });
 
   it("throws HeterogeneousReviewConflictError when collision has no non-colliding fallback", () => {
@@ -338,7 +339,7 @@ describe("resolveRoleAssignment", () => {
         },
       },
     });
-    expect(() => resolveRoleAssignment(noFallbackConfig, "reviewer")).toThrow(
+    expect(() => resolveRosterStageAssignment(noFallbackConfig, "review", "reviewer")).toThrow(
       HeterogeneousReviewConflictError,
     );
 
@@ -361,20 +362,20 @@ describe("resolveRoleAssignment", () => {
         },
       },
     });
-    expect(() => resolveRoleAssignment(sameFallbackConfig, "reviewer")).toThrow(
+    expect(() => resolveRosterStageAssignment(sameFallbackConfig, "review", "reviewer")).toThrow(
       HeterogeneousReviewConflictError,
     );
 
     // Allowed when heterogeneous_review is disabled
-    const disabledConfig: RolesConfig = {
+    const disabledConfig: RosterConfig = {
       ...noFallbackConfig,
       heterogeneous_review: false,
     };
-    const sameModelAllowed = resolveRoleAssignment(disabledConfig, "reviewer");
-    expect(sameModelAllowed.agent).toBe("codex");
-    expect(sameModelAllowed.model).toBe("gpt-5.4");
-    expect(sameModelAllowed.usedFallback).toBe(false);
-    expect(sameModelAllowed.freshContext).toBe(true);
+    const sameModelAllowed = resolveRosterStageAssignment(disabledConfig, "review", "reviewer");
+    expect(sameModelAllowed?.agent).toBe("codex");
+    expect(sameModelAllowed?.model).toBe("gpt-5.4");
+    expect(sameModelAllowed?.usedFallback).toBe(false);
+    expect(sameModelAllowed?.freshContext).toBe(true);
   });
 
   it("allows interactiveChat agents like pi for intake/resolver while rejecting non-interactive agents", () => {
@@ -408,23 +409,27 @@ describe("resolveRoleAssignment", () => {
       ["codex", CODEX_CAPS],
     ]);
 
-    const piIntake = resolveRoleAssignment(config, "intake", { agentCapabilitiesMap: capsMap });
-    expect(piIntake.agent).toBe("pi");
-    const piSingle = resolveRoleAssignment(config, "intake", { capabilities: PI_CAPS });
-    expect(piSingle.agent).toBe("pi");
-
-    expect(() =>
-      resolveRoleAssignment(config, "resolver", { agentCapabilitiesMap: capsMap }),
-    ).toThrow(CapabilityMismatchError);
-    expect(() =>
-      resolveRoleAssignment(config, "resolver", { agentCapabilitiesMap: capsMap }),
-    ).toThrow(IneligibleRoleAgentError);
-
-    const validIntake = resolveRoleAssignment(makeRolesConfig(), "intake", {
+    const piIntake = resolveRosterStageAssignment(config, "intake", "intake", {
       agentCapabilitiesMap: capsMap,
     });
-    expect(validIntake.agent).toBe("codex");
-    expect(validIntake.freshContext).toBe(true);
+    expect(piIntake?.agent).toBe("pi");
+
+    expect(() =>
+      resolveRosterStageAssignment(config, "advise", "resolver", {
+        agentCapabilitiesMap: capsMap,
+      }),
+    ).toThrow(CapabilityMismatchError);
+    expect(() =>
+      resolveRosterStageAssignment(config, "advise", "resolver", {
+        agentCapabilitiesMap: capsMap,
+      }),
+    ).toThrow(IneligibleRoleAgentError);
+
+    const validIntake = resolveRosterStageAssignment(makeRolesConfig(), "intake", "intake", {
+      agentCapabilitiesMap: capsMap,
+    });
+    expect(validIntake?.agent).toBe("codex");
+    expect(validIntake?.freshContext).toBe(true);
   });
 
   it("always sets freshContext: true for reviewer, verifier, advisor and passes allowFullAccessFallback", () => {
@@ -453,13 +458,24 @@ describe("resolveRoleAssignment", () => {
       },
     });
 
-    expect(resolveRoleAssignment(config, "worker").freshContext).toBe(false);
-    expect(resolveRoleAssignment(config, "worker").allowFullAccessFallback).toBe(true);
-    expect(resolveRoleAssignment(config, "reviewer").freshContext).toBe(true);
-    expect(resolveRoleAssignment(config, "verifier").freshContext).toBe(true);
-    expect(resolveRoleAssignment(config, "advisor").freshContext).toBe(true);
-    expect(resolveRoleAssignment(config, "advisor").allowFullAccessFallback).toBe(true);
-    expect(() => resolveRoleAssignment(config, "triage")).toThrow(RoleNotConfiguredError);
+    expect(resolveRosterStageAssignment(config, "implement", "worker")?.freshContext).toBe(false);
+    expect(
+      resolveRosterStageAssignment(config, "implement", "worker")?.allowFullAccessFallback,
+    ).toBe(true);
+    expect(resolveRosterStageAssignment(config, "review", "reviewer")?.freshContext).toBe(true);
+    expect(resolveRosterStageAssignment(config, "accept", "verifier")?.freshContext).toBe(true);
+    expect(resolveRosterStageAssignment(config, "advise", "advisor")?.freshContext).toBe(true);
+    expect(resolveRosterStageAssignment(config, "advise", "advisor")?.allowFullAccessFallback).toBe(
+      true,
+    );
+    const noTriageConfig = makeRolesConfig({
+      roles: {
+        worker: { agent: "pi", model: "magpie/work" },
+      },
+    });
+    expect(() => resolveRosterStageAssignment(noTriageConfig, "triage", "triage")).toThrow(
+      RoleNotConfiguredError,
+    );
   });
 
   it("resolves advise stage to standalone advisor first and preserves legacy architect secondary_stages fallback", () => {
@@ -544,7 +560,7 @@ describe("KilnScheduler", () => {
     tempDirs.push(home);
     store = new KilnStore({ kilnHome: home });
     sm = new TaskStateMachine(store);
-    store.writeConfig("roles", makeRolesConfig());
+    store.writeConfig("roster", makeRolesConfig());
     store.writeConfig("limits", makeLimitsConfig());
   });
 
@@ -1354,12 +1370,11 @@ describe("KilnScheduler", () => {
     expect(dispatched.map((p) => p.taskId)).toEqual(["t-real"]);
     expect(dispatched[0]?.roleAssignment?.model).toBe("gpt-5.4");
 
-    // Hot-swap roles.yaml model and finish t-real -> t-alias picks up new model immediately
+    // Hot-swap roster.yaml model and finish t-real -> t-alias picks up new model immediately
     store.writeConfig(
-      "roles",
+      "roster",
       makeRolesConfig({
         roles: {
-          ...makeRolesConfig().roles,
           worker: {
             agent: "codex",
             model: "gpt-5.4-mini",
@@ -1386,7 +1401,7 @@ describe("KilnScheduler", () => {
 
     // Reviewer collides with worker and has NO fallback -> review task fails resolution while worker task still runs
     store.writeConfig(
-      "roles",
+      "roster",
       makeRolesConfig({
         heterogeneous_review: true,
         roles: {
@@ -1469,13 +1484,11 @@ describe("KilnScheduler", () => {
     const scheduler = new KilnScheduler({
       store,
       stateMachine: sm,
-      rolesConfig: {
-        schema_version: 1,
-        heterogeneous_review: true,
+      rosterConfig: makeRolesConfig({
         roles: {
           worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
         },
-      },
+      }),
       now: () => {
         tickCalls += 1;
         // Call 1 (markRateLimited): 1000 -> cooldownUntil = 1010
@@ -1563,7 +1576,7 @@ describe("KilnScheduler", () => {
     const scheduler = new KilnScheduler({
       store,
       stateMachine: sm,
-      rolesConfig: makeRolesConfig(),
+      rosterConfig: makeRolesConfig(),
       onDispatch: (plan) => {
         dispatched.push(plan.taskId);
         store.persistRunBeforeDispatch(makeRunMeta(plan, `run-${plan.taskId}`), "001-implement");

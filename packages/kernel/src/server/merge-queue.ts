@@ -77,6 +77,7 @@ export function computeMergeQueueSnapshot(store: KilnStore): MergeQueueEntry[] {
     effectivePriority: MergeQueueEntry["priority"];
     blockedCount: number;
     updatedAt: string;
+    overnightHold?: boolean;
   }
 
   const derivedByTaskId = new Map<
@@ -91,6 +92,7 @@ export function computeMergeQueueSnapshot(store: KilnStore): MergeQueueEntry[] {
       workspaceMode: string;
       deliverMode: string;
       effectivePriority: MergeQueueEntry["priority"];
+      overnightHold: boolean;
     }
   >();
 
@@ -98,6 +100,12 @@ export function computeMergeQueueSnapshot(store: KilnStore): MergeQueueEntry[] {
     const card = store.readTaskCard(row.id);
     const events = store.readStateEvents(row.id);
     const derived = deriveTaskStatus(card, events);
+    const lastWaiting = [...events].reverse().find((ev) => ev.type === "waiting");
+    const overnightHold =
+      derived.status === "waiting" &&
+      derived.stage === "deliver" &&
+      lastWaiting?.type === "waiting" &&
+      lastWaiting.reason === "deliver_overnight_hold";
     derivedByTaskId.set(row.id, {
       status: derived.status,
       stage: derived.stage,
@@ -108,6 +116,7 @@ export function computeMergeQueueSnapshot(store: KilnStore): MergeQueueEntry[] {
       workspaceMode: card.workspace_mode,
       deliverMode: card.contract.deliver.mode,
       effectivePriority: row.effective_priority ?? derived.priority,
+      overnightHold,
     });
   }
 
@@ -150,7 +159,7 @@ export function computeMergeQueueSnapshot(store: KilnStore): MergeQueueEntry[] {
     let state: "merging" | "queued" | null = null;
     if (info.status === "running") {
       state = "merging";
-    } else if (info.status === "queued") {
+    } else if (info.status === "queued" || info.overnightHold) {
       const depsDone = info.dependsOn.every((depId) => {
         const dep = derivedByTaskId.get(depId) ?? rowById.get(depId);
         return dep?.status === "done";
@@ -171,6 +180,7 @@ export function computeMergeQueueSnapshot(store: KilnStore): MergeQueueEntry[] {
       effectivePriority: info.effectivePriority,
       blockedCount: countBlocked(taskId),
       updatedAt: info.updatedAt,
+      ...(info.overnightHold ? { overnightHold: true } : {}),
     });
     bySpace.set(info.space, list);
   }
@@ -198,6 +208,7 @@ export function computeMergeQueueSnapshot(store: KilnStore): MergeQueueEntry[] {
           state: item.state,
           position: idx + 1,
           priority: item.effectivePriority,
+          ...(item.overnightHold ? { overnightHold: true } : {}),
         }),
       );
     });

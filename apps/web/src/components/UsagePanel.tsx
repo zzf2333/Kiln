@@ -144,7 +144,7 @@ export function UsagePanel() {
     resolveBusy,
     taskId,
     workflows,
-    roles,
+    roster,
     spaces,
     limits,
   } = state;
@@ -274,14 +274,16 @@ export function UsagePanel() {
 
   const activeChatSessions = useMemo<ActiveChatSessionItem[]>(() => {
     const intakeWf = workflows?.stage_bindings?.intake;
-    const intakeRole = roles.roles.intake;
-    const intakeAgent = intakeWf?.provider || intakeRole?.agent || "pm";
-    const intakeModel = intakeWf?.model || intakeRole?.model || "";
+    const intakeRoster = roster?.roster?.pm?.enabled ? roster.roster.pm.primary : undefined;
+    const intakeAgent = intakeWf?.provider || intakeRoster?.provider || "pm";
+    const intakeModel = intakeWf?.model || intakeRoster?.model || "";
 
     const resolverWf = workflows?.stage_bindings?.resolver ?? workflows?.stage_bindings?.advisor;
-    const resolverRole = roles.roles.resolver ?? roles.roles.advisor;
-    const resolverAgent = resolverWf?.provider || resolverRole?.agent || "advisor";
-    const resolverModel = resolverWf?.model || resolverRole?.model || "";
+    const resolverRoster =
+      (roster?.roster?.resolver?.enabled ? roster.roster.resolver.primary : undefined) ??
+      (roster?.roster?.advisor?.enabled ? roster.roster.advisor.primary : undefined);
+    const resolverAgent = resolverWf?.provider || resolverRoster?.provider || "advisor";
+    const resolverModel = resolverWf?.model || resolverRoster?.model || "";
 
     const byKey = new Map<string, ActiveChatSessionItem>();
     let hasIntakeRate = false;
@@ -366,7 +368,7 @@ export function UsagePanel() {
     resolveBusy,
     taskId,
     workflows,
-    roles,
+    roster,
   ]);
 
   const ratesSum = Object.values(ratesByTask).reduce(

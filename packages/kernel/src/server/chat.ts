@@ -1029,8 +1029,11 @@ export class KilnChatEngine {
     const builtins = getBuiltinChatCommands(params.role);
     const builtinNames = new Set(builtins.map((c) => c.name.toLowerCase()));
 
-    const rolesConfig = this.store.readConfig("roles");
-    const configured = rolesConfig?.roles[params.role];
+    const rosterConfig = this.store.readConfig("roster");
+    const rosterKey = params.role === "intake" ? "pm" : "resolver";
+    const rosterEntry = rosterConfig?.roster[rosterKey];
+    const primary =
+      rosterEntry?.enabled && rosterEntry.mode === "agent" ? rosterEntry.primary : undefined;
 
     let executor: ResolvedInteractiveExecutor | null = null;
     try {
@@ -1038,8 +1041,8 @@ export class KilnChatEngine {
     } catch {
       executor = null;
     }
-    const agent = executor?.agent ?? configured?.agent ?? null;
-    const model = executor?.model ?? configured?.model ?? null;
+    const agent = executor?.agent ?? primary?.provider ?? null;
+    const model = executor?.model ?? primary?.model ?? null;
 
     let projectDir: string | null = null;
     if (params.draftId) {
@@ -1304,38 +1307,7 @@ export class KilnChatEngine {
       );
     }
 
-    const rolesConfig = this.store.readConfig("roles");
-    const assignment = rolesConfig?.roles[role];
-
-    if (assignment) {
-      const targetBackend = await this.findBackendForAgent(assignment.agent, assignment.backend_id);
-
-      if (!targetBackend) {
-        if (this.chatResponder) {
-          return null;
-        }
-        throw new ServerHttpError(
-          409,
-          this.buildInteractiveUnavailablePayload(role, assignment.agent),
-        );
-      }
-
-      const caps = await targetBackend.capabilities(assignment.agent);
-      assertRoleAgentEligible(role, assignment.agent, caps);
-
-      return {
-        backend: targetBackend,
-        agent: assignment.agent,
-        model: assignment.model,
-        ...(assignment.reasoning_effort !== undefined
-          ? { reasoningEffort: assignment.reasoning_effort }
-          : {}),
-        allowFullAccessFallback: assignment.allow_full_access_fallback ?? false,
-        mcpEnabled: caps.mcpInjection,
-      };
-    }
-
-    // No explicit role configured: prefer non-full-access interactive+MCP agents,
+    // No explicit roster role configured: prefer non-full-access interactive+MCP agents,
     // then non-full-access interactive agents without MCP (never auto-select full-access-only).
     let nonMcpFallback: ResolvedInteractiveExecutor | null = null;
     let firstIneligible: { agent: string; caps: BackendAgentDescriptor["capabilities"] } | null =

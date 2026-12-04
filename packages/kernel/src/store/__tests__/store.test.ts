@@ -8,7 +8,7 @@ import type {
   LedgerFile,
   LimitsConfig,
   PricingConfig,
-  RolesConfig,
+  RosterConfig,
   RunEvent,
   RunMeta,
   SpaceConfig,
@@ -19,7 +19,6 @@ import {
   TaskCardSchema,
   createDefaultBuiltinRosterMetadata,
   createDefaultWorkflowsConfig,
-  deriveLegacyRolesConfigFromRoster,
   projectWorkflowsConfigToRoster,
 } from "@kiln/protocol";
 import {
@@ -148,7 +147,7 @@ describe("paths & traversal protection", () => {
       expect(() => paths.runDir("t-101", bad)).toThrow();
     }
 
-    expect(paths.configFile("roles")).toBe(path.resolve("/tmp/kiln-safe-test/config/roles.yaml"));
+    expect(paths.configFile("roster")).toBe(path.resolve("/tmp/kiln-safe-test/config/roster.yaml"));
     expect(paths.kilndSock).toBe(resolveDefaultIpcPath(paths.home));
     expect(paths.shutdownTokenFile).toBe(path.resolve("/tmp/kiln-safe-test/run/kilnd.shutdown"));
     expect(paths.stagedDir("t-101")).toBe(
@@ -718,16 +717,29 @@ describe("KilnStore concurrency, contract bump, locks, usage, and isolation", ()
   });
 
   it("reads and writes config, space, ledger, and drafts cleanly", () => {
-    expect(store.readConfig("roles")).toBeNull();
+    expect(store.readConfig("roster")).toBeNull();
     expect(store.readSpace("kiln")).toBeNull();
     expect(store.readLedger("kiln")).toBeNull();
     expect(store.listDrafts()).toEqual([]);
 
-    const roles: RolesConfig = {
-      schema_version: 1,
+    const defaults = createDefaultBuiltinRosterMetadata();
+    const roster: RosterConfig = {
+      schema_version: 2,
       heterogeneous_review: true,
-      roles: {
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+      pm_orchestration: {
+        enabled: true,
+        allow_auto_tester: true,
+        prefer_unthrottled: true,
+        require_review_for_core: true,
+      },
+      roster: {
+        ...defaults,
+        main_dev: {
+          ...defaults.main_dev,
+          enabled: true,
+          primary: { provider: "codex", model: "gpt-5.4" },
+          allow_full_access_fallback: false,
+        },
       },
     };
     const limits: LimitsConfig = {
@@ -747,10 +759,10 @@ describe("KilnStore concurrency, contract bump, locks, usage, and isolation", ()
       },
     };
 
-    store.writeConfig("roles", roles);
+    store.writeConfig("roster", roster);
     store.writeConfig("limits", limits);
     store.writeConfig("pricing", pricing);
-    expect(store.readConfig("roles")?.roles.worker?.model).toBe("gpt-5.4");
+    expect(store.readConfig("roster")?.roster.main_dev?.primary?.model).toBe("gpt-5.4");
     expect(store.readConfig("limits")?.max_concurrent_slots).toBe(5);
     expect(store.readConfig("pricing")?.models["gpt-5.4"]?.cached).toBe(0.125);
 
@@ -1044,7 +1056,7 @@ describe("KilnStore concurrency, contract bump, locks, usage, and isolation", ()
     ]);
     expect(migrated.stage_bindings.advisor?.model).toBe("claude-opus-4-6");
 
-    // 3. Updating & persisting workflows projects back into roster & legacy roles cleanly
+    // 3. Updating & persisting workflows projects back into roster cleanly (without writing roles.yaml)
     const updated = createDefaultWorkflowsConfig(null);
     updated.stage_bindings.intake = { provider: "agy", model: "gemini-3-pro", effort: "high" };
     updated.stage_bindings.implement = { provider: "agy", model: "gemini-3-pro", effort: "medium" };
@@ -1057,10 +1069,8 @@ describe("KilnStore concurrency, contract bump, locks, usage, and isolation", ()
     expect(projectedRoster.heterogeneous_review).toBe(false);
     expect(projectedRoster.roster.pm?.primary?.model).toBe("gemini-3-pro");
     expect(projectedRoster.roster.reviewer?.primary?.model).toBe("gemini-3-pro");
-    const projectedLegacyRoles = deriveLegacyRolesConfigFromRoster(projectedRoster);
-    expect(projectedLegacyRoles.heterogeneous_review).toBe(false);
-    expect(projectedLegacyRoles.roles.intake?.model).toBe("gemini-3-pro");
-    expect(projectedLegacyRoles.roles.worker?.model).toBe("gemini-3-pro");
+    expect(projectedRoster.roster.main_dev?.primary?.model).toBe("gemini-3-pro");
+    expect(fs.existsSync(path.join(store.paths.home, "config", "roles.yaml"))).toBe(false);
   });
 
   it("restores identical queued status, stage, and stepIndex across rebuildIndexFromDisk for Track 6 events", () => {

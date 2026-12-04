@@ -10,10 +10,10 @@ import {
   serializeFrontmatterMarkdown,
   type LimitsConfig,
   type PricingConfig,
-  type RolesConfig,
   type SseEvent,
   type TaskCard,
 } from "@kiln/protocol";
+import { makeRosterFromLegacyRoles } from "./helpers/test-roster.js";
 import { FakeBackend } from "../backend/index.js";
 import {
   applyApprovedHostScopedChanges,
@@ -212,7 +212,7 @@ describe("M1 zero-token full-stack headless kernel E2E", () => {
       clone_deps: [],
       freeze_patterns: ["tests/*.test.ts"],
     });
-    const rolesConfig: RolesConfig = {
+    const rosterConfig = makeRosterFromLegacyRoles({
       schema_version: 1,
       heterogeneous_review: true,
       roles: {
@@ -226,7 +226,7 @@ describe("M1 zero-token full-stack headless kernel E2E", () => {
           fallback: { agent: "pi", model: "magpie/group/work" },
         },
       },
-    };
+    });
     const limitsConfig: LimitsConfig = {
       schema_version: 1,
       max_concurrent_slots: 2,
@@ -243,7 +243,7 @@ describe("M1 zero-token full-stack headless kernel E2E", () => {
         "gpt-5.4": { in: 1.25, cached: 0.125, out: 10 },
       },
     };
-    server1.store.writeConfig("roles", rolesConfig);
+    server1.store.writeConfig("roster", rosterConfig);
     server1.store.writeConfig("limits", limitsConfig);
     server1.store.writeConfig("pricing", pricingConfig);
 

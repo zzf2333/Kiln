@@ -5,8 +5,6 @@ import {
   type PendingDecision,
   type ProviderRuntimeStatus,
   type ProvidersConfig,
-  type RoleAssignment,
-  type RolesConfig,
   type RosterConfig,
   type StageId,
   type WorkflowAgentNode,
@@ -85,7 +83,6 @@ export interface ReadinessStateSlice {
   providerStatuses: readonly ProviderRuntimeStatus[];
   providersConfig?: ProvidersConfig | null;
   agents: readonly AgentDescriptorInfo[];
-  roles: RolesConfig;
   roster: RosterConfig;
   workflows: WorkflowsConfig;
 }
@@ -253,27 +250,6 @@ function getExplicitBindingForStage(
   const rosterEntry = state.roster.roster[defaultRosterKey];
   if (rosterEntry?.enabled && rosterEntry.mode === "agent" && rosterEntry.primary) {
     return { provider: rosterEntry.primary.provider, model: rosterEntry.primary.model };
-  }
-
-  const legacyRoleKey: keyof RolesConfig["roles"] | null =
-    stage === "intake"
-      ? "intake"
-      : stage === "implement"
-        ? "worker"
-        : stage === "review"
-          ? "reviewer"
-          : stage === "accept"
-            ? "verifier"
-            : stage === "advise" || stage === "plan" || stage === "research"
-              ? "advisor"
-              : stage === "triage"
-                ? "triage"
-                : null;
-  if (legacyRoleKey) {
-    const legacy: RoleAssignment | undefined = state.roles.roles[legacyRoleKey];
-    if (legacy) {
-      return { provider: legacy.agent, model: legacy.model };
-    }
   }
 
   return null;
@@ -639,7 +615,7 @@ function isConfigMissingDecision(decision: PendingDecision): boolean {
     return true;
   }
   return (
-    /not configured in roles\.yaml|No registered ExecutionBackend|No enabled provider adapter|Heterogeneous review conflict|缺少可用执行角色|尚未绑定执行角色模型|异构审查模型冲突|配置未就绪|不存在或底座尚未配置可用模型/i.test(
+    /not configured in (?:roles|roster)\.yaml|No registered ExecutionBackend|No enabled provider adapter|Heterogeneous review conflict|缺少可用执行角色|尚未绑定执行角色模型|异构审查模型冲突|配置未就绪|不存在或底座尚未配置可用模型/i.test(
       decision.question,
     ) || MODEL_OR_AUTH_FAILURE_RE.test(`${decision.question} ${decision.reason}`)
   );

@@ -604,18 +604,6 @@ export async function syncModelPricing(
     targetModels.add(customModel);
   }
 
-  const rolesConfig = options.store.readConfig("roles");
-  if (rolesConfig) {
-    for (const assignment of Object.values(rolesConfig.roles)) {
-      if (assignment?.model?.trim()) {
-        targetModels.add(assignment.model.trim());
-      }
-      if (assignment?.fallback?.model?.trim()) {
-        targetModels.add(assignment.fallback.model.trim());
-      }
-    }
-  }
-
   const rosterConfig = options.store.readConfig("roster");
   if (rosterConfig) {
     for (const entry of Object.values(rosterConfig.roster)) {

@@ -26,6 +26,7 @@ import { KilndServer } from "../index.js";
 import { captureHostEnvironmentSnapshot } from "../host-snapshot.js";
 import { formatDecisionsForHandoff } from "../orchestrator-handoff.js";
 import { resolveCardLimits } from "../pending-decisions.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 function git(args: readonly string[], cwd?: string): string {
   return execFileSync("git", [...args], {
@@ -1135,7 +1136,7 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
     expect(server.store.readEffectiveRosterConfig().roster.reviewer?.primary?.model).toBe(
       "gpt-5.4",
     );
-    expect(server.store.readConfig("roles")?.heterogeneous_review).toBe(false);
+    expect(server.store.readEffectiveRosterConfig().heterogeneous_review).toBe(false);
 
     const bootRes = await server.app.request(new Request("http://127.0.0.1/api/bootstrap"));
     const bootJson = (await bootRes.json()) as {
@@ -1361,24 +1362,27 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        worker: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: false,
+        roles: {
+          worker: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
+          reviewer: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-        reviewer: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
 
     for (let i = 0; i < 2; i += 1) {
       fakeBackend.enqueueScript(
@@ -1581,7 +1585,7 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
+    const snapRoster = makeRosterFromLegacyRoles({
       schema_version: 1,
       heterogeneous_review: false,
       roles: {
@@ -1599,6 +1603,13 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
         },
       },
     });
+    snapRoster.roster.ops_sec = {
+      ...snapRoster.roster.ops_sec!,
+      enabled: true,
+      mode: "agent",
+      primary: { provider: "codex", model: "gpt-5.4", backend_id: "fake" },
+    };
+    server.store.writeConfig("roster", snapRoster);
     await server.start();
 
     fakeBackend.enqueueScript(
@@ -1821,7 +1832,7 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
+    const newdirRoster = makeRosterFromLegacyRoles({
       schema_version: 1,
       heterogeneous_review: false,
       roles: {
@@ -1833,6 +1844,13 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
         },
       },
     });
+    newdirRoster.roster.ops_sec = {
+      ...newdirRoster.roster.ops_sec!,
+      enabled: true,
+      mode: "agent",
+      primary: { provider: "codex", model: "gpt-5.4", backend_id: "fake" },
+    };
+    server.store.writeConfig("roster", newdirRoster);
     await server.start();
 
     fakeBackend.enqueueScript(
@@ -1984,24 +2002,27 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: false,
-      roles: {
-        worker: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: false,
+        roles: {
+          worker: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
+          reviewer: {
+            backend_id: "fake",
+            agent: "codex",
+            model: "gpt-5.4",
+            allow_full_access_fallback: false,
+          },
         },
-        reviewer: {
-          backend_id: "fake",
-          agent: "codex",
-          model: "gpt-5.4",
-          allow_full_access_fallback: false,
-        },
-      },
-    });
+      }),
+    );
     expect(resolveCardLimits(server.store).max_tokens).toBe(2_000_000);
     await server.start();
 
@@ -2118,7 +2139,7 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
+    const newdirRoster = makeRosterFromLegacyRoles({
       schema_version: 1,
       heterogeneous_review: false,
       roles: {
@@ -2130,6 +2151,13 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
         },
       },
     });
+    newdirRoster.roster.ops_sec = {
+      ...newdirRoster.roster.ops_sec!,
+      enabled: true,
+      mode: "agent",
+      primary: { provider: "codex", model: "gpt-5.4", backend_id: "fake" },
+    };
+    server.store.writeConfig("roster", newdirRoster);
 
     fakeBackend.enqueueScript(
       [

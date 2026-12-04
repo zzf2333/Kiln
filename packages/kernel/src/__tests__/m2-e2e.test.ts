@@ -12,7 +12,7 @@ import {
   serializeFrontmatterMarkdown,
   type LimitsConfig,
   type PricingConfig,
-  type RolesConfig,
+  type RosterConfig,
   type SseEvent,
   type TaskCard,
 } from "@kiln/protocol";
@@ -26,6 +26,7 @@ import {
   writeFileAtomic,
   writeYamlAtomic,
 } from "../store/index.js";
+import { makeRosterFromLegacyRoles } from "./helpers/test-roster.js";
 
 function git(args: readonly string[], cwd?: string): string {
   return execFileSync("git", [...args], {
@@ -192,8 +193,8 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     };
   }
 
-  function defaultRoles(): RolesConfig {
-    return {
+  function defaultRoles(): RosterConfig {
+    return makeRosterFromLegacyRoles({
       schema_version: 1,
       heterogeneous_review: true,
       roles: {
@@ -208,7 +209,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
         },
         resolver: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
       },
-    };
+    });
   }
 
   afterEach(async () => {
@@ -309,7 +310,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: ["tests/*.test.ts"],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig("limits", defaultLimits({ max_card_tokens: 5_000_000 }));
     server.store.writeConfig("pricing", defaultPricing());
 
@@ -549,7 +550,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig("limits", defaultLimits({ max_card_tokens: 5_000_000 }));
     server.store.writeConfig("pricing", defaultPricing());
 
@@ -741,15 +742,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
-        resolver: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    });
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+          reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+          resolver: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        },
+      }),
+    );
     server.store.writeConfig("limits", defaultLimits());
 
     fakeBackend.enqueueScript(
@@ -980,13 +984,16 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    });
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        },
+      }),
+    );
     server.store.writeConfig("limits", defaultLimits({ max_waiting_wip: 1 }));
 
     // Turn 1 waits for cancel; turn 2 & companion task finish cleanly
@@ -1115,13 +1122,16 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    });
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        },
+      }),
+    );
     server.store.writeConfig("limits", defaultLimits());
 
     fakeBackend.enqueueScript(
@@ -1272,7 +1282,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: ["tests/*.test.ts"],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig("limits", defaultLimits());
 
     fakeBackend.enqueueScript(
@@ -1355,13 +1365,16 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     });
     servers.push(server1);
     server1.backendRegistry.register(fakeBackend1);
-    server1.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    });
+    server1.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        },
+      }),
+    );
     server1.store.writeConfig("limits", defaultLimits());
 
     fakeBackend1.enqueueScript([{ kind: "wait_for_cancel" }], { taskId: "t-s7-orphan" });
@@ -1670,14 +1683,17 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     server.backendRegistry.register(fakeBackend);
 
     // Initial config: worker = pi (no MCP!), reviewer = codex/gpt-5.4
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        worker: { agent: "pi", model: "magpie/group/work", allow_full_access_fallback: false },
-        reviewer: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-      },
-    });
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          worker: { agent: "pi", model: "magpie/group/work", allow_full_access_fallback: false },
+          reviewer: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        },
+      }),
+    );
     server.store.writeConfig("limits", defaultLimits());
     server.store.writeConfig("pricing", defaultPricing());
 
@@ -1771,19 +1787,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     ).json()) as { usage: { costUsd: number } };
     expect(bootBefore.usage.costUsd).toBeCloseTo(2.0, 8);
 
-    // Hot-swap reviewer model to gpt-6-luna AND double magpie/group/work pricing BEFORE resuming
     await server.app.request(
-      new Request("http://127.0.0.1/api/settings/roles", {
+      new Request("http://127.0.0.1/api/settings/roster", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          schema_version: 1,
-          heterogeneous_review: true,
-          roles: {
-            worker: { agent: "pi", model: "magpie/group/work", allow_full_access_fallback: false },
-            reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
-          },
-        }),
+        body: JSON.stringify(
+          makeRosterFromLegacyRoles({
+            roles: {
+              worker: { agent: "pi", model: "magpie/group/work" },
+              reviewer: { agent: "codex", model: "gpt-6-luna" },
+            },
+          }),
+        ),
       }),
     );
     await server.app.request(
@@ -1960,7 +1975,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: ["frozen/**"],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig("limits", defaultLimits());
 
     await server.start();
@@ -2183,7 +2198,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig("limits", defaultLimits());
 
     fakeBackend.enqueueScript(
@@ -2362,15 +2377,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     });
     servers.push(server);
     server.backendRegistry.register(fakeBackend);
-    server.store.writeConfig("roles", {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {
-        worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        triage: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
-      },
-    });
+    server.store.writeConfig(
+      "roster",
+      makeRosterFromLegacyRoles({
+        schema_version: 1,
+        heterogeneous_review: true,
+        roles: {
+          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+          triage: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+          advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+        },
+      }),
+    );
     server.store.writeConfig("limits", defaultLimits({ retries_per_stage: 1, advisor_calls: 1 }));
 
     // Worker 1 & 2 hit 429/quota rate limit (must NOT burn retries_per_stage=1)
@@ -2571,7 +2589,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: ["frozen.txt"],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig("limits", defaultLimits({ retries_per_stage: 1 }));
     server.store.writeConfig("pricing", defaultPricing());
 
@@ -2787,7 +2805,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig(
       "limits",
       defaultLimits({ max_concurrent_slots: 1, retries_per_stage: 0 }),
@@ -3201,13 +3219,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    const baseRoles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        worker: baseRoles.roles.worker,
-        reviewer: baseRoles.roles.reviewer,
-        verifier: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+    const baseRoster = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRoster,
+      roster: {
+        ...baseRoster.roster,
+        verifier: {
+          ...baseRoster.roster.verifier!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-5.4" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig(
@@ -3432,13 +3455,32 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     );
 
     // 5. Stale contract_version advisor receipt does NOT write decisions.md or loop back to implement
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        ...baseRoles.roles,
-        verifier: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        triage: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRoster5 = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRoster5,
+      roster: {
+        ...baseRoster5.roster,
+        verifier: {
+          ...baseRoster5.roster.verifier!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-5.4" },
+          allow_full_access_fallback: false,
+        },
+        triage: {
+          ...baseRoster5.roster.triage!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-5.4" },
+          allow_full_access_fallback: false,
+        },
+        advisor: {
+          ...baseRoster5.roster.advisor!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     fakeBackend.enqueueScript([{ kind: "exit", reason: "failed", detail: "trigger triage" }], {
@@ -3669,7 +3711,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    server.store.writeConfig("roles", defaultRoles());
+    server.store.writeConfig("roster", defaultRoles());
     server.store.writeConfig(
       "limits",
       defaultLimits({ max_concurrent_slots: 4, max_waiting_wip: 10, retries_per_stage: 0 }),
@@ -3960,7 +4002,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    deliverServer.store.writeConfig("roles", defaultRoles());
+    deliverServer.store.writeConfig("roster", defaultRoles());
     deliverServer.store.writeConfig("limits", defaultLimits({ retries_per_stage: 0 }));
     deliverServer.store.writeConfig("pricing", defaultPricing());
     await deliverServer.start();
@@ -4102,12 +4144,19 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    const baseRolesP02 = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRolesP02,
-      roles: {
-        ...baseRolesP02.roles,
-        reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRosterP02 = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRosterP02,
+      roster: {
+        ...baseRosterP02.roster,
+        reviewer: {
+          ...baseRosterP02.roster.reviewer!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          fallbacks: [],
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig(
@@ -4421,12 +4470,19 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    const baseRolesP13 = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRolesP13,
-      roles: {
-        ...baseRolesP13.roles,
-        reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRosterP13 = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRosterP13,
+      roster: {
+        ...baseRosterP13.roster,
+        reviewer: {
+          ...baseRosterP13.roster.reviewer!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          fallbacks: [],
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig("limits", defaultLimits());
@@ -4689,15 +4745,40 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    const baseRoles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        ...baseRoles.roles,
-        reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
-        verifier: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        triage: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
-        advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRosterP16 = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRosterP16,
+      roster: {
+        ...baseRosterP16.roster,
+        reviewer: {
+          ...baseRosterP16.roster.reviewer!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          fallbacks: [],
+          allow_full_access_fallback: false,
+        },
+        verifier: {
+          ...baseRosterP16.roster.verifier!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-5.4" },
+          allow_full_access_fallback: false,
+        },
+        triage: {
+          ...baseRosterP16.roster.triage!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-5.4" },
+          allow_full_access_fallback: false,
+        },
+        advisor: {
+          ...baseRosterP16.roster.advisor!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig("limits", defaultLimits({ retries_per_stage: 0, advisor_calls: 1 }));
@@ -4841,12 +4922,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    const baseRoles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        ...baseRoles.roles,
-        worker: { agent: "pi", model: "magpie/group/work", allow_full_access_fallback: false },
+    const baseRosterPi = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRosterPi,
+      roster: {
+        ...baseRosterPi.roster,
+        main_dev: {
+          ...baseRosterPi.roster.main_dev!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "pi", model: "magpie/group/work" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig("limits", defaultLimits());
@@ -5116,14 +5203,33 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       freeze_patterns: [],
     });
 
-    const baseRoles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        ...baseRoles.roles,
-        reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
-        advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
-        verifier: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRosterPreset = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRosterPreset,
+      roster: {
+        ...baseRosterPreset.roster,
+        reviewer: {
+          ...baseRosterPreset.roster.reviewer!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          fallbacks: [],
+          allow_full_access_fallback: false,
+        },
+        advisor: {
+          ...baseRosterPreset.roster.advisor!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          allow_full_access_fallback: false,
+        },
+        verifier: {
+          ...baseRosterPreset.roster.verifier!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig("limits", defaultLimits({ max_concurrent_slots: 1 }));
@@ -5711,13 +5817,27 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       freeze_patterns: [],
     });
 
-    const baseRoles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        ...baseRoles.roles,
-        reviewer: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
-        advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRoster = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRoster,
+      roster: {
+        ...baseRoster.roster,
+        reviewer: {
+          ...baseRoster.roster.reviewer!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          fallbacks: [],
+          allow_full_access_fallback: false,
+        },
+        advisor: {
+          ...baseRoster.roster.advisor!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          fallbacks: [],
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig(
@@ -6150,12 +6270,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       freeze_patterns: [],
     });
 
-    const roles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...roles,
-      roles: {
-        ...roles.roles,
-        worker: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRoster = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRoster,
+      roster: {
+        ...baseRoster.roster,
+        main_dev: {
+          ...baseRoster.roster.main_dev!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig("limits", defaultLimits());
@@ -6486,12 +6612,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    const baseRoles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        ...baseRoles.roles,
-        advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRoster = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRoster,
+      roster: {
+        ...baseRoster.roster,
+        advisor: {
+          ...baseRoster.roster.advisor!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig("limits", defaultLimits({ max_concurrent_slots: 2 }));
@@ -6850,12 +6982,18 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       clone_deps: [],
       freeze_patterns: [],
     });
-    const baseRoles = defaultRoles();
-    server.store.writeConfig("roles", {
-      ...baseRoles,
-      roles: {
-        ...baseRoles.roles,
-        advisor: { agent: "codex", model: "gpt-6-luna", allow_full_access_fallback: false },
+    const baseRoster = defaultRoles();
+    server.store.writeConfig("roster", {
+      ...baseRoster,
+      roster: {
+        ...baseRoster.roster,
+        advisor: {
+          ...baseRoster.roster.advisor!,
+          enabled: true,
+          mode: "agent",
+          primary: { provider: "codex", model: "gpt-6-luna" },
+          allow_full_access_fallback: false,
+        },
       },
     });
     server.store.writeConfig("limits", defaultLimits({ max_concurrent_slots: 1 }));

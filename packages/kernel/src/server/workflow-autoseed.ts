@@ -1,9 +1,7 @@
 import {
   createDefaultWorkflowsConfig,
-  deriveLegacyRolesConfigFromRoster,
   flattenWorkflowSteps,
   projectWorkflowsConfigToRoster,
-  type RolesConfig,
   type RosterConfig,
   type WorkflowNodeBinding,
   type WorkflowsConfig,
@@ -22,7 +20,6 @@ export interface AutoSeedWorkflowResult {
   seeded: boolean;
   workflows?: WorkflowsConfig;
   roster?: RosterConfig;
-  roles?: RolesConfig;
 }
 
 interface CandidateAgentEntry {
@@ -51,7 +48,7 @@ async function withOptionalTimeout<T>(promise: Promise<T>, timeoutMs: number): P
 }
 
 /**
- * Returns `true` only when `workflows.yaml`, `roster.yaml`, and `roles.yaml` contain
+ * Returns `true` only when `workflows.yaml` and `roster.yaml` contain
  * zero configured stage/role bindings, so user-customized setups are never overwritten.
  */
 export function isWorkflowStoreUnconfigured(store: KilnStore): boolean {
@@ -79,11 +76,6 @@ export function isWorkflowStoreUnconfigured(store: KilnStore): boolean {
         (entry) => entry.enabled && entry.mode === "agent" && entry.primary !== undefined,
       )
     ) {
-      return false;
-    }
-
-    const roles = store.readConfig("roles");
-    if (roles !== null && Object.keys(roles.roles).length > 0) {
       return false;
     }
 
@@ -242,13 +234,10 @@ export async function maybeSeedDefaultWorkflowBindings(params: {
     store.readEffectiveRosterConfig(),
   );
   store.writeConfig("roster", projectedRoster);
-  const legacyRoles = deriveLegacyRolesConfigFromRoster(projectedRoster);
-  store.writeConfig("roles", legacyRoles);
 
   return {
     seeded: true,
     workflows: seededWorkflows,
     roster: projectedRoster,
-    roles: legacyRoles,
   };
 }

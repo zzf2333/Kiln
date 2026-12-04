@@ -272,15 +272,24 @@ describe("v0.0.5 usage normalizer V2, SQLite migration, provider health, and 5-f
       migrated.close();
     }
 
-    // Store readEffectiveProvidersConfig & readEffectiveRosterConfig auto-migrate roles.yaml
+    // Store readEffectiveProvidersConfig & readEffectiveRosterConfig preserve explicit roster bindings
     const store = new KilnStore({ kilnHome: home });
     try {
       expect(store.readEffectiveProvidersConfig().providers.map((p) => p.id)).toContain("agy");
-      store.writeConfig("roles", {
-        schema_version: 1,
+      const defaults = store.readEffectiveRosterConfig();
+      store.writeConfig("roster", {
+        schema_version: 2,
         heterogeneous_review: true,
-        roles: {
-          worker: { agent: "codex", model: "gpt-5.4", allow_full_access_fallback: false },
+        pm_orchestration: defaults.pm_orchestration,
+        roster: {
+          ...defaults.roster,
+          main_dev: {
+            ...defaults.roster.main_dev!,
+            enabled: true,
+            mode: "agent",
+            primary: { provider: "codex", model: "gpt-5.4" },
+            allow_full_access_fallback: false,
+          },
         },
       });
       const roster = store.readEffectiveRosterConfig();

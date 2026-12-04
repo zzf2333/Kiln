@@ -218,11 +218,6 @@ function makeV3Bootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapR
         freeze_patterns: [],
       },
     },
-    roles: {
-      schema_version: 1,
-      heterogeneous_review: true,
-      roles: {},
-    },
     roster: rosterCfg,
     limits: {
       schema_version: 1,
@@ -277,11 +272,6 @@ function makeV3Bootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapR
       },
     ],
     settings: {
-      roles: {
-        schema_version: 1,
-        heterogeneous_review: true,
-        roles: {},
-      },
       limits: {
         schema_version: 1,
         max_concurrent_slots: 5,
