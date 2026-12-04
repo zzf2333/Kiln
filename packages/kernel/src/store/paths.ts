@@ -1,6 +1,22 @@
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import {
+  DevicesConfigSchema,
+  LimitsConfigSchema,
+  PricingConfigSchema,
+  ProvidersConfigSchema,
+  RemoteConfigSchema,
+  RosterConfigSchema,
+  WorkflowsConfigSchema,
+  type DevicesConfig,
+  type LimitsConfig,
+  type PricingConfig,
+  type ProvidersConfig,
+  type RemoteConfig,
+  type RosterConfig,
+  type WorkflowsConfig,
+} from "@kiln/protocol";
 
 export const CONFIG_NAMES = [
   "limits",
@@ -12,6 +28,27 @@ export const CONFIG_NAMES = [
   "workflows",
 ] as const;
 export type KilnConfigName = (typeof CONFIG_NAMES)[number];
+
+export const CONFIG_SCHEMAS = {
+  limits: LimitsConfigSchema,
+  pricing: PricingConfigSchema,
+  remote: RemoteConfigSchema,
+  devices: DevicesConfigSchema,
+  providers: ProvidersConfigSchema,
+  roster: RosterConfigSchema,
+  workflows: WorkflowsConfigSchema,
+} as const;
+
+export type AnyKilnConfigValue =
+  | LimitsConfig
+  | PricingConfig
+  | RemoteConfig
+  | DevicesConfig
+  | ProvidersConfig
+  | RosterConfig
+  | WorkflowsConfig;
+
+export const RESTRICTED_CONFIG_NAMES: ReadonlySet<KilnConfigName> = new Set(["remote", "devices"]);
 
 /**
  * Returns true when `ipcPath` targets a Windows Named Pipe (`\\.\pipe\...` or `\\?\pipe\...`).

@@ -9,6 +9,9 @@ import {
 } from "./sqlite-driver.js";
 import {
   SCHEMA_SQL,
+  UPSERT_STAGE_LEASE_SQL,
+  UPSERT_TASK_INDEX_SQL,
+  UPSERT_USAGE_TURN_SQL,
   type AcquireHostPathLocksResult,
   type AcquireStageLeaseInput,
   type AcquireStageLeaseResult,
@@ -76,53 +79,13 @@ export class KilnSqliteIndex {
     this.migrateTasksIndexColumns();
     this.migrateUsageTurnsColumns();
 
-    this.upsertTaskStmt = this.db.prepare(`
-      INSERT INTO tasks_index (
-        id, space, parent_id, title, priority, effective_priority,
-        track, workspace_mode, status, contract_version, done_digest_json, last_agent, last_model, created_at, updated_at
-      ) VALUES (
-        @id, @space, @parent_id, @title, @priority, @effective_priority,
-        @track, @workspace_mode, @status, @contract_version, @done_digest_json, @last_agent, @last_model, @created_at, @updated_at
-      )
-      ON CONFLICT(id) DO UPDATE SET
-        space = excluded.space,
-        parent_id = excluded.parent_id,
-        title = excluded.title,
-        priority = excluded.priority,
-        effective_priority = excluded.effective_priority,
-        track = excluded.track,
-        workspace_mode = excluded.workspace_mode,
-        status = excluded.status,
-        contract_version = excluded.contract_version,
-        done_digest_json = excluded.done_digest_json,
-        last_agent = excluded.last_agent,
-        last_model = excluded.last_model,
-        created_at = excluded.created_at,
-        updated_at = excluded.updated_at
-    `);
+    this.upsertTaskStmt = this.db.prepare(UPSERT_TASK_INDEX_SQL);
 
     this.getTaskStmt = this.db.prepare(`SELECT * FROM tasks_index WHERE id = ?`);
 
     this.selectLeaseByTaskStmt = this.db.prepare(`SELECT * FROM stage_leases WHERE task_id = ?`);
 
-    this.upsertLeaseStmt = this.db.prepare(`
-      INSERT INTO stage_leases (
-        task_id, run_id, stage, round, contract_version,
-        session_ref, state, started_at, heartbeat_at
-      ) VALUES (
-        @task_id, @run_id, @stage, @round, @contract_version,
-        @session_ref, 'active', @started_at, @heartbeat_at
-      )
-      ON CONFLICT(task_id) DO UPDATE SET
-        run_id = excluded.run_id,
-        stage = excluded.stage,
-        round = excluded.round,
-        contract_version = excluded.contract_version,
-        session_ref = excluded.session_ref,
-        state = 'active',
-        started_at = excluded.started_at,
-        heartbeat_at = excluded.heartbeat_at
-    `);
+    this.upsertLeaseStmt = this.db.prepare(UPSERT_STAGE_LEASE_SQL);
 
     this.completeLeaseStmt = this.db.prepare(`
       UPDATE stage_leases
@@ -168,36 +131,7 @@ export class KilnSqliteIndex {
       `DELETE FROM host_path_locks WHERE task_id = ?`,
     );
 
-    this.upsertUsageTurnStmt = this.db.prepare(`
-      INSERT INTO usage_turns (
-        run_id, turn_id, task_id, agent, model,
-        input_tokens, cached_input_tokens, output_tokens,
-        cache_write_tokens, reasoning_tokens, provider_cost_usd, cost_source,
-        stage, roster_role, session_reused,
-        recorded_at
-      ) VALUES (
-        @run_id, @turn_id, @task_id, @agent, @model,
-        @input_tokens, @cached_input_tokens, @output_tokens,
-        @cache_write_tokens, @reasoning_tokens, @provider_cost_usd, @cost_source,
-        @stage, @roster_role, @session_reused,
-        @recorded_at
-      )
-      ON CONFLICT(run_id, turn_id) DO UPDATE SET
-        task_id = excluded.task_id,
-        agent = excluded.agent,
-        model = excluded.model,
-        input_tokens = excluded.input_tokens,
-        cached_input_tokens = excluded.cached_input_tokens,
-        output_tokens = excluded.output_tokens,
-        cache_write_tokens = excluded.cache_write_tokens,
-        reasoning_tokens = excluded.reasoning_tokens,
-        provider_cost_usd = excluded.provider_cost_usd,
-        cost_source = excluded.cost_source,
-        stage = excluded.stage,
-        roster_role = excluded.roster_role,
-        session_reused = excluded.session_reused,
-        recorded_at = excluded.recorded_at
-    `);
+    this.upsertUsageTurnStmt = this.db.prepare(UPSERT_USAGE_TURN_SQL);
 
     this.sumTaskUsageStmt = this.db.prepare(`
       SELECT
@@ -364,6 +298,12 @@ export class KilnSqliteIndex {
       }
 
       const existing = this.selectLeaseByTaskStmt.get(input.task_id) as StageLeaseRow | undefined;
+      if (task.status !== "queued" && task.status !== "running") {
+        return {
+          acquired: false,
+          activeRunId: existing?.state === "active" ? existing.run_id : "",
+        };
+      }
 
       if (existing) {
         if (existing.state === "active" && existing.run_id !== input.run_id) {

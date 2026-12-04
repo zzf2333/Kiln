@@ -2,14 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   CardContractSchema,
-  DevicesConfigSchema,
   DraftCardSchema,
   LedgerFileSchema,
-  LimitsConfigSchema,
   PRIORITY_RANK,
-  PricingConfigSchema,
-  ProvidersConfigSchema,
-  RemoteConfigSchema,
   RosterConfigSchema,
   RunEventSchema,
   RunMetaSchema,
@@ -51,7 +46,14 @@ import {
   type AnyZodType,
 } from "./fs-atomic.js";
 import { backfillMissingDoneDigests, computeDoneDigestJson } from "./done-digest.js";
-import { KilnPaths, assertSafeSegment, type KilnConfigName } from "./paths.js";
+import {
+  CONFIG_SCHEMAS,
+  KilnPaths,
+  RESTRICTED_CONFIG_NAMES,
+  assertSafeSegment,
+  type AnyKilnConfigValue,
+  type KilnConfigName,
+} from "./paths.js";
 import { rebuildKilnIndexFromDisk } from "./rebuild-index.js";
 import {
   KilnSqliteIndex,
@@ -86,27 +88,6 @@ export {
   type SubmitReceiptInput,
   type SubmitReceiptResult,
 };
-
-const CONFIG_SCHEMAS = {
-  limits: LimitsConfigSchema,
-  pricing: PricingConfigSchema,
-  remote: RemoteConfigSchema,
-  devices: DevicesConfigSchema,
-  providers: ProvidersConfigSchema,
-  roster: RosterConfigSchema,
-  workflows: WorkflowsConfigSchema,
-} as const;
-
-type AnyKilnConfigValue =
-  | LimitsConfig
-  | PricingConfig
-  | RemoteConfig
-  | DevicesConfig
-  | ProvidersConfig
-  | RosterConfig
-  | WorkflowsConfig;
-
-const RESTRICTED_CONFIG_NAMES: ReadonlySet<KilnConfigName> = new Set(["remote", "devices"]);
 
 export class KilnStore {
   readonly paths: KilnPaths;
@@ -199,6 +180,13 @@ export class KilnStore {
       throw new Error(
         `Cannot dispatch run "${parsed.run_id}" for task "${parsed.task_id}": contract_version ${parsed.contract_version} does not match current contract_version ${taskIndex.contract_version}`,
       );
+    }
+    if (taskIndex.status !== "queued" && taskIndex.status !== "running") {
+      const existingLease = this.sqlite.getStageLease(parsed.task_id);
+      return {
+        acquired: false,
+        activeRunId: existingLease?.state === "active" ? existingLease.run_id : "",
+      };
     }
 
     const runYamlPath = this.paths.runYaml(parsed.task_id, runDirName);

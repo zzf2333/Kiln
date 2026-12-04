@@ -400,137 +400,9 @@ function parseRunSequenceNumber(dirName: string): number {
   return m ? Number(m[1]) : 0;
 }
 
-function isAbsoluteOrHomePath(p: string): boolean {
-  return path.isAbsolute(p) || p === "~" || p.startsWith("~/") || p.startsWith("~\\");
-}
+import { resolveStagedHostMapping } from "./orchestrator-host-mapping.js";
 
-function stripGlobTail(pattern: string): string | null {
-  const posix = pattern.replace(/\\/g, "/");
-  if (!/[*?{}]/.test(posix)) {
-    return posix.endsWith("/") ? posix.slice(0, -1) : posix;
-  }
-  const segs = posix.split("/");
-  const globIdx = segs.findIndex((s) => /[*?{}]/.test(s));
-  if (globIdx <= 0) {
-    return null;
-  }
-  const prefix = segs.slice(0, globIdx).join("/");
-  return prefix || "/";
-}
-
-function resolveExistingHostDir(rawPattern: string): string | null {
-  if (!isAbsoluteOrHomePath(rawPattern) || /[*?{}]/.test(rawPattern)) {
-    return null;
-  }
-  try {
-    const canonical = resolveCanonicalHostTarget(rawPattern);
-    if (fs.existsSync(canonical) && fs.statSync(canonical).isDirectory()) {
-      return canonical;
-    }
-  } catch {
-    // Ignore non-existent or unresolvable paths; treat as literal file pattern.
-  }
-  return null;
-}
-
-export function resolveStagedHostMapping(
-  stagedFiles: readonly string[],
-  receiptChangedPaths: readonly string[],
-  contractScope: readonly string[],
-): { specs: StagedHostFileSpec[]; unmappedPaths: string[] } {
-  const specs: StagedHostFileSpec[] = [];
-  const unmappedPaths: string[] = [];
-  const absChanged = receiptChangedPaths.filter(isAbsoluteOrHomePath);
-  const literalScopePaths: string[] = [];
-  const scopeDirs: string[] = [];
-  const seenScopeDirs = new Set<string>();
-
-  for (const s of contractScope) {
-    if (!isAbsoluteOrHomePath(s)) {
-      continue;
-    }
-    const existingDir = resolveExistingHostDir(s);
-    if (existingDir) {
-      if (!seenScopeDirs.has(existingDir)) {
-        seenScopeDirs.add(existingDir);
-        scopeDirs.push(existingDir);
-      }
-      continue;
-    }
-    if (!/[*?{}]/.test(s) && !s.endsWith("/")) {
-      literalScopePaths.push(s);
-    }
-    const stripped = stripGlobTail(s);
-    if (stripped && !seenScopeDirs.has(stripped)) {
-      seenScopeDirs.add(stripped);
-      scopeDirs.push(stripped);
-    }
-  }
-
-  for (let i = 0; i < stagedFiles.length; i++) {
-    const stagedRel = stagedFiles[i]!;
-    const stagedBase = path.posix.basename(stagedRel);
-
-    let matchedTarget: string | undefined =
-      absChanged.find(
-        (p) => p.replace(/\\/g, "/").endsWith(`/${stagedRel}`) || path.basename(p) === stagedBase,
-      ) ?? (absChanged.length === stagedFiles.length ? absChanged[i] : undefined);
-
-    if (!matchedTarget) {
-      matchedTarget =
-        literalScopePaths.find(
-          (p) => p.replace(/\\/g, "/").endsWith(`/${stagedRel}`) || path.basename(p) === stagedBase,
-        ) ??
-        (literalScopePaths.length === 1 &&
-        stagedFiles.length === 1 &&
-        !stagedRel.includes("/") &&
-        (fs.existsSync(literalScopePaths[0]!) ||
-          path.posix.extname(literalScopePaths[0]!.replace(/\\/g, "/")) !== "" ||
-          path.posix.extname(stagedRel) === "")
-          ? literalScopePaths[0]
-          : undefined);
-    }
-
-    if (!matchedTarget && process.platform !== "win32" && !stagedRel.startsWith("/")) {
-      const rootedCandidate = `/${stagedRel}`;
-      try {
-        const canonicalRooted = resolveCanonicalHostTarget(rootedCandidate);
-        if (isHostTargetWithinScope(canonicalRooted, contractScope)) {
-          matchedTarget = rootedCandidate;
-        }
-      } catch {
-        // Ignore unresolvable or out-of-scope rooted candidate; fall back to scopeDirs.
-      }
-    }
-
-    if (!matchedTarget && scopeDirs.length > 0) {
-      const candidateDir = scopeDirs[0]!;
-      try {
-        if (fs.existsSync(candidateDir) && fs.statSync(candidateDir).isDirectory()) {
-          matchedTarget = path.join(candidateDir, stagedRel);
-        } else if (!fs.existsSync(candidateDir)) {
-          try {
-            fs.lstatSync(candidateDir);
-          } catch (lstatErr) {
-            if ((lstatErr as NodeJS.ErrnoException)?.code === "ENOENT") {
-              matchedTarget = path.join(candidateDir, stagedRel);
-            }
-          }
-        }
-      } catch {
-        matchedTarget = path.join(candidateDir, stagedRel);
-      }
-    }
-
-    if (matchedTarget) {
-      specs.push({ stagedRelativePath: stagedRel, targetPath: matchedTarget });
-    } else {
-      unmappedPaths.push(stagedRel);
-    }
-  }
-
-  return { specs, unmappedPaths };
-}
+export { resolveStagedHostMapping };
 
 /**
  * Deterministic execution orchestrator connecting `KilnScheduler`, `ExecutionBackend`,
@@ -2943,6 +2815,40 @@ export class KilnOrchestrator {
     return false;
   }
 
+  private isDispatchPlanStillRunnable(plan: DispatchPlan, allowRunning = false): boolean {
+    if (this.stopped || this.abortingBeforeDispatch.has(plan.taskId)) {
+      return false;
+    }
+    const c = readYamlOptional(this.store.paths.cardYaml(plan.taskId), TaskCardSchema);
+    if (!c || c.contract_version !== plan.contractVersion) {
+      return false;
+    }
+    const d = deriveTaskStatus(c, this.store.readStateEvents(plan.taskId));
+    const statusOk = d.status === "queued" || (allowRunning && d.status === "running");
+    return statusOk && (d.stage === null || d.stage === plan.stage);
+  }
+
+  private isPreAttachRunStillValid(
+    taskId: string,
+    runId: string,
+    contractVersion: number,
+  ): { valid: boolean; existingLease: ReturnType<KilnStore["getStageLease"]> } {
+    const latestCard = readYamlOptional(this.store.paths.cardYaml(taskId), TaskCardSchema);
+    const latestDerived = latestCard
+      ? deriveTaskStatus(latestCard, this.store.readStateEvents(taskId))
+      : null;
+    const existingLease = this.store.getStageLease(taskId);
+    const valid =
+      !this.stopped &&
+      latestDerived?.status === "running" &&
+      latestDerived.activeRunId === runId &&
+      latestCard?.contract_version === contractVersion &&
+      existingLease?.run_id === runId &&
+      existingLease.contract_version === contractVersion &&
+      (existingLease.state === "active" || existingLease.state === "completed");
+    return { valid, existingLease };
+  }
+
   private async dispatchPlan(plan: DispatchPlan): Promise<void> {
     if (this.stopped || this.abortingBeforeDispatch.has(plan.taskId)) {
       return;
@@ -3286,6 +3192,9 @@ export class KilnOrchestrator {
             ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
             started_at: now,
           };
+          if (!this.isDispatchPlanStillRunnable(plan)) {
+            return;
+          }
           const leaseRes = this.store.persistRunBeforeDispatch(
             failedRunMeta,
             runDirName,
@@ -3556,6 +3465,12 @@ export class KilnOrchestrator {
       pathologicallyBlocked = isEscalatedDualAdvise;
     }
 
+    const allowRunning = opts?.deliverConflictNote !== undefined;
+    if (!this.isDispatchPlanStillRunnable(plan, allowRunning)) {
+      this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+      return;
+    }
+
     const canReuseStageSession = staticContinuity === "persistent" && !pathologicallyBlocked;
     const canTryWarm = canReuseStageSession && caps.warmSessionReuse === true;
 
@@ -3589,6 +3504,17 @@ export class KilnOrchestrator {
 
     let alreadyPersistedLease = false;
     if (warmEntry !== null) {
+      if (!this.isDispatchPlanStillRunnable(plan, allowRunning)) {
+        const c = readYamlOptional(this.store.paths.cardYaml(plan.taskId), TaskCardSchema);
+        const d = c ? deriveTaskStatus(c, this.store.readStateEvents(plan.taskId)) : null;
+        if (d?.status === "paused" && c?.contract_version === plan.contractVersion) {
+          this.warmPool.park(warmEntry, this.getWarmCacheTtlMs());
+        } else {
+          void backend.cancel(warmEntry.sessionRef).catch(() => {});
+        }
+        this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+        return;
+      }
       const warmMessage = `# HANDOFF (热会话续跑 · 继承自 ${warmEntry.lastRunId})\n\n${handoff.dynamicTail}`;
       const warmSessionRef: SessionRef = {
         ...warmEntry.sessionRef,
@@ -3667,6 +3593,23 @@ export class KilnOrchestrator {
         this.startingBackendCount = Math.max(0, this.startingBackendCount - 1);
       }
       if (sendSucceeded) {
+        const postSend = this.isPreAttachRunStillValid(plan.taskId, runId, plan.contractVersion);
+        if (!postSend.valid) {
+          this.runRuntime.clearRun(runId);
+          if (
+            postSend.existingLease?.state === "active" &&
+            postSend.existingLease.run_id === runId
+          ) {
+            this.store.sqlite.expireActiveLeaseByTask(
+              plan.taskId,
+              new Date().toISOString(),
+              "expired",
+            );
+          }
+          await backend.cancel(warmSessionRef).catch(() => {});
+          this.syncCaffeinate();
+          return;
+        }
         this.attachSessionConsumer(plan.taskId, runDirName, warmRunMeta, backend, warmSessionRef);
         this.flushDeferredApprovals();
         return;
@@ -3754,6 +3697,10 @@ export class KilnOrchestrator {
       writeYamlAtomic(this.store.paths.runYaml(plan.taskId, runDirName), runMeta, RunMetaSchema);
       writeFileAtomic(this.store.paths.handoffMd(plan.taskId, runDirName), initialPromptForPersist);
     } else {
+      if (!this.isDispatchPlanStillRunnable(plan, allowRunning)) {
+        this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+        return;
+      }
       const leaseResult = this.store.persistRunBeforeDispatch(
         runMeta,
         runDirName,
@@ -3981,19 +3928,11 @@ export class KilnOrchestrator {
       RunMetaSchema,
     );
 
-    const latestCard = readYamlOptional(this.store.paths.cardYaml(plan.taskId), TaskCardSchema);
-    const latestDerived = latestCard
-      ? deriveTaskStatus(latestCard, this.store.readStateEvents(plan.taskId))
-      : null;
-    const existingLease = this.store.getStageLease(plan.taskId);
-    const runStillValid =
-      !this.stopped &&
-      latestDerived?.status === "running" &&
-      latestDerived.activeRunId === runId &&
-      latestCard?.contract_version === plan.contractVersion &&
-      existingLease?.run_id === runId &&
-      existingLease.contract_version === plan.contractVersion &&
-      (existingLease.state === "active" || existingLease.state === "completed");
+    const { valid: runStillValid, existingLease } = this.isPreAttachRunStillValid(
+      plan.taskId,
+      runId,
+      plan.contractVersion,
+    );
 
     if (!runStillValid) {
       this.runRuntime.clearRun(runId);
@@ -4009,7 +3948,7 @@ export class KilnOrchestrator {
       return;
     }
 
-    if (existingLease.state === "active") {
+    if (existingLease?.state === "active") {
       this.store.sqlite.acquireStageLease({
         task_id: plan.taskId,
         run_id: runId,
@@ -4149,6 +4088,10 @@ export class KilnOrchestrator {
       ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
       started_at: now,
     });
+
+    if (!this.isDispatchPlanStillRunnable(plan)) {
+      return true;
+    }
 
     const leaseResult = this.store.persistRunBeforeDispatch(
       runMeta,
@@ -9652,6 +9595,9 @@ export class KilnOrchestrator {
   }
 
   private async dispatchVerifyStage(plan: DispatchPlan): Promise<void> {
+    if (!this.isDispatchPlanStillRunnable(plan)) {
+      return;
+    }
     const preEvents = this.store.readStateEvents(plan.taskId);
     let activeSubtaskBarrier: Extract<StateEvent, { type: "subtasks_spawned" }> | null = null;
     for (let i = preEvents.length - 1; i >= 0; i--) {
@@ -10048,6 +9994,9 @@ export class KilnOrchestrator {
   }
 
   private async dispatchDeliverStage(plan: DispatchPlan): Promise<void> {
+    if (!this.isDispatchPlanStillRunnable(plan)) {
+      return;
+    }
     await executeDeliverStage(
       {
         store: this.store,
