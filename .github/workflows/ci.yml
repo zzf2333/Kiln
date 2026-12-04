@@ -43,6 +43,7 @@ jobs:
           pnpm lint
           pnpm fmt:check
           pnpm typecheck
+          node scripts/check-architecture.mjs
 
       - name: Run unit and integration tests
         run: pnpm test

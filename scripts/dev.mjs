@@ -54,6 +54,7 @@ export function parseArgs(argv) {
   let kilndUrlRaw = process.env.KILND_URL?.trim() || "http://127.0.0.1:4310";
   let preferredPort = Number(process.env.KILN_UI_DEV_PORT) || 5173;
   let reuseKilnd = false;
+  let allowDefaultHome = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -74,9 +75,11 @@ export function parseArgs(argv) {
       preferredPort = Number(arg.slice("--port=".length)) || preferredPort;
     } else if (arg === "--reuse-kilnd") {
       reuseKilnd = true;
+    } else if (arg === "--allow-default-home") {
+      allowDefaultHome = true;
     } else if (arg === "-h" || arg === "--help") {
       process.stdout.write(
-        "Usage: node scripts/dev.mjs [--mode desktop|web] [--kilnd-url http://127.0.0.1:4310] [--port 5173] [--reuse-kilnd]\n",
+        "Usage: node scripts/dev.mjs [--mode desktop|web] [--kilnd-url http://127.0.0.1:4310] [--port 5173] [--reuse-kilnd] [--allow-default-home]\n",
       );
       process.exit(0);
     } else {
@@ -95,7 +98,26 @@ export function parseArgs(argv) {
   }
   const kilndPort = parsed.port ? Number(parsed.port) : 4310;
   const kilndUrl = `http://${host}:${kilndPort}`;
-  return { mode, kilndUrl, kilndPort, preferredPort, reuseKilnd };
+  return { mode, kilndUrl, kilndPort, preferredPort, reuseKilnd, allowDefaultHome };
+}
+
+export function assertSafeDevInvocation(
+  opts,
+  env = process.env,
+  isTTY = Boolean(process.stdin.isTTY),
+) {
+  const hasExplicitHome = Boolean(env.KILN_HOME && env.KILN_HOME.trim());
+  const inAgentOrCi = Boolean(env.CI || env.ANTIGRAVITY_CLI || env.CLAUDECODE || env.CODEX_SANDBOX);
+  if (
+    opts.kilndPort === 4310 &&
+    !hasExplicitHome &&
+    !opts.allowDefaultHome &&
+    (!isTTY || inAgentOrCi)
+  ) {
+    throw new Error(
+      "Refusing scripts/dev.mjs on :4310 without KILN_HOME in non-TTY/agent env (pass --allow-default-home to override).",
+    );
+  }
 }
 
 export function resolveKilnHomeDir(env = process.env) {
@@ -515,7 +537,9 @@ function terminateChild(child, graceMs = 2000) {
 }
 
 async function main() {
-  const { mode, kilndUrl, kilndPort, preferredPort, reuseKilnd } = parseArgs(process.argv.slice(2));
+  const opts = parseArgs(process.argv.slice(2));
+  assertSafeDevInvocation(opts);
+  const { mode, kilndUrl, kilndPort, preferredPort, reuseKilnd } = opts;
   const kilnHome = resolveKilnHomeDir();
   const stateFilePath = path.join(kilnHome, "run", DEV_STATE_FILENAME);
 

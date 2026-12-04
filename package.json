@@ -12,7 +12,7 @@
     "lint": "vp lint",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
-    "check": "vp check",
+    "check": "vp check && node scripts/check-architecture.mjs",
     "test": "vp test run",
     "test:socket": "vp test run --config vitest.socket.config.ts",
     "test:watch": "vp test",
