@@ -347,3 +347,15 @@ files = [
   "packages/kernel/src/server/orchestrator.ts",
 ]
 defect = "isHandleEligibleForInPlaceSteer 与 executeInterruptSteer 在执行同轮原地打断续跑前未校验 SQLite stage_leases 仍处于 active（未提交 RECEIPT.md），也未拦截 attachSessionConsumer 已退出 backend.events 流进入回执催交或 finalizeActiveRun 的后流窗口，导致已完成回执的回合被原地重发后触发 lease_mismatch_or_expired，或在后流窗口被置 cancelledByControl=true 与悬空 inPlaceSteerWaiter 而使任务卡死在 running。"
+
+[[cases]]
+id = "R42"
+intro = "842b261cbed3ccb24bc1eb1c215a4c063dd11799"
+fix = ["679293cdefb34bcd5dcb0070cd6827710afd9d38"]
+risk = "high"
+files = [
+  "packages/kernel/src/server/orchestrator.ts",
+  "packages/kernel/src/store/kiln-store.ts",
+  "packages/kernel/src/store/sqlite.ts",
+]
+defect = "dispatchAgentStageRun 在工作树准备、检查点与热会话 probe/send 等异步间隙内未重核任务状态，且 persistRunBeforeDispatch 与 acquireStageLease 未要求任务仍处于 queued 或 running 状态，导致预租约与热发送窗口并发收到 pause/cancel 后仍落盘 RUN.yaml 并追加 running 事件将已暂停或已取消任务复活。"
