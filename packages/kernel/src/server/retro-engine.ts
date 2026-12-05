@@ -6,6 +6,7 @@ import {
   RetroAttributionSchema,
   RunMetaSchema,
   TaskRetroReportSchema,
+  isGateReportPassed,
   parseAndValidateReceipt,
   type ImprovementProposal,
   type RetroAttribution,
@@ -102,13 +103,7 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
     }
     if (meta.stage === "implement" || meta.stage === "verify") {
       const gate = readYamlOptional(store.paths.gateYaml(taskId, dir), GateReportSchema);
-      if (
-        gate &&
-        (!gate.schema_ok ||
-          !gate.scope_ok ||
-          gate.artifacts_ok === false ||
-          gate.accept_exit_code !== 0)
-      ) {
+      if (gate && !isGateReportPassed(gate)) {
         retriesCount += 1;
         for (const p of gate.out_of_scope_paths) {
           outOfScopeCounts.set(p, (outOfScopeCounts.get(p) ?? 0) + 1);

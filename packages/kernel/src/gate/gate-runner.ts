@@ -10,6 +10,7 @@ import {
 import { readYamlValidated, realpathCanonical, writeYamlAtomic } from "../store/fs-atomic.js";
 import type { KilnStore } from "../store/kiln-store.js";
 import { assertSafeSegment } from "../store/paths.js";
+import { runFrozenProbesIfAcceptPassed } from "./accept-probes.js";
 import { runIsolatedCommand, type IsolatedCommandResult } from "./command-runner.js";
 import { inspectGitWorktreeChanges } from "./git-worktree.js";
 import {
@@ -478,6 +479,28 @@ export async function runVerificationGate(
       scratchResult.emptyArtifacts.length === 0 &&
       scratchResult.invalidArtifacts.length === 0);
 
+  const acceptCmdPassed =
+    stagedOnlySkipped ||
+    (commandResult !== null && commandResult.exitCode === 0 && !commandResult.timedOut);
+
+  const probeCwd =
+    card.workspace_mode === "git_worktree"
+      ? (input.acceptCwd ?? input.worktreePath)
+      : card.workspace_mode === "scratch_dir"
+        ? store.paths.workspaceDir(taskId)
+        : undefined;
+  const { probesOk, probeResults } = await runFrozenProbesIfAcceptPassed({
+    store,
+    taskId,
+    contractVersion: card.contract_version,
+    stagedOnlySkipped,
+    acceptCmdPassed,
+    probeCwd,
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.env !== undefined ? { env: input.env } : {}),
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+  });
+
   const acceptOutput =
     !stagedOnlySkipped && commandResult !== null
       ? [commandResult.stdout, commandResult.stderr]
@@ -499,6 +522,8 @@ export async function runVerificationGate(
     accept_duration_ms: acceptDurationMs,
     accept_cmd: card.contract.accept_cmd,
     ...(acceptOutput !== undefined ? { accept_output: acceptOutput } : {}),
+    ...(probesOk !== undefined ? { probes_ok: probesOk } : {}),
+    ...(probeResults !== undefined ? { probe_results: probeResults } : {}),
     escalated_to_l2: escalatedToL2,
     checked_at: checkedAt,
   });
@@ -506,14 +531,12 @@ export async function runVerificationGate(
   const gatePath = store.paths.gateYaml(taskId, runDirName);
   writeYamlAtomic(gatePath, report, GateReportSchema);
 
-  const acceptPassed =
-    stagedOnlySkipped ||
-    (commandResult !== null && commandResult.exitCode === 0 && !commandResult.timedOut);
   const passed =
     report.schema_ok &&
     report.scope_ok &&
     report.artifacts_ok &&
-    acceptPassed &&
+    acceptCmdPassed &&
+    probesOk !== false &&
     receiptFrontmatter.outcome === "completed";
 
   return {

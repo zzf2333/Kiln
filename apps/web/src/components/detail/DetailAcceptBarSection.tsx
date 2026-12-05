@@ -114,7 +114,9 @@ export function DetailAcceptBarSection({
         ? "范围越界"
         : latestGate.artifacts_ok === false
           ? "产物缺失"
-          : `exit ${latestGate.accept_exit_code}`
+          : latestGate.probes_ok === false
+            ? "冻结探针未通过"
+            : `exit ${latestGate.accept_exit_code}`
     : "";
   const gateMatrixStatus = latestGate
     ? gateMatrixPassed

@@ -1,13 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  AcceptVerificationReportSchema,
   SpaceConfigSchema,
   parseAndValidateReceipt,
   serializeFrontmatterMarkdown,
   type AcceptEntryKind,
   type AcceptEvidencePolicy,
   type AcceptVerificationReport,
+  type GateReport,
+  type RunMeta,
   type SpaceConfig,
+  type StageId,
   type TaskCard,
   type UpsertSpaceRequest,
   type VerifierCapability,
@@ -15,6 +19,7 @@ import {
 } from "@kiln/protocol";
 import type { RunAttachmentInput } from "../backend/index.js";
 import type { KilnStore } from "../store/index.js";
+import { readYamlOptional } from "../store/fs-atomic.js";
 import {
   detectImageMagic,
   normalizeDeclaredEvidenceRelPath,
@@ -128,6 +133,7 @@ export function buildVerifierReceiptTemplate(input: {
     "- `entry_mode`: 推荐明确声明 `browser` | `desktop_gui` | `cli` | `artifact`",
     "- `passed_scenarios`、`failed_scenarios`: 必须为非负整数",
     evidenceNote,
+    "- `probe_files` (可选，仅失败回执): 若判定 `verdict: fail`，强烈建议将可零依赖复现本次核心缺陷的最小脚本（`.mjs`/`.js`/`.cjs`/`.sh`）落盘于本轮 `evidence/` 并填写相对路径；内核将校验证书哈希后冻结至确定性门禁（`GATE.yaml`），让 Worker 本地秒级跑通后再出关",
     "- `verified_ref`: 被验收对象引用（非空字符串）",
   ];
 
@@ -304,23 +310,131 @@ export function buildAcceptMissingEvidenceEscalation(input: {
 }): { question: string; optionLabel: string; costNote: string } {
   const { title, reason, missingPaths, evidencePolicy } = input;
   const pathStr = missingPaths.join("、");
+  const pathClause = pathStr.length > 0 ? `；问题路径：${pathStr}` : "";
   if (evidencePolicy?.kind === "visual") {
     return {
-      question: `任务 "${title}" 在「真实验收」阶段未满足视觉取证要求（要求至少 ${evidencePolicy.min_images} 张有效截图；问题路径：${pathStr}），被门禁拦截（${reason}）。请确认重试「真实验收」并落盘真实渲染截图。`,
+      question: `任务 "${title}" 在「真实验收」阶段未满足视觉取证要求（要求至少 ${evidencePolicy.min_images} 张有效截图${pathClause}），被门禁拦截（${reason}）。请确认重试「真实验收」并落盘真实渲染截图。`,
       optionLabel: "补齐真实视觉截图后重试「真实验收」",
-      costNote: `无效或缺失证据路径：${pathStr}（当前策略要求至少 ${evidencePolicy.min_images} 张有效 PNG/JPEG/WebP）`,
+      costNote: `${pathStr.length > 0 ? `无效或缺失证据路径：${pathStr}（` : "（"}当前策略要求至少 ${evidencePolicy.min_images} 张有效 PNG/JPEG/WebP）`,
     };
   }
   if (evidencePolicy?.kind === "artifacts") {
     return {
-      question: `任务 "${title}" 在「真实验收」阶段未满足产物取证要求（要求至少 ${evidencePolicy.min_files} 份非空验证文件；问题路径：${pathStr}），被门禁拦截（${reason}）。请确认重试「真实验收」并落盘有效证据文件。`,
+      question: `任务 "${title}" 在「真实验收」阶段未满足产物取证要求（要求至少 ${evidencePolicy.min_files} 份非空验证文件${pathClause}），被门禁拦截（${reason}）。请确认重试「真实验收」并落盘有效证据文件。`,
       optionLabel: "补齐验证产物后重试「真实验收」",
-      costNote: `无效或缺失证据路径：${pathStr}（当前策略要求至少 ${evidencePolicy.min_files} 份非空文件）`,
+      costNote: `${pathStr.length > 0 ? `无效或缺失证据路径：${pathStr}（` : "（"}当前策略要求至少 ${evidencePolicy.min_files} 份非空文件）`,
     };
   }
   return {
-    question: `任务 "${title}" 在「真实验收」阶段声明的证据文件不存在或无效（缺失相对路径：${pathStr}），被门禁拦截（${reason}）。请补齐证据文件，或清理无效截图引用后再重试「真实验收」。`,
+    question: `任务 "${title}" 在「真实验收」阶段声明的证据文件不存在或无效（${pathStr.length > 0 ? `缺失相对路径：${pathStr}` : `原因：${reason}`}），被门禁拦截。请补齐证据文件，或清理无效截图引用后再重试「真实验收」。`,
     optionLabel: "补齐证据或清理无效引用后重试「真实验收」",
-    costNote: `缺失或无效相对路径：${pathStr}（无需截图时请设 evidence_files: []）`,
+    costNote: `${pathStr.length > 0 ? `缺失或无效相对路径：${pathStr}（` : "（"}无需截图时请设 evidence_files: []）`,
   };
+}
+
+/**
+ * Formats the latest failed `GATE.yaml` summary for implement rework, including frozen probe failures.
+ */
+export function buildGateFailureDeltaSummary(input: {
+  store: KilnStore;
+  taskId: string;
+  runDirName: string;
+  runMeta: RunMeta;
+  gate: GateReport;
+}): string {
+  const { store, taskId, runDirName, runMeta, gate } = input;
+  const lines = [
+    `- 来源 Run: ${runMeta.run_id} (${runMeta.stage} · round ${runMeta.round})`,
+    `- schema_ok=${gate.schema_ok}, scope_ok=${gate.scope_ok}, artifacts_ok=${gate.artifacts_ok !== false}, probes_ok=${gate.probes_ok !== false}, accept_exit_code=${gate.accept_exit_code}`,
+  ];
+  if (gate.out_of_scope_paths.length > 0) {
+    lines.push(`- 越界文件: ${gate.out_of_scope_paths.join(", ")}`);
+    lines.push(
+      `- ⚠️ 工作区复用于续跑：上述越界文件（${gate.out_of_scope_paths.join(", ")}）仍残留在工作区中，本轮提交回执前必须先删除未跟踪残留或用 \`git checkout HEAD -- <path>\` 恢复被修改的越界文件，否则范围门禁将继续拦截！`,
+    );
+    if (gate.accept_exit_code === 0 && gate.probes_ok !== false) {
+      lines.push(
+        `- 注意：上一轮确定性验收命令本身已通过 (accept_exit_code=0)，请勿重复折腾已通过的契约内文件；清理越界问题后，严格把新回执写入工作区外指定绝对路径即可。`,
+      );
+    }
+  }
+  if (gate.frozen_files_changed.length > 0) {
+    lines.push(`- 冻结文件变动: ${gate.frozen_files_changed.join(", ")}`);
+  }
+  if (gate.probes_ok === false && gate.probe_results && gate.probe_results.length > 0) {
+    const failedProbes = gate.probe_results.filter((p) => p.exit_code !== 0 || p.timed_out);
+    if (failedProbes.length > 0) {
+      lines.push("- 冻结验收探针未通过（来自过往真实 accept 失败沉淀，必须在本轮修通）:");
+      for (const p of failedProbes) {
+        lines.push(
+          `  - ${p.name} (exit=${p.exit_code}${p.timed_out ? ", timed_out=true" : ""})${p.output ? `: ${p.output.slice(0, 400)}` : ""}`,
+        );
+      }
+    }
+  }
+  lines.push(`- 门禁详情文件: ${store.paths.gateYaml(taskId, runDirName)}`);
+  return lines.join("\n");
+}
+
+/**
+ * Counts consecutive failed `accept` runs in the current contract window since the last passing accept or advisor/triage boundary.
+ */
+export function countConsecutiveAcceptFailures(
+  store: KilnStore,
+  taskId: string,
+  runs: readonly { dirName: string; meta: { stage: StageId } }[],
+): number {
+  let streak = 0;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const r = runs[i]!;
+    if (r.meta.stage === "advise" || r.meta.stage === "triage" || r.meta.stage === "plan") {
+      break;
+    }
+    if (r.meta.stage !== "accept") {
+      continue;
+    }
+    const report = readYamlOptional(
+      store.paths.runAcceptReportYaml(taskId, r.dirName),
+      AcceptVerificationReportSchema,
+    );
+    if (!report) {
+      break;
+    }
+    if (report.verdict === "pass" && report.gate_ok) {
+      break;
+    }
+    streak += 1;
+  }
+  return streak;
+}
+
+/**
+ * Forces a fresh cold session for `implement` after consecutive gate/accept rework failures
+ * or deep rework rounds (`round >= 4`) to prevent long-session context fatigue.
+ */
+export function shouldForceColdImplementSession(input: {
+  round: number;
+  hasConsecutiveGateFailure: boolean;
+  consecutiveAcceptFailures: number;
+}): boolean {
+  return (
+    input.hasConsecutiveGateFailure || input.consecutiveAcceptFailures >= 2 || input.round >= 4
+  );
+}
+
+/**
+ * Formats operator escalation prompt when subtask-barrier integration verify fails.
+ */
+export function buildIntegrationVerifyFailureQuestion(input: {
+  scopeOk: boolean;
+  outOfScopePaths: readonly string[];
+  acceptExitCode: number;
+  probesOk?: boolean;
+  tailSnippet: string;
+}): string {
+  const scopePart =
+    input.outOfScopePaths.length > 0 ? `, out_of_scope=${input.outOfScopePaths.join(", ")}` : "";
+  const probePart = input.probesOk === false ? ", probes_ok=false" : "";
+  const tailPart = input.tailSnippet ? `\n输出摘要:\n\`\`\`\n${input.tailSnippet}\n\`\`\`` : "";
+  return `子卡全部合流后，父卡总集成 verify 未通过（scope_ok=${input.scopeOk}, accept_exit_code=${input.acceptExitCode}${probePart}${scopePart}）。${tailPart}`;
 }

@@ -258,19 +258,14 @@ function resolveExitCode(
   return 1;
 }
 
-/**
- * Runs a verification command in an isolated process group/tree with stripped credentials,
- * bounded output collection, and OS-native tree cleanup on timeout/abort
- * (`process.kill(-pid, "SIGKILL")` on POSIX; `taskkill /PID <pid> /T /F` on Windows).
- */
-export function runIsolatedCommand(
-  command: string,
+type SpawnTarget =
+  | { kind: "shell"; command: string }
+  | { kind: "execFile"; file: string; args: readonly string[] };
+
+function spawnIsolatedProcess(
+  target: SpawnTarget,
   options: RunIsolatedCommandOptions,
 ): Promise<IsolatedCommandResult> {
-  if (typeof command !== "string" || command.trim().length === 0) {
-    return Promise.reject(new Error("Command must be a non-empty string"));
-  }
-
   if (!fs.existsSync(options.cwd) || !fs.statSync(options.cwd).isDirectory()) {
     return Promise.reject(new Error(`Working directory does not exist: ${options.cwd}`));
   }
@@ -314,14 +309,17 @@ export function runIsolatedCommand(
     let killPromise: Promise<boolean> | null = null;
     let timer: NodeJS.Timeout | undefined;
 
-    const child = spawn(command, {
+    const spawnOpts = {
       cwd: options.cwd,
       env: sanitizedEnv,
-      shell: true,
       detached: !isWindows,
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+      stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
+    };
+    const child =
+      target.kind === "shell"
+        ? spawn(target.command, { ...spawnOpts, shell: true })
+        : spawn(target.file, [...target.args], { ...spawnOpts, shell: false });
 
     const triggerTreeKill = (): void => {
       if (killPromise !== null) {
@@ -415,4 +413,34 @@ export function runIsolatedCommand(
       }
     });
   });
+}
+
+/**
+ * Runs a verification command in an isolated process group/tree with stripped credentials,
+ * bounded output collection, and OS-native tree cleanup on timeout/abort
+ * (`process.kill(-pid, "SIGKILL")` on POSIX; `taskkill /PID <pid> /T /F` on Windows).
+ */
+export function runIsolatedCommand(
+  command: string,
+  options: RunIsolatedCommandOptions,
+): Promise<IsolatedCommandResult> {
+  if (typeof command !== "string" || command.trim().length === 0) {
+    return Promise.reject(new Error("Command must be a non-empty string"));
+  }
+  return spawnIsolatedProcess({ kind: "shell", command }, options);
+}
+
+/**
+ * Runs an executable file directly with `shell: false` (no shell interpolation),
+ * credential stripping, and OS-native tree cleanup on timeout/abort.
+ */
+export function runIsolatedExecFile(
+  file: string,
+  args: readonly string[],
+  options: RunIsolatedCommandOptions,
+): Promise<IsolatedCommandResult> {
+  if (typeof file !== "string" || file.trim().length === 0) {
+    return Promise.reject(new Error("Executable file must be a non-empty string"));
+  }
+  return spawnIsolatedProcess({ kind: "execFile", file, args }, options);
 }

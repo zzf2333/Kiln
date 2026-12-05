@@ -1,3 +1,4 @@
+export * from "./accept-probes.js";
 export * from "./checkpoints.js";
 export * from "./command-runner.js";
 export * from "./gate-runner.js";

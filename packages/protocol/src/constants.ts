@@ -318,6 +318,27 @@ export const TUI_TERMINAL_IDS = [
 ] as const;
 export type TuiTerminalId = (typeof TUI_TERMINAL_IDS)[number];
 
+export interface GateReportPassFields {
+  schema_ok: boolean;
+  scope_ok: boolean;
+  artifacts_ok?: boolean;
+  probes_ok?: boolean;
+  accept_exit_code: number;
+}
+
+/**
+ * Returns true iff a GateReport satisfies schema, scope, artifacts, frozen probes, and accept_cmd exit 0.
+ */
+export function isGateReportPassed(gate: GateReportPassFields): boolean {
+  return (
+    gate.schema_ok &&
+    gate.scope_ok &&
+    gate.artifacts_ok !== false &&
+    gate.probes_ok !== false &&
+    gate.accept_exit_code === 0
+  );
+}
+
 export function isReadOnlyRosterPermission(perm: RosterPermission): boolean {
   return perm === "read_only" || perm === "read_only_draft";
 }

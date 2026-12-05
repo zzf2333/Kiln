@@ -339,9 +339,9 @@ function buildStageCognitiveDirective(params: {
       `- 当前正在只读分析目标工作区 ${cwd}、BRIEF.md 与调研结论。`,
       ...(reconReuseNote ? [reconReuseNote] : []),
       planGranularityNote,
-      `- **关键外部假设零写入探针**：若方案依赖第三方库渲染行为、终端/协议宽度计算或运行时 API 细节，请在定稿 \`PLAN.md\` 前于只读会话内执行轻量零写入探针（如 \`node -e\` 或只读 CLI 检查）实证关键行为，避免凭记忆假设导致实施返工；仍严禁修改工作区任何文件。`,
-      `- 若大任务在目标与 \`contract.scope\` 内可拆为 2–4 个正交并行模块，可在回执 frontmatter 提交 \`spawn_subtasks\` 自动裂变为并行子卡并让父卡进入总验收屏障（超 4 张或越界需人类审批；\`host_scoped\` 禁拆子卡）。`,
-      `- 严禁直接修改源码或暂存文件；完成后提交 advisor 角色回执（outcome: resolved）；若必须改契约/扩 scope/人类审批，请在 frontmatter 置位 requires_* 字段或提交 outcome: need_decision。`,
+      `- **关键外部假设零写入探针**：若依赖第三方渲染、协议宽度或运行时 API，定稿 \`PLAN.md\` 前先用 \`node -e\` 实证，严禁改工作区。`,
+      `- **大任务强制拆卡评估**：若预计改动 >= 10 个文件或 >= 3 个正交模块且在 \`contract.scope\` 内，优先拆为 2–4 个独立子卡，在 frontmatter 提交 \`spawn_subtasks\` 让父卡进入总验收屏障（超 4 张或越界需审批；\`host_scoped\` 禁拆）。`,
+      `- 严禁修改源码或暂存文件；完成后交 advisor 回执（\`outcome: resolved\`），需改契约/扩 scope/审批则置 \`requires_*\` 或 \`outcome: need_decision\`。`,
     ].join("\n");
   }
   if (stage === "advise") {

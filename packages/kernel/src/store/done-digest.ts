@@ -4,6 +4,7 @@ import {
   DoneCardEvidenceDigestSchema,
   GateReportSchema,
   RunMetaSchema,
+  isGateReportPassed,
   type DoneCardEvidenceDigest,
 } from "@kiln/protocol";
 import { readYamlOptional } from "./fs-atomic.js";
@@ -39,8 +40,7 @@ export function computeDoneCardDigest(
       const gate = readYamlOptional(store.paths.gateYaml(taskId, dir), GateReportSchema);
       if (gate) {
         hasGate = true;
-        gatePassed =
-          gate.schema_ok && gate.scope_ok && gate.artifacts_ok && gate.accept_exit_code === 0;
+        gatePassed = isGateReportPassed(gate);
       }
     }
     if (evidenceCount === 0) {

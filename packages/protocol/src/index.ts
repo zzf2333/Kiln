@@ -2,7 +2,12 @@ export * from "./api.js";
 export * from "./autonomy.js";
 export * from "./card.js";
 export * from "./config.js";
-export { DEFAULT_ROSTER_KEY_BY_STAGE, getAllowedStagesForRosterRole } from "./constants.js";
+export {
+  DEFAULT_ROSTER_KEY_BY_STAGE,
+  getAllowedStagesForRosterRole,
+  isGateReportPassed,
+  type GateReportPassFields,
+} from "./constants.js";
 export * from "./events.js";
 export * from "./express.js";
 export * from "./mcp.js";

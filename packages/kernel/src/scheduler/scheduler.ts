@@ -6,6 +6,7 @@ import {
   RunMetaSchema,
   getWorkflowFlatSteps,
   getStageNodeKind,
+  isGateReportPassed,
   isReadOnlyRosterPermission,
   parseFrontmatterMarkdown,
   resolveWorkflowStepAt,
@@ -165,13 +166,7 @@ function isGateReportPassing(store: KilnStore, taskId: string, dirName: string):
   if (!gate) {
     return null;
   }
-  return (
-    gate.schema_ok &&
-    gate.scope_ok &&
-    gate.frozen_files_changed.length === 0 &&
-    gate.artifacts_ok !== false &&
-    gate.accept_exit_code === 0
-  );
+  return isGateReportPassed(gate) && gate.frozen_files_changed.length === 0;
 }
 
 function resolveImplementRosterRole(

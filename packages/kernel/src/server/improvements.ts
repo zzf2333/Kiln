@@ -19,6 +19,7 @@ import {
   type PolicyMetricWindow,
   type RosterConfig,
   type SpaceConfig,
+  isGateReportPassed,
   parseAndValidateReceipt,
 } from "@kiln/protocol";
 import {
@@ -455,13 +456,7 @@ function collectFinishedTaskStats(
       if (meta.stage === "implement") {
         implCount += 1;
         const gate = readYamlOptional(store.paths.gateYaml(card.id, dir), GateReportSchema);
-        if (
-          gate &&
-          (!gate.schema_ok ||
-            !gate.scope_ok ||
-            gate.artifacts_ok === false ||
-            gate.accept_exit_code !== 0)
-        ) {
+        if (gate && !isGateReportPassed(gate)) {
           runPassed = false;
           verifyFailures += 1;
         }

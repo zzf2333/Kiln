@@ -39,7 +39,7 @@ import {
   WorkspaceModeSchema,
 } from "./card-events.js";
 import { MidFlightSubtaskSpecSchema } from "./receipts.js";
-import { AcceptEvidencePolicySchema } from "./card-accept.js";
+import { AcceptEvidencePolicySchema, GateProbeResultSchema } from "./card-accept.js";
 import { WorkflowBlueprintSchema } from "./workflow.js";
 
 export * from "./card-events.js";
@@ -475,6 +475,8 @@ export const GateReportSchema = z.object({
   accept_duration_ms: z.number().int().nonnegative(),
   accept_cmd: z.string().optional(),
   accept_output: z.string().optional(),
+  probes_ok: z.boolean().optional(),
+  probe_results: z.array(GateProbeResultSchema).optional(),
   escalated_to_l2: z.boolean(),
   checked_at: z.string().min(1),
 });

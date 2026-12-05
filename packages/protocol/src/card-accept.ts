@@ -58,6 +58,15 @@ export const AcceptEvidenceFileCheckSchema = z.object({
 });
 export type AcceptEvidenceFileCheck = z.infer<typeof AcceptEvidenceFileCheckSchema>;
 
+export const GateProbeResultSchema = z.object({
+  name: z.string().min(1),
+  exit_code: z.number().int(),
+  duration_ms: z.number().int().nonnegative(),
+  timed_out: z.boolean(),
+  output: z.string().optional(),
+});
+export type GateProbeResult = z.infer<typeof GateProbeResultSchema>;
+
 export const AcceptScenarioOutcomeSchema = z.object({
   name: z.string().min(1),
   status: z.enum(["pass", "fail", "skipped"]),

@@ -1,4 +1,4 @@
-import type { GateReport, StageId } from "@kiln/protocol/web";
+import { isGateReportPassed, type StageId } from "@kiln/protocol/web";
 import type { TaskDetailResponse, TaskRunDetail } from "../../api/types";
 import { fmtTime } from "../../state/format";
 
@@ -147,11 +147,7 @@ export function parseStageFromDir(dirName: string): StageId {
   return known.includes(candidate as StageId) ? (candidate as StageId) : "implement";
 }
 
-export function isGatePassed(gate: GateReport): boolean {
-  return (
-    gate.schema_ok && gate.scope_ok && gate.artifacts_ok !== false && gate.accept_exit_code === 0
-  );
-}
+export const isGatePassed = isGateReportPassed;
 
 export function verdictMeta(vs: RunVisualState, stage: StageId): [string, string] {
   if (vs === "active") return ["进行中", "live"];

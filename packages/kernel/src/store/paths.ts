@@ -328,6 +328,14 @@ export class KilnPaths {
     return path.join(this.taskDir(taskId), "accept-baseline.json");
   }
 
+  acceptProbesDir(taskId: string): string {
+    return path.join(this.taskDir(taskId), "accept_probes");
+  }
+
+  acceptProbeManifestYaml(taskId: string): string {
+    return path.join(this.acceptProbesDir(taskId), "manifest.yaml");
+  }
+
   pendingSubtaskSplitYaml(taskId: string): string {
     return path.join(this.taskDir(taskId), "pending-subtask-split.yaml");
   }

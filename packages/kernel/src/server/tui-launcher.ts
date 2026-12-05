@@ -8,6 +8,7 @@ import {
   DetectedTuiTerminalSchema,
   OpenRunTuiResponseSchema,
   RunAntiDriftSummarySchema,
+  isGateReportPassed,
   parseFrontmatterMarkdown,
   type DetectedTuiTerminal,
   type GateReport,
@@ -944,12 +945,6 @@ function extractFirstMeaningfulSectionLine(body: string, headings: readonly stri
   return "";
 }
 
-function isGateReportPassed(gate: GateReport): boolean {
-  return (
-    gate.schema_ok && gate.scope_ok && gate.artifacts_ok !== false && gate.accept_exit_code === 0
-  );
-}
-
 /**
  * Builds normalized `session` identity + compact `ioSummary` metadata for each run in `GET /api/tasks/:id`.
  */
@@ -1067,7 +1062,9 @@ export function buildRunOverviewSummary(input: BuildRunOverviewInput): {
         ? `越界路径 ${gate.out_of_scope_paths.length} 项`
         : gate.artifacts_ok === false
           ? "缺失预期产出物"
-          : `验收命令 exit ${gate.accept_exit_code}`;
+          : gate.probes_ok === false
+            ? "冻结探针未通过"
+            : `验收命令 exit ${gate.accept_exit_code}`;
     outputSummary = outputSummary ? `${gateNote} · ${outputSummary}` : gateNote;
   } else if (gatePassed === true && outputVerdict === "完成") {
     outputVerdict = "通过";
@@ -1101,7 +1098,7 @@ export function buildRunOverviewSummary(input: BuildRunOverviewInput): {
       : []),
     ...(gate
       ? [
-          `门禁校验: schema=${gate.schema_ok ? "通过" : "失败"}, scope=${gate.scope_ok ? "通过" : "越界"}, frozen=${gate.frozen_files_changed.length === 0 ? "未触碰" : "触发改动"}, accept=${gate.accept_exit_code}`,
+          `门禁校验: schema=${gate.schema_ok ? "通过" : "失败"}, scope=${gate.scope_ok ? "通过" : "越界"}, frozen=${gate.frozen_files_changed.length === 0 ? "未触碰" : "触发改动"}, accept=${gate.accept_exit_code}${gate.probes_ok === false ? ", probes=未通过" : ""}`,
         ]
       : []),
   ].slice(0, 5);
@@ -1119,7 +1116,9 @@ export function buildRunOverviewSummary(input: BuildRunOverviewInput): {
       schema_ok: gate ? gate.schema_ok : !nonPassingWithoutGate,
       scope_ok: gate ? gate.scope_ok : true,
       frozen_ok: gate ? gate.frozen_files_changed.length === 0 : true,
-      accept_ok: gate ? gate.accept_exit_code === 0 : !nonPassingWithoutGate,
+      accept_ok: gate
+        ? gate.accept_exit_code === 0 && gate.probes_ok !== false
+        : !nonPassingWithoutGate,
     },
   });
 

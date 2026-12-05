@@ -190,4 +190,61 @@ describe("DetailAcceptBarSection visual evidence policy badge", () => {
     expect(container.querySelector('[data-accept-missing-visual="true"]')).toBeNull();
     expect(screen.getByAltText("evidence/quant-kitty.png")).toBeTruthy();
   });
+
+  it("displays frozen probe failure label when gate.probes_ok is false despite accept_exit_code 0", () => {
+    const detail = makeDetail({ kind: "none" }, true);
+    const run = detail.runs[0]!;
+    const { acceptReport: _unused, ...runWithoutAccept } = run;
+    detail.runs[0] = {
+      ...runWithoutAccept,
+      meta: run.meta
+        ? {
+            ...run.meta,
+            stage: "implement",
+            role: "worker",
+          }
+        : null,
+      gate: {
+        schema_version: 1,
+        run_id: "run-gate-probe-fail",
+        contract_version: 1,
+        schema_ok: true,
+        scope_ok: true,
+        artifacts_ok: true,
+        out_of_scope_paths: [],
+        frozen_files_changed: [],
+        accept_exit_code: 0,
+        accept_duration_ms: 120,
+        accept_cmd: "pnpm test",
+        probes_ok: false,
+        probe_results: [
+          {
+            name: "repro-deadbeef.mjs",
+            exit_code: 1,
+            duration_ms: 35,
+            timed_out: false,
+            output: "assertion failed",
+          },
+        ],
+        escalated_to_l2: false,
+        checked_at: "2026-12-05T12:03:00Z",
+      },
+    };
+    render(
+      <DetailAcceptBarSection
+        detail={detail}
+        normalizedRuns={[]}
+        pipelineStages={["implement", "verify", "accept", "review", "deliver"]}
+        authMode="local"
+        alignHeadline="Test"
+        antiDriftGates={[]}
+        reviewSkippedByFastForward={false}
+        acceptSkippedByFastForward={false}
+        onOpenBriefModal={vi.fn()}
+        onOpenCustomLightbox={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/冻结探针未通过/)).toBeTruthy();
+  });
 });

@@ -19,6 +19,7 @@ import {
   getVerifyGateCheckMode,
   getWorkflowFlatSteps,
   isAdvisorEligibleDecisionCategory,
+  isGateReportPassed,
   isReadOnlyRosterPermission,
   isWriteCapableRosterPermission,
   nextWorkflowStepAfter,
@@ -30,6 +31,7 @@ import {
   serializeFrontmatterMarkdown,
   validateSplitCardsDag,
   type AcceptEntryConfig,
+  type AcceptEvidencePolicy,
   type AcceptVerificationReport,
   type AdvisorRequest,
   type BackendCapabilities,
@@ -70,12 +72,15 @@ import {
   type SessionProbeResult,
 } from "../backend/index.js";
 import {
+  archiveVerifierProbes,
   checkScope,
   cleanupTaskCheckpoints,
   computeFrozenSnapshot,
   createGitWorktreeCheckpoint,
   detectFrozenFilesChanged,
   evaluateDeterministicFastForward,
+  evaluateSubtaskVerifyGate,
+  formatVerifyFailureTailSnippet,
   inspectGitWorktreeChanges,
   isChildScopeSubsetOfParent,
   isHostTargetWithinScope,
@@ -200,6 +205,10 @@ import {
 import {
   buildAcceptFailureDeltaSummary,
   buildAcceptMissingEvidenceEscalation,
+  buildGateFailureDeltaSummary,
+  buildIntegrationVerifyFailureQuestion,
+  countConsecutiveAcceptFailures,
+  shouldForceColdImplementSession,
 } from "./accept-guidance.js";
 import { validateVerifierEvidenceGate } from "./accept-evidence.js";
 import { extractDeterministicTaskRetro, runAiTaskRetro } from "./retro-engine.js";
@@ -1745,34 +1754,14 @@ export class KilnOrchestrator {
           this.store.paths.gateYaml(taskId, r.dirName),
           GateReportSchema,
         );
-        if (
-          gate &&
-          (!gate.schema_ok ||
-            !gate.scope_ok ||
-            gate.artifacts_ok === false ||
-            gate.accept_exit_code !== 0 ||
-            gate.frozen_files_changed.length > 0)
-        ) {
-          const lines = [
-            `- 来源 Run: ${r.meta.run_id} (${r.meta.stage} · round ${r.meta.round})`,
-            `- schema_ok=${gate.schema_ok}, scope_ok=${gate.scope_ok}, artifacts_ok=${gate.artifacts_ok !== false}, accept_exit_code=${gate.accept_exit_code}`,
-          ];
-          if (gate.out_of_scope_paths.length > 0) {
-            lines.push(`- 越界文件: ${gate.out_of_scope_paths.join(", ")}`);
-            lines.push(
-              `- ⚠️ 工作区复用于续跑：上述越界文件（${gate.out_of_scope_paths.join(", ")}）仍残留在工作区中，本轮提交回执前必须先删除未跟踪残留或用 \`git checkout HEAD -- <path>\` 恢复被修改的越界文件，否则范围门禁将继续拦截！`,
-            );
-            if (gate.accept_exit_code === 0) {
-              lines.push(
-                `- 注意：上一轮确定性验收命令本身已通过 (accept_exit_code=0)，请勿重复折腾已通过的契约内文件；清理越界问题后，严格把新回执写入工作区外指定绝对路径即可。`,
-              );
-            }
-          }
-          if (gate.frozen_files_changed.length > 0) {
-            lines.push(`- 冻结文件变动: ${gate.frozen_files_changed.join(", ")}`);
-          }
-          lines.push(`- 门禁详情文件: ${this.store.paths.gateYaml(taskId, r.dirName)}`);
-          previousFailureSummary = lines.join("\n");
+        if (gate && (!isGateReportPassed(gate) || gate.frozen_files_changed.length > 0)) {
+          previousFailureSummary = buildGateFailureDeltaSummary({
+            store: this.store,
+            taskId,
+            runDirName: r.dirName,
+            runMeta: r.meta,
+            gate,
+          });
         }
       }
       if (previousReviewSummary === null && r.meta.stage === "review" && r.hasReceipt) {
@@ -2745,13 +2734,7 @@ export class KilnOrchestrator {
             this.store.paths.gateYaml(taskId, r.dirName),
             GateReportSchema,
           );
-          const gatePassed =
-            gate !== null &&
-            gate.schema_ok &&
-            gate.scope_ok &&
-            gate.artifacts_ok !== false &&
-            gate.accept_exit_code === 0;
-          if (!gatePassed) {
+          if (gate === null || !isGateReportPassed(gate)) {
             continue;
           }
         }
@@ -3406,7 +3389,17 @@ export class KilnOrchestrator {
     }
 
     let pathologicallyBlocked = false;
-    if (plan.stage === "implement" || plan.stage === "verify") {
+    if (plan.stage === "implement") {
+      pathologicallyBlocked = shouldForceColdImplementSession({
+        round: plan.round,
+        hasConsecutiveGateFailure: this.hasConsecutiveSameGateFailure(plan.taskId, plan.card, 2),
+        consecutiveAcceptFailures: countConsecutiveAcceptFailures(
+          this.store,
+          plan.taskId,
+          this.listCurrentWindowRuns(plan.taskId, plan.card),
+        ),
+      });
+    } else if (plan.stage === "verify") {
       pathologicallyBlocked = this.hasConsecutiveSameGateFailure(plan.taskId, plan.card, 2);
     } else if (plan.stage === "review") {
       pathologicallyBlocked = this.isReviewStagePathologicallyBlocked(
@@ -6652,8 +6645,7 @@ export class KilnOrchestrator {
 
     const ff = evaluateDeterministicFastForward({
       changedPaths,
-      gatePassed:
-        gateReport.accept_exit_code === 0 && gateReport.scope_ok && gateReport.artifacts_ok,
+      gatePassed: isGateReportPassed(gateReport),
       frozenFilesChanged: gateReport.frozen_files_changed,
       humanAccept: card.contract.human_accept,
       workspaceMode: card.workspace_mode,
@@ -6715,7 +6707,11 @@ export class KilnOrchestrator {
       | { kind: "runtime_error"; message: string }
       | { kind: "schema_invalid"; errors: readonly string[] },
     expected?: ExpectedRunGuard,
-    escalationMeta?: { missingEvidencePaths?: readonly string[] },
+    escalationMeta?: {
+      missingEvidencePaths?: readonly string[];
+      evidencePolicy?: AcceptEvidencePolicy;
+      requireEvidenceGuidance?: boolean;
+    },
   ): Promise<void> {
     const guard: ExpectedRunGuard = expected ?? {
       runId: runMeta.run_id,
@@ -6756,9 +6752,13 @@ export class KilnOrchestrator {
     const receiptBlocked = /Missing .*RECEIPT\.md|receipt/i.test(decision.reason);
     const missingPaths =
       escalationMeta?.missingEvidencePaths?.filter((p) => p.trim().length > 0) ?? [];
-    const hasMissingEvidence = stage === "accept" && missingPaths.length > 0;
+    const hasMissingEvidence =
+      stage === "accept" &&
+      (missingPaths.length > 0 || escalationMeta?.requireEvidenceGuidance === true);
     const evidencePolicy =
-      card.contract.evidence_policy ?? this.store.readSpace(card.space)?.evidence_policy;
+      escalationMeta?.evidencePolicy ??
+      card.contract.evidence_policy ??
+      this.store.readSpace(card.space)?.evidence_policy;
     const missingGuide = hasMissingEvidence
       ? buildAcceptMissingEvidenceEscalation({
           title: card.title,
@@ -7655,7 +7655,6 @@ export class KilnOrchestrator {
         decPath,
         existing.trim().length > 0 ? `${existing.trimEnd()}\n\n${noteBlock}\n` : `${noteBlock}\n`,
       );
-
       const { counters, triageAttempted } = this.computeStageCounters(
         taskId,
         card,
@@ -8523,6 +8522,10 @@ export class KilnOrchestrator {
         const missingEvidencePaths = acceptReport.evidence_files
           .filter((ev) => !ev.valid)
           .map((ev) => `${ev.rel_path}${ev.error ? ` (${ev.error})` : ""}`);
+        const requireEvidenceGuidance =
+          missingEvidencePaths.length > 0 ||
+          acceptReport.rejection_reasons.includes("missing_visual_evidence") ||
+          acceptReport.rejection_reasons.includes("missing_evidence_artifacts");
         await this.applyStageFailure(
           taskId,
           "accept",
@@ -8532,7 +8535,13 @@ export class KilnOrchestrator {
             errors: acceptReport.rejection_reasons,
           },
           guard,
-          { missingEvidencePaths },
+          {
+            missingEvidencePaths,
+            ...(acceptReport.evidence_policy !== undefined
+              ? { evidencePolicy: acceptReport.evidence_policy }
+              : {}),
+            requireEvidenceGuidance,
+          },
         );
         return;
       }
@@ -8604,6 +8613,20 @@ export class KilnOrchestrator {
         });
         this.transitionTaskToWaiting(taskId, pending, guard);
         return;
+      }
+      if (
+        Array.isArray(parsed.frontmatter.probe_files) &&
+        parsed.frontmatter.probe_files.length > 0
+      ) {
+        archiveVerifierProbes({
+          store: this.store,
+          taskId,
+          runDirName,
+          runId: runMeta.run_id,
+          contractVersion: card.contract_version,
+          runStartedAtIso: runMeta.started_at,
+          probeFiles: parsed.frontmatter.probe_files,
+        });
       }
       const { counters, triageAttempted } = this.computeStageCounters(
         taskId,
@@ -9865,20 +9888,28 @@ export class KilnOrchestrator {
 
         const acceptExitCode = cmdResult.timedOut ? 124 : cmdResult.exitCode;
         const escalatedToL2 = frozenFilesChanged.length > 0 && card.track === "L1";
-        const gateReport = GateReportSchema.parse({
-          schema_version: 1,
-          run_id: verifyRunId,
-          contract_version: card.contract_version,
-          schema_ok: true,
-          scope_ok: scopeCheck.ok,
-          artifacts_ok: true,
-          out_of_scope_paths: scopeCheck.outOfScopePaths,
-          frozen_files_changed: frozenFilesChanged,
-          accept_exit_code: acceptExitCode,
-          accept_duration_ms: Math.max(0, Date.now() - startedMs),
-          escalated_to_l2: escalatedToL2,
-          checked_at: new Date().toISOString(),
+        const { probesOk, probeResults, gateReport } = await evaluateSubtaskVerifyGate({
+          store: this.store,
+          taskId: plan.taskId,
+          runId: verifyRunId,
+          contractVersion: card.contract_version,
+          workspaceMode: card.workspace_mode,
+          scopeOk: scopeCheck.ok,
+          outOfScopePaths: scopeCheck.outOfScopePaths,
+          frozenFilesChanged,
+          acceptExitCode,
+          acceptCwd,
+          acceptDurationMs: Date.now() - startedMs,
+          escalatedToL2,
+          signal,
         });
+        if (
+          signal.aborted ||
+          !this.isRunStillCurrent(plan.taskId, verifyRunId, card.contract_version)
+        ) {
+          this.syncCaffeinate();
+          return;
+        }
         writeYamlAtomic(
           this.store.paths.gateYaml(plan.taskId, runDirName),
           gateReport,
@@ -9897,7 +9928,7 @@ export class KilnOrchestrator {
           runId: verifyRunId,
           contractVersion: latestCard.contract_version,
         };
-        if (scopeCheck.ok && acceptExitCode === 0) {
+        if (isGateReportPassed(gateReport)) {
           if (worktreePath && fs.existsSync(worktreePath)) {
             await this.commitVerifiedWorktreeChanges(latestCard, worktreePath, plan.round);
           }
@@ -9932,7 +9963,12 @@ export class KilnOrchestrator {
           return;
         }
 
-        const tailSnippet = (cmdResult.stderr || cmdResult.stdout).trim().slice(-400);
+        const tailSnippet = formatVerifyFailureTailSnippet({
+          stderr: cmdResult.stderr,
+          stdout: cmdResult.stdout,
+          probesOk,
+          probeResults,
+        });
         const decision = PendingDecisionSchema.parse({
           id: `dec-${randomUUID().slice(0, 8)}`,
           task_id: plan.taskId,
@@ -9940,7 +9976,13 @@ export class KilnOrchestrator {
           contract_version: latestCard.contract_version,
           reason: "integration_verify_failed",
           category: "gate_failure",
-          question: `子卡全部合流后，父卡总集成 verify 未通过（scope_ok=${scopeCheck.ok}, accept_exit_code=${acceptExitCode}${scopeCheck.outOfScopePaths.length > 0 ? `, out_of_scope=${scopeCheck.outOfScopePaths.join(", ")}` : ""}）。${tailSnippet ? `\n输出摘要:\n\`\`\`\n${tailSnippet}\n\`\`\`` : ""}`,
+          question: buildIntegrationVerifyFailureQuestion({
+            scopeOk: scopeCheck.ok,
+            outOfScopePaths: scopeCheck.outOfScopePaths,
+            acceptExitCode,
+            probesOk,
+            tailSnippet,
+          }),
           options: [
             {
               id: "opt-retry-verify",

@@ -62,6 +62,7 @@ export const VerifierReceiptFrontmatterSchema = z
     failed_scenarios: z.number().int().nonnegative(),
     entry_mode: z.enum(VERIFIER_ENTRY_MODES).optional(),
     evidence_files: z.array(z.string().min(1)).optional(),
+    probe_files: z.array(z.string().min(1)).max(8).optional(),
     scenarios: z.array(VerifierScenarioResultSchema).optional(),
     console_errors_count: z.number().int().nonnegative().optional(),
   })
