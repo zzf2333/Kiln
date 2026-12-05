@@ -22,9 +22,11 @@ import {
   formatDeliverCommandOutputExcerpt,
   hasApprovedDeliverDecision,
 } from "./autonomy-policy.js";
+import { executeAtomicFastForwardMerge } from "./deliver-git-merge.js";
 import {
-  buildMainRepoNotReadyQuestion,
+  buildLocalOverlapMergeBlockedQuestion,
   buildWorktreeDirtyQuestion,
+  wasDecisionOptionChosen,
 } from "./deliver-merge-diagnostics.js";
 import { prepareOvernightMergeHoldDecision } from "./pr-deliver.js";
 import { MAX_REFINERY_AUTO_REWORKS, countRefineryAutoReworks } from "./merge-queue.js";
@@ -690,64 +692,6 @@ export async function executeDeliverStage(
               return { handled: false };
             }
 
-            const currentMainBranch = (
-              await runGitCommand([
-                "-C",
-                mergeTargetDir,
-                "rev-parse",
-                "--abbrev-ref",
-                "HEAD",
-              ]).catch(() => "")
-            ).trim();
-            const mainStatus = (
-              await runGitCommand(["-C", mergeTargetDir, "status", "--porcelain"])
-            ).trim();
-            if (
-              signal.aborted ||
-              !ctx.isRunStillCurrent(plan.taskId, deliverRunId, plan.contractVersion)
-            ) {
-              ctx.syncCaffeinate();
-              return { handled: true };
-            }
-            if (mainStatus.length > 0 || currentMainBranch !== baseRef) {
-              const decision = PendingDecisionSchema.parse({
-                id: `dec-${randomUUID().slice(0, 8)}`,
-                task_id: plan.taskId,
-                contract_version: card.contract_version,
-                reason: isParentMerge
-                  ? "parent_worktree_not_ready_for_merge"
-                  : "main_repo_not_ready_for_merge",
-                category: "deliver_merge_blocked",
-                question: buildMainRepoNotReadyQuestion({
-                  taskId: plan.taskId,
-                  aheadCount: aheadInLock,
-                  baseRef,
-                  mergeTargetLabel,
-                  mergeTargetDir,
-                  currentBranch: currentMainBranch,
-                  mainStatus,
-                }),
-                options: [
-                  {
-                    id: "opt-retry-deliver",
-                    label: `${mergeTargetLabel}就绪后重试合并`,
-                    action: "resume",
-                    target_stage: "deliver",
-                    recommended: true,
-                  },
-                  {
-                    id: "opt-finish",
-                    label: "跳过合并直接标记完成（保留工作树）",
-                    action: "finish",
-                    recommended: false,
-                  },
-                ],
-                created_at: new Date().toISOString(),
-              });
-              ctx.transitionTaskToWaiting(plan.taskId, decision, deliverGuard);
-              return { handled: true };
-            }
-
             const handleMergeConflict = async (msg: string): Promise<{ handled: true }> => {
               if (ctx.canRunOnConflictDeliverer(plan)) {
                 await ctx.dispatchOnConflictDeliverer(plan, {
@@ -876,33 +820,79 @@ export async function executeDeliverStage(
               }
             }
 
-            try {
-              try {
-                await runGitCommand([
-                  "-C",
-                  mergeTargetDir,
-                  "merge",
-                  "--ff-only",
-                  `kiln/${plan.taskId}`,
-                ]);
-              } catch {
-                await runGitCommand([
-                  "-C",
-                  mergeTargetDir,
-                  "merge",
-                  "--no-edit",
-                  `kiln/${plan.taskId}`,
-                ]);
-              }
-              const nextRef = (
-                await runGitCommand(["-C", mergeTargetDir, "rev-parse", "HEAD"])
-              ).trim();
-              return { handled: false, deliverRef: nextRef };
-            } catch (mergeErr) {
-              await runGitCommand(["-C", mergeTargetDir, "merge", "--abort"]).catch(() => {});
-              const msg = mergeErr instanceof Error ? mergeErr.message : String(mergeErr);
-              return await handleMergeConflict(msg);
+            const taskEvents = ctx.store.readStateEvents(plan.taskId);
+            const lastWaitingMergeIdx = taskEvents.findLastIndex(
+              (ev) =>
+                ev.type === "waiting" &&
+                (ev.reason === "main_repo_not_ready_for_merge" ||
+                  ev.reason === "parent_worktree_not_ready_for_merge"),
+            );
+            const lastDecidedMerge = taskEvents
+              .slice(lastWaitingMergeIdx + 1)
+              .findLast((ev) => ev.type === "decided");
+            const decisionsPath = ctx.store.paths.decisionsMd(plan.taskId);
+            const allowSelectiveStash =
+              lastWaitingMergeIdx >= 0 &&
+              lastDecidedMerge !== undefined &&
+              fs.existsSync(decisionsPath) &&
+              wasDecisionOptionChosen(
+                fs.readFileSync(decisionsPath, "utf8"),
+                lastDecidedMerge.decision_id,
+                "opt-stash-and-merge",
+              );
+
+            const atomicRes = await executeAtomicFastForwardMerge({
+              taskId: plan.taskId,
+              mergeTargetDir,
+              baseRef,
+              allowSelectiveStash,
+            });
+            if (atomicRes.ok) {
+              return { handled: false, deliverRef: atomicRes.deliverRef };
             }
+            const blockedDecision = PendingDecisionSchema.parse({
+              id: `dec-${randomUUID().slice(0, 8)}`,
+              task_id: plan.taskId,
+              contract_version: card.contract_version,
+              reason: isParentMerge
+                ? "parent_worktree_not_ready_for_merge"
+                : "main_repo_not_ready_for_merge",
+              category: "deliver_merge_blocked",
+              question: buildLocalOverlapMergeBlockedQuestion({
+                taskId: plan.taskId,
+                aheadCount: aheadInLock,
+                baseRef,
+                mergeTargetLabel,
+                mergeTargetDir,
+                overlappingFiles: atomicRes.overlappingFiles,
+                gitErrorExcerpt: atomicRes.errorMessage,
+              }),
+              options: [
+                {
+                  id: "opt-stash-and-merge",
+                  label: "备份冲突改动到 git stash 并立即合并",
+                  action: "resume",
+                  target_stage: "deliver",
+                  recommended: true,
+                },
+                {
+                  id: "opt-retry-deliver",
+                  label: "我已手动处理，重试合并",
+                  action: "resume",
+                  target_stage: "deliver",
+                  recommended: false,
+                },
+                {
+                  id: "opt-finish",
+                  label: "跳过合并直接标记完成（保留工作树）",
+                  action: "finish",
+                  recommended: false,
+                },
+              ],
+              created_at: new Date().toISOString(),
+            });
+            ctx.transitionTaskToWaiting(plan.taskId, blockedDecision, deliverGuard);
+            return { handled: true };
           },
         );
 

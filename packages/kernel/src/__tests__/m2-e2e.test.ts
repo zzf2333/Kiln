@@ -2256,9 +2256,10 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     const wtPath = path.join(server.store.paths.workspaceDir("t-r1b"), "worktree");
     expect(fs.existsSync(wtPath)).toBe(true);
 
-    // 2. Clean worktree, dirty main repo -> waiting (main_repo_not_ready_for_merge) & preserves worktree
+    // 2. Clean worktree + unrelated host-dirty.txt + overlapping src/app.ts -> blocks atomically with main_repo_not_ready_for_merge naming src/app.ts
     fs.rmSync(path.join(wtPath, "dirty.tmp"));
     fs.writeFileSync(path.join(repoPath, "host-dirty.txt"), "dirty main\n");
+    fs.writeFileSync(path.join(repoPath, "src", "app.ts"), "export const v = 999;\n");
     let dec = server.pendingDecisions.get("t-r1b")!;
     await server.app.request(
       new Request("http://127.0.0.1/api/tasks/t-r1b/decide", {
@@ -2276,45 +2277,24 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       () =>
         server.store.getTaskIndex("t-r1b")?.status === "waiting" &&
         server.pendingDecisions.get("t-r1b")?.reason === "main_repo_not_ready_for_merge",
-      "t-r1b dirty main",
+      "t-r1b overlap main",
+    );
+    const overlapDec = server.pendingDecisions.get("t-r1b")!;
+    expect(overlapDec.question).toContain("src/app.ts");
+    expect(overlapDec.question).not.toContain("host-dirty.txt");
+    expect(fs.readFileSync(path.join(repoPath, "src", "app.ts"), "utf8")).toBe(
+      "export const v = 999;\n",
     );
     expect(fs.existsSync(wtPath)).toBe(true);
 
-    // 3. Clean main repo on non-default branch -> waiting (main_repo_not_ready_for_merge)
-    fs.rmSync(path.join(repoPath, "host-dirty.txt"));
-    git(["checkout", "-b", "feature-side"], repoPath);
-    dec = server.pendingDecisions.get("t-r1b")!;
+    // 3. Approve opt-stash-and-merge -> stashes ONLY src/app.ts, merges cleanly, and preserves host-dirty.txt untouched
     await server.app.request(
       new Request("http://127.0.0.1/api/tasks/t-r1b/decide", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          decision_id: dec.id,
-          option_id: "opt-retry-deliver",
-          action: "resume",
-          apply_ledger_rule: false,
-        }),
-      }),
-    );
-    await waitUntil(
-      () =>
-        server.store.getTaskIndex("t-r1b")?.status === "waiting" &&
-        server.pendingDecisions.get("t-r1b")?.id !== dec.id,
-      "t-r1b non-default branch",
-    );
-    expect(server.pendingDecisions.get("t-r1b")?.reason).toBe("main_repo_not_ready_for_merge");
-    expect(fs.existsSync(wtPath)).toBe(true);
-
-    // 4. Switch main repo back to main -> merge_main succeeds and finishes done
-    git(["checkout", "main"], repoPath);
-    dec = server.pendingDecisions.get("t-r1b")!;
-    await server.app.request(
-      new Request("http://127.0.0.1/api/tasks/t-r1b/decide", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          decision_id: dec.id,
-          option_id: "opt-retry-deliver",
+          decision_id: overlapDec.id,
+          option_id: "opt-stash-and-merge",
           action: "resume",
           apply_ledger_rule: false,
         }),
@@ -2324,6 +2304,8 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     expect(fs.readFileSync(path.join(repoPath, "src", "app.ts"), "utf8")).toBe(
       "export const v = 77;\n",
     );
+    expect(fs.readFileSync(path.join(repoPath, "host-dirty.txt"), "utf8")).toBe("dirty main\n");
+    expect(git(["stash", "list"], repoPath)).toContain("kiln-backup-t-r1b");
   });
 
   it("Round 1 closure C: rate-limit cooldown runs are excluded from stageRetries, and triage -> advise -> implement skips redundant second triage", async () => {

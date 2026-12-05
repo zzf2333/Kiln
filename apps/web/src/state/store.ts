@@ -1,6 +1,15 @@
 import { formatSteerToast } from "../components/detail/detailHelpers";
-import { createContext } from "react";
-import { useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
+import {
+  buildOptimisticBootstrapTask,
+  computeRunningLeafCount,
+  mergeOptimisticTasks,
+} from "./bootstrap-helpers";
+import {
+  formatDecisionPostToast,
+  shouldSurfaceReblockedSseToast,
+  type RecentDecisionSubmit,
+} from "./decision-feedback";
 import {
   ATTACHMENT_MIME_TYPES,
   DEFAULT_MAX_CARD_TOKENS,
@@ -29,7 +38,6 @@ import {
   type SpaceConfig,
   type SseEvent,
   type StageId,
-  type TaskCard,
   type Track,
   type WorkflowAgentNode,
   type WorkflowAgentStage,
@@ -938,88 +946,6 @@ function stripHostTwoPhaseWorkflow(
   });
 }
 
-function computeRunningLeafCount(tasks: readonly BootstrapTask[]): number {
-  const parentIds = new Set<string>();
-  for (const t of tasks) {
-    if (t.parent_id) parentIds.add(t.parent_id);
-  }
-  return tasks.filter((t) => t.status === "running" && !parentIds.has(t.id)).length;
-}
-
-function buildOptimisticBootstrapTask(
-  rawCard: Partial<TaskCard> | undefined,
-  rawState: Record<string, unknown> | undefined,
-  fallback: {
-    id: string;
-    title: string;
-    space: string;
-    priority: Priority;
-    track: Track;
-    workspace_mode: WorkspaceMode;
-    depends_on: string[];
-    workflow?: WorkflowBlueprint;
-    summary?: string;
-  },
-): BootstrapTask {
-  const now = new Date().toISOString();
-  const status =
-    typeof rawState?.status === "string" ? (rawState.status as BootstrapTask["status"]) : "queued";
-  const stage =
-    typeof rawState?.stage === "string" ? (rawState.stage as BootstrapTask["stage"]) : null;
-  const round = typeof rawState?.round === "number" ? rawState.round : null;
-  const activeRunId = typeof rawState?.activeRunId === "string" ? rawState.activeRunId : null;
-  const effectivePriority =
-    typeof rawState?.effectivePriority === "string"
-      ? (rawState.effectivePriority as Priority)
-      : (rawCard?.priority ?? fallback.priority);
-  const contractVersion =
-    typeof rawState?.contractVersion === "number"
-      ? rawState.contractVersion
-      : (rawCard?.contract_version ?? 1);
-  const workflow = rawCard?.workflow ?? fallback.workflow;
-
-  return {
-    id: rawCard?.id ?? fallback.id,
-    space: rawCard?.space ?? fallback.space,
-    parent_id: rawCard?.parent ?? null,
-    title: rawCard?.title ?? fallback.title,
-    priority: rawCard?.priority ?? fallback.priority,
-    effective_priority: effectivePriority,
-    track: rawCard?.track ?? fallback.track,
-    workspace_mode: rawCard?.workspace_mode ?? fallback.workspace_mode,
-    ...(workflow !== undefined ? { workflow } : {}),
-    status,
-    stage,
-    round,
-    active_run_id: activeRunId,
-    contract_version: contractVersion,
-    depends_on: rawCard?.depends_on ?? fallback.depends_on,
-    created_at: rawCard?.created_at ?? now,
-    updated_at: rawCard?.updated_at ?? now,
-    tokens: {
-      input_tokens: 0,
-      cached_input_tokens: 0,
-      output_tokens: 0,
-      total_tokens: 0,
-    },
-    cost_usd: 0,
-    summary: rawCard?.contract?.goal ?? fallback.summary ?? fallback.title,
-  };
-}
-
-function mergeOptimisticTasks(
-  existing: readonly BootstrapTask[],
-  incoming: readonly BootstrapTask[],
-): BootstrapTask[] {
-  const map = new Map(existing.map((t) => [t.id, t]));
-  for (const task of incoming) {
-    if (!map.has(task.id)) {
-      map.set(task.id, task);
-    }
-  }
-  return Array.from(map.values());
-}
-
 export class KilnWebStore {
   private state: KilnStoreState;
   private readonly listeners = new Set<() => void>();
@@ -1034,6 +960,7 @@ export class KilnWebStore {
   private systemThemeCleanup: (() => void) | null = null;
   private intakeRestoredOnce = false;
   private instanceId: string | null = null;
+  private recentDecisionSubmit: RecentDecisionSubmit | null = null;
 
   private persistLocalIntakeSnapshot(
     form: IntakeFormState,
@@ -1916,6 +1843,10 @@ export class KilnWebStore {
     }
 
     if (event.type === "decision.requested") {
+      if (shouldSurfaceReblockedSseToast(this.recentDecisionSubmit, event, Date.now())) {
+        this.recentDecisionSubmit = null;
+        this.showToast(`操作仍被阻塞：${event.question}`);
+      }
       void this.bootstrap();
       if (this.state.taskId === event.taskId) void this.loadTaskDetail(event.taskId);
       return;
@@ -2671,9 +2602,24 @@ export class KilnWebStore {
 
   async submitDecision(taskId: string, payload: SubmitDecisionPayload): Promise<boolean> {
     try {
+      this.recentDecisionSubmit = {
+        taskId,
+        decisionId: payload.decision_id,
+        at: Date.now(),
+      };
       await apiSubmitDecision(taskId, payload);
-      this.showToast(payload.apply_ledger_rule ? "已提交决定并写入长期决策账本" : "已记录决定");
       await this.bootstrap();
+      const nextPending = this.state.pendingDecisions.find((d) => d.task_id === taskId) ?? null;
+      if (nextPending && nextPending.id !== payload.decision_id) {
+        this.recentDecisionSubmit = null;
+      }
+      this.showToast(
+        formatDecisionPostToast({
+          applyLedgerRule: Boolean(payload.apply_ledger_rule),
+          submittedDecisionId: payload.decision_id,
+          currentPending: nextPending,
+        }),
+      );
       if (this.state.view === "resolve" && this.state.taskId === taskId) {
         this.openTask(taskId);
       } else if (this.state.view === "detail" && this.state.taskId === taskId) {
@@ -2681,6 +2627,7 @@ export class KilnWebStore {
       }
       return true;
     } catch (err) {
+      this.recentDecisionSubmit = null;
       this.showToast(err instanceof Error ? err.message : "提交决定失败");
       return false;
     }

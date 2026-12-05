@@ -52,3 +52,104 @@ export function buildMainRepoNotReadyQuestion(input: {
   const hint = actions.length > 0 ? `请先${actions.join("，并")}后再重试合并。` : "";
   return `分支 kiln/${input.taskId} 尚有 ${input.aheadCount} 个提交未合并至 ${input.baseRef}，但${reasons.join("且")}；已保留 worktree 等待处理。${hint}`;
 }
+
+function unquoteGitPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  return trimmed;
+}
+
+/** Parses repo-relative paths from raw `git status --porcelain` output without trimming column 1. */
+export function parseGitPorcelainPaths(rawPorcelain: string): string[] {
+  const paths = new Set<string>();
+  for (const line of rawPorcelain.split(/\r?\n/)) {
+    if (line.length < 4) continue;
+    const payload = line.slice(3);
+    const arrowIdx = payload.indexOf(" -> ");
+    if (arrowIdx >= 0) {
+      const oldP = unquoteGitPath(payload.slice(0, arrowIdx));
+      const newP = unquoteGitPath(payload.slice(arrowIdx + 4));
+      if (oldP) paths.add(oldP);
+      if (newP) paths.add(newP);
+    } else {
+      const single = unquoteGitPath(payload);
+      if (single) paths.add(single);
+    }
+  }
+  return Array.from(paths).sort();
+}
+
+/** Computes locale-independent overlap between dirty working tree paths and incoming branch diff. */
+export function findOverlappingDirtyPaths(rawPorcelain: string, diffNameOnly: string): string[] {
+  const dirtyPaths = parseGitPorcelainPaths(rawPorcelain);
+  const diffPaths = diffNameOnly
+    .split(/\r?\n/)
+    .map((line) => unquoteGitPath(line))
+    .filter((line) => line.length > 0);
+  if (dirtyPaths.length === 0 || diffPaths.length === 0) {
+    return [];
+  }
+  const overlaps = new Set<string>();
+  for (const dirty of dirtyPaths) {
+    const dirtyNorm = dirty.replace(/\/+$/, "");
+    for (const diff of diffPaths) {
+      if (
+        dirtyNorm === diff ||
+        diff.startsWith(`${dirtyNorm}/`) ||
+        dirtyNorm.startsWith(`${diff}/`)
+      ) {
+        overlaps.add(dirtyNorm || dirty);
+      }
+    }
+  }
+  return Array.from(overlaps).sort();
+}
+
+/** Checks `decisions.md` frontmatter to see whether a given decision chose a specific option ID. */
+export function wasDecisionOptionChosen(
+  decisionsMarkdown: string,
+  decisionId: string,
+  optionId: string,
+): boolean {
+  if (!decisionsMarkdown || !decisionId || !optionId) return false;
+  const blocks = decisionsMarkdown.split(/^---\s*$/m);
+  for (const block of blocks) {
+    if (
+      new RegExp(`^id:\\s*${escapeRegExp(decisionId)}\\s*$`, "m").test(block) &&
+      new RegExp(`^chosen_option_id:\\s*${escapeRegExp(optionId)}\\s*$`, "m").test(block)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Formats actionable conflict context when `merge --ff-only` collides with local edits. */
+export function buildLocalOverlapMergeBlockedQuestion(input: {
+  taskId: string;
+  aheadCount: number;
+  baseRef: string;
+  mergeTargetLabel: string;
+  mergeTargetDir: string;
+  overlappingFiles: readonly string[];
+  gitErrorExcerpt?: string;
+}): string {
+  const files = input.overlappingFiles;
+  const fileSummary =
+    files.length === 0
+      ? input.gitErrorExcerpt?.trim() || "本地存在冲突改动"
+      : files.length <= 5
+        ? files.join("、")
+        : `${files.slice(0, 5).join("、")} 等共 ${files.length} 个文件`;
+  return (
+    `分支 kiln/${input.taskId} 尚有 ${input.aheadCount} 个提交待合入 ${input.baseRef}，` +
+    `仅因${input.mergeTargetLabel}（${input.mergeTargetDir}）中同文件本地改动与本次交付重叠而暂缓：${fileSummary}。` +
+    `可直接点击「备份冲突改动到 git stash 并立即合并」（仅暂存上述重叠文件，不影响其余无关改动）。`
+  );
+}

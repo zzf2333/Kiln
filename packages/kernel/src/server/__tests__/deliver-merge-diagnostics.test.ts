@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildLocalOverlapMergeBlockedQuestion,
   buildMainRepoNotReadyQuestion,
   buildWorktreeDirtyQuestion,
+  findOverlappingDirtyPaths,
   formatGitDirtySummary,
+  parseGitPorcelainPaths,
+  wasDecisionOptionChosen,
 } from "../deliver-merge-diagnostics.js";
 
 describe("deliver merge-blocked diagnostics", () => {
@@ -17,6 +21,57 @@ describe("deliver merge-blocked diagnostics", () => {
         5,
       ),
     ).toBe("M a.ts、D b.ts、?? c.ts、A  d.ts、M e.ts 等共 7 项");
+  });
+
+  it("parses raw porcelain paths without losing leading-space files and detects overlap", () => {
+    const raw = [
+      " D .claude/commands/release.md",
+      "M  notes.md",
+      "?? scratch/",
+      "R  old/name.ts -> src/new name.ts",
+    ].join("\n");
+    expect(parseGitPorcelainPaths(raw)).toEqual([
+      ".claude/commands/release.md",
+      "notes.md",
+      "old/name.ts",
+      "scratch/",
+      "src/new name.ts",
+    ]);
+    expect(findOverlappingDirtyPaths(raw, "src/other.ts\nREADME.md")).toEqual([]);
+    expect(findOverlappingDirtyPaths(raw, "scratch/foo.ts\nsrc/new name.ts")).toEqual([
+      "scratch",
+      "src/new name.ts",
+    ]);
+  });
+
+  it("checks chosen_option_id per decision block in decisions.md", () => {
+    const md = [
+      "---",
+      "id: dec-old",
+      "chosen_option_id: opt-retry-deliver",
+      "---",
+      "",
+      "---",
+      "id: dec-new",
+      "chosen_option_id: opt-stash-and-merge",
+      "---",
+    ].join("\n");
+    expect(wasDecisionOptionChosen(md, "dec-new", "opt-stash-and-merge")).toBe(true);
+    expect(wasDecisionOptionChosen(md, "dec-old", "opt-stash-and-merge")).toBe(false);
+    expect(wasDecisionOptionChosen("", "dec-new", "opt-stash-and-merge")).toBe(false);
+  });
+
+  it("formats local overlap merge blocked message with exact overlapping files", () => {
+    const q = buildLocalOverlapMergeBlockedQuestion({
+      taskId: "t-101",
+      aheadCount: 6,
+      baseRef: "main",
+      mergeTargetLabel: "主仓库",
+      mergeTargetDir: "/Users/dev/ink-hud",
+      overlappingFiles: ["src/a.ts", "src/b.ts"],
+    });
+    expect(q).toContain("src/a.ts、src/b.ts");
+    expect(q).toContain("备份冲突改动到 git stash 并立即合并");
   });
 
   it("includes worktree path, branch, deliver mode, and dirty files in buildWorktreeDirtyQuestion", () => {
