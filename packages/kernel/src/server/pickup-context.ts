@@ -23,7 +23,7 @@ const STATIC_VERIFIER_PLAYBOOK_CANDIDATES = [
   "docs/verify.md",
 ] as const;
 
-const HUNG_TOOL_DETAIL_RE = /\(hung tool:\s*([^)]+)\)/;
+const HUNG_TOOL_DETAIL_RE = /\(hung tool:\s*(.+)\)\s*$/;
 
 function toPosixRel(relPath: string): string {
   return relPath.replace(/\\/g, "/");

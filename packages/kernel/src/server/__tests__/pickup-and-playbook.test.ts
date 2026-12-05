@@ -356,4 +356,84 @@ describe("Option A: verifier_playbook_path & derived pickup context", () => {
       store.close();
     }
   });
+
+  it("preserves nested parentheses inside hung tool command fingerprints", async () => {
+    const home = makeTempDir("kiln-pickup-parens-");
+    const { repoPath, baseCommit } = initGitRepo("parens");
+    const store = new KilnStore({ kilnHome: home });
+    try {
+      const card: TaskCard = TaskCardSchema.parse({
+        schema_version: 1,
+        id: "t-pickup-parens",
+        space: "demo",
+        parent: null,
+        title: "Pickup parens regression",
+        priority: "P2",
+        track: "L1",
+        workspace_mode: "git_worktree",
+        contract_version: 1,
+        depends_on: [],
+        created_at: "2026-12-05T00:00:00.000Z",
+        updated_at: "2026-12-05T00:00:00.000Z",
+        contract: {
+          goal: "Fix parens extraction",
+          end: "Clean tests",
+          accept_cmd: "npm test",
+          scope: ["src/**"],
+          frozen_files: [],
+          non_goals: [],
+          require_review: true,
+          human_accept: false,
+          accept_files_hash: "pending-v1",
+          deliver: { mode: "merge_main", cmd: null },
+        },
+        limits: {
+          retries_per_stage: 2,
+          review_rounds: 2,
+          advisor_calls: 1,
+          max_tokens: 5_000_000,
+        },
+      });
+
+      const runDirName = "001-implement";
+      const runMeta = RunMetaSchema.parse({
+        schema_version: 1,
+        run_id: "run-parens-1",
+        task_id: card.id,
+        stage: "implement",
+        round: 1,
+        role: "worker",
+        contract_version: 1,
+        backend_id: "fake",
+        agent: "pi",
+        model: "m1",
+        cwd: repoPath,
+        session_ref: { backendId: "fake", sessionId: "s-parens" },
+        started_at: "2026-12-05T00:01:00.000Z",
+      });
+      store.recordRunEvent(card.id, runDirName, {
+        kind: "stall_warning",
+        at: "2026-12-05T00:01:23.000Z",
+        phase: "aborted",
+        silentSec: 23,
+        probeAlive: true,
+        action: "invoke_advisor",
+        detail:
+          'Hard stall timeout reached after 23s silence (hung tool: bash: node -e "setTimeout(()=>{}, 90000)")',
+      });
+
+      const derived = await buildDerivedPickupSummary({
+        store,
+        card,
+        cwd: repoPath,
+        stage: "implement",
+        round: 2,
+        priorRuns: [{ dirName: runDirName, meta: runMeta }],
+        baseRef: baseCommit,
+      });
+      expect(derived).toContain('bash: node -e "setTimeout(()=>{}, 90000)"');
+    } finally {
+      store.close();
+    }
+  });
 });
