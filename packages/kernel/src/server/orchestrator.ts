@@ -7407,13 +7407,12 @@ export class KilnOrchestrator {
     const fallbackTargetStage =
       afterVerifyStep?.stage ??
       nextTaskStageAfter(latestCard, "verify", stageDecision.effectiveTrack);
-    const proceedTargetStage: StageId = hasReviewInPipeline
-      ? "review"
-      : fallbackTargetStage &&
-          fallbackTargetStage !== "implement" &&
-          fallbackTargetStage !== "verify"
+    const proceedTargetStage: StageId =
+      fallbackTargetStage && fallbackTargetStage !== "implement" && fallbackTargetStage !== "verify"
         ? fallbackTargetStage
-        : "deliver";
+        : hasReviewInPipeline
+          ? "review"
+          : "deliver";
 
     const hasOutOfScopeWaiting =
       !gatePassedTokenCap &&
@@ -7438,7 +7437,7 @@ export class KilnOrchestrator {
 
     const gateDecisionOptions = gatePassedTokenCap
       ? [
-          hasReviewInPipeline
+          proceedTargetStage === "review"
             ? {
                 id: "opt-send-review",
                 label: "转入独立审查",

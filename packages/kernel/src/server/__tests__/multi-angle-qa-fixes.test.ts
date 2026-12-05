@@ -1287,15 +1287,31 @@ scenarios:
           priority: "P2",
           track: "L2",
           workspace_mode: "git_worktree",
-          workflow: buildCustomWorkflow({
-            includePlan: false,
-            includeReview: true,
-            includeAccept: true,
-            acceptMode: "verifier",
-            deliverApproval: false,
-            hostTwoPhase: false,
-            hasDeliverCmd: false,
-          }),
+          workflow: {
+            schema_version: 1,
+            preset: "custom",
+            steps: [
+              {
+                kind: "loop",
+                max_rounds: 3,
+                stuck_threshold: 2,
+                steps: [
+                  { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+                  { kind: "gate", stage: "verify", check: "full" },
+                  { kind: "agent", stage: "review", role: "reviewer", fresh_context: true },
+                ],
+              },
+              { kind: "agent", stage: "accept", role: "verifier", fresh_context: true },
+              {
+                kind: "command",
+                stage: "deliver",
+                apply_staged: false,
+                run_deliver_cmd: false,
+                verify_sha256: false,
+                final_accept_gate: false,
+              },
+            ],
+          },
           contract: {
             goal: "Run valid impl then patch broken accept_cmd",
             end: "Broken quote triggers accept_command_execution_error",
@@ -1314,23 +1330,24 @@ scenarios:
     const reviewPauseDec = server.pendingDecisions.get("t-105-err")!;
     expect(reviewPauseDec).toBeTruthy();
 
-    // Resume review while patching accept_cmd to broken shell syntax before agent accept runs
-    const breakAcceptRes = await server.app.request(
-      new Request("http://127.0.0.1/api/tasks/t-105-err/decide", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          decision_id: reviewPauseDec.id,
-          option_id: reviewPauseDec.options[0]!.id,
-          action: "resume",
-          contract_update: {
-            contract_patch: { accept_cmd: 'node -e "console.log(42)' },
-            affected_stages: ["accept"],
-            accept_files_hash: "auto",
-          },
+    const postJson = (p: string, b: unknown) =>
+      server.app.request(
+        new Request(`http://127.0.0.1${p}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(b),
         }),
-      }),
-    );
+      );
+    const breakAcceptRes = await postJson("/api/tasks/t-105-err/decide", {
+      decision_id: reviewPauseDec.id,
+      option_id: reviewPauseDec.options[0]!.id,
+      action: "resume",
+      contract_update: {
+        contract_patch: { accept_cmd: 'node -e "console.log(42)' },
+        affected_stages: ["accept"],
+        accept_files_hash: "auto",
+      },
+    });
     expect(breakAcceptRes.status).toBe(200);
 
     await waitUntil(
@@ -1355,7 +1372,7 @@ scenarios:
     );
     expect(parsedReport.command_error?.command).toContain("console.log");
 
-    // Simulate existing test_first_lock frozen_baseline.json before auto hash recomputation (committed in worktree, clean repoPath)
+    // Simulate locked test_first_lock baseline before auto hash recomputation
     const errWtDir = path.join(server.store.paths.workspaceDir("t-105-err"), "worktree");
     fs.mkdirSync(path.join(errWtDir, "test"), { recursive: true });
     fs.writeFileSync(path.join(errWtDir, "test/contract.test.ts"), "// contract test\n", "utf8");
@@ -1373,22 +1390,16 @@ scenarios:
     );
 
     const cmdErrDec = server.pendingDecisions.get("t-105-err")!;
-    const fixCmdRes = await server.app.request(
-      new Request("http://127.0.0.1/api/tasks/t-105-err/decide", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          decision_id: cmdErrDec.id,
-          option_id: cmdErrDec.options[0]!.id,
-          action: "resume",
-          contract_update: {
-            contract_patch: { accept_cmd: 'node -e "console.log(42)"' },
-            affected_stages: ["accept"],
-            accept_files_hash: "auto",
-          },
-        }),
-      }),
-    );
+    const fixCmdRes = await postJson("/api/tasks/t-105-err/decide", {
+      decision_id: cmdErrDec.id,
+      option_id: cmdErrDec.options[0]!.id,
+      action: "resume",
+      contract_update: {
+        contract_patch: { accept_cmd: 'node -e "console.log(42)"' },
+        affected_stages: ["accept"],
+        accept_files_hash: "auto",
+      },
+    });
     expect(fixCmdRes.status).toBe(200);
     const savedBaseline = JSON.parse(fs.readFileSync(baselinePath, "utf8")) as {
       files: Array<{ path: string }>;

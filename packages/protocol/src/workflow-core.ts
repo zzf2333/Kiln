@@ -160,8 +160,8 @@ const STAGE_SEQUENCE_ORDER: Readonly<Record<StageId, number>> = {
   plan: 2,
   implement: 3,
   verify: 4,
-  review: 5,
-  accept: 6,
+  accept: 5,
+  review: 6,
   triage: 7,
   advise: 8,
   deliver: 9,
@@ -232,29 +232,31 @@ export interface WorkflowsConfig {
   templates: WorkflowTemplate[];
 }
 
-export function ensureWorkflowAcceptStep(blueprint: WorkflowBlueprint): WorkflowBlueprint {
-  if (blueprint.preset === "host_op") {
-    return blueprint;
+export function ensureWorkflowAcceptStep(bp: WorkflowBlueprint): WorkflowBlueprint {
+  if (bp.preset === "host_op" || flattenWorkflowSteps(bp).some((n) => n.stage === "accept")) {
+    return bp;
   }
-  const hasAccept = flattenWorkflowSteps(blueprint).some((n) => n.stage === "accept");
-  if (hasAccept) {
-    return blueprint;
-  }
-  const steps = [...blueprint.steps];
   const acceptNode: WorkflowAgentNode = {
     kind: "agent",
     stage: "accept",
     role: "verifier",
     fresh_context: true,
   };
-  const deliverIdx = steps.findIndex(
+  const steps = bp.steps.map((s) => cloneNode(s));
+  for (const s of steps) {
+    if (s.kind === "loop") {
+      const revIdx = s.steps.findIndex((n) => n.kind === "agent" && n.stage === "review");
+      if (revIdx >= 0) {
+        s.steps.splice(revIdx, 0, acceptNode);
+        return { ...bp, steps };
+      }
+    }
+  }
+  const dIdx = steps.findIndex(
     (s) => (s.kind === "approval" || s.kind === "command") && s.stage === "deliver",
   );
-  steps.splice(deliverIdx >= 0 ? deliverIdx : steps.length, 0, acceptNode);
-  return {
-    ...blueprint,
-    steps,
-  };
+  steps.splice(dIdx >= 0 ? dIdx : steps.length, 0, acceptNode);
+  return { ...bp, steps };
 }
 
 /**
@@ -383,41 +385,38 @@ export function buildCustomWorkflow(options: ComposableWorkflowOptions): Workflo
     check: hostTwoPhase ? "staged_only" : "full",
   };
 
+  const acceptVerifier: WorkflowAgentNode = {
+    kind: "agent",
+    stage: "accept",
+    role: "verifier",
+    fresh_context: true,
+  };
+  const reviewNode: WorkflowAgentNode = {
+    kind: "agent",
+    stage: "review",
+    role: "reviewer",
+    fresh_context: true,
+  };
+  const acceptInLoop =
+    options.includeReview && options.includeAccept && options.acceptMode !== "approval";
+
   if (options.includeReview) {
     steps.push({
       kind: "loop",
       max_rounds: maxRounds,
       stuck_threshold: stuckThreshold,
-      steps: [
-        implNode,
-        gateNode,
-        {
-          kind: "agent",
-          stage: "review",
-          role: "reviewer",
-          fresh_context: true,
-        },
-      ],
+      steps: [implNode, gateNode, ...(acceptInLoop ? [acceptVerifier] : []), reviewNode],
     });
   } else {
     steps.push(implNode, gateNode);
   }
 
-  if (options.includeAccept) {
-    if (options.acceptMode === "approval") {
-      steps.push({
-        kind: "approval",
-        stage: "accept",
-        show: ["report"],
-      });
-    } else {
-      steps.push({
-        kind: "agent",
-        stage: "accept",
-        role: "verifier",
-        fresh_context: true,
-      });
-    }
+  if (options.includeAccept && !acceptInLoop) {
+    steps.push(
+      options.acceptMode === "approval"
+        ? { kind: "approval", stage: "accept", show: ["report"] }
+        : acceptVerifier,
+    );
   }
 
   const needsDeliverApproval = options.deliverApproval || hostTwoPhase || hasDeliverCmd;
@@ -465,10 +464,9 @@ export function buildWorkflowPreset(
     case "quick":
       return buildCustomWorkflow({
         preset: "quick",
+        ...sharedPlanning,
         includeResearch: options.includeResearch ?? false,
         includePlan: options.includePlan ?? false,
-        ...(options.dualSynthesis !== undefined ? { dualSynthesis: options.dualSynthesis } : {}),
-        ...(options.testFirstLock !== undefined ? { testFirstLock: options.testFirstLock } : {}),
         includeReview: false,
         includeAccept: options.humanAccept ?? false,
         acceptMode: "approval",
@@ -481,9 +479,10 @@ export function buildWorkflowPreset(
     case "host_op":
       return buildCustomWorkflow({
         preset: "host_op",
+        ...sharedPlanning,
         includeResearch: options.includeResearch ?? false,
         includePlan: options.includePlan ?? false,
-        ...(options.dualSynthesis !== undefined ? { dualSynthesis: options.dualSynthesis } : {}),
+        testFirstLock: false,
         includeReview: false,
         includeAccept: false,
         deliverApproval: true,
@@ -871,7 +870,11 @@ export function ensureWorkflowIncludesReview(blueprint: WorkflowBlueprint): Work
       let lastAnchor = -1;
       for (let j = step.steps.length - 1; j >= 0; j--) {
         const inner = step.steps[j]!;
-        if (inner.kind === "gate" || inner.stage === "implement") {
+        if (
+          inner.kind === "gate" ||
+          inner.stage === "implement" ||
+          (inner.kind === "agent" && inner.stage === "accept")
+        ) {
           lastAnchor = j;
           break;
         }
@@ -885,7 +888,10 @@ export function ensureWorkflowIncludesReview(blueprint: WorkflowBlueprint): Work
   let anchorIdx = -1;
   for (let i = nextSteps.length - 1; i >= 0; i--) {
     const step = nextSteps[i]!;
-    if (step.kind === "gate" || (step.kind === "agent" && step.stage === "implement")) {
+    if (
+      step.kind === "gate" ||
+      (step.kind === "agent" && (step.stage === "implement" || step.stage === "accept"))
+    ) {
       anchorIdx = i;
       break;
     }
@@ -1234,10 +1240,7 @@ export function validateBlueprintAgainstRoster(
   return errors.length === 0 ? { ok: true } : { ok: false, errors };
 }
 
-export interface SplitCardDagNode {
-  temp_id: string;
-  depends_on_temp_ids?: readonly string[];
-}
+export type SplitCardDagNode = { temp_id: string; depends_on_temp_ids?: readonly string[] };
 
 /**
  * Validates split-card dependency graphs (duplicate IDs, missing refs, self-loops, DAG cycles)
@@ -1524,12 +1527,8 @@ export function describeTaskAcceptanceMode(input: {
 }): TaskAcceptanceMode {
   if (input.workflow !== undefined) {
     const flat = flattenWorkflowSteps(input.workflow);
-    if (flat.some((step) => step.kind === "agent" && step.stage === "accept")) {
-      return "agent_verifier";
-    }
-    if (flat.some((step) => step.kind === "approval" && step.stage === "accept")) {
-      return "human_approval";
-    }
+    if (flat.some((s) => s.kind === "agent" && s.stage === "accept")) return "agent_verifier";
+    if (flat.some((s) => s.kind === "approval" && s.stage === "accept")) return "human_approval";
     return "none";
   }
   return input.human_accept ? "human_approval" : "none";

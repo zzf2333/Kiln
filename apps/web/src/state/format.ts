@@ -123,7 +123,7 @@ export function getPipelineStages(
       : ["intake", "implement", "verify", "deliver"];
   }
   return humanAccept
-    ? ["intake", "implement", "verify", "review", "accept", "deliver"]
+    ? ["intake", "implement", "verify", "accept", "review", "deliver"]
     : ["intake", "implement", "verify", "review", "deliver"];
 }
 

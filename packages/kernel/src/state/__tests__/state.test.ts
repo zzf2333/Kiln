@@ -1529,12 +1529,12 @@ describe("TaskStateMachine integration with real KilnStore and SQLite disk rebui
       "plan",
       "implement",
       "verify",
-      "review",
       "accept",
+      "review",
       "deliver",
     ]);
     expect(nextTaskStageAfter(fullCard, "plan")).toBe("implement");
-    expect(nextTaskStageAfter(fullCard, "review")).toBe("accept");
+    expect(nextTaskStageAfter(fullCard, "accept")).toBe("review");
 
     // Loop policy max_rounds=4 permits 3 rework rounds even when limits.review_rounds=1
     const loopCard = makeTaskCard({

@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BUILTIN_ROSTER_ROLE_IDS,
   createDefaultWorkflowTemplates,
+  flattenWorkflowSteps,
   type BuiltinRosterRoleId,
   type ProvidersConfig,
   type RosterEntry,
+  type WorkflowBlueprint,
 } from "@kiln/protocol/web";
 import { subscribeSseEvents } from "../api/client";
 import type { BootstrapResponse } from "../api/types";
@@ -633,8 +635,11 @@ describe("Full Real Audit UI & Store Fixes", () => {
     });
     fireEvent.click(createBtn);
     await waitFor(() => expect(submittedTaskBody).not.toBeNull());
-    const wfSteps = (submittedTaskBody!.workflow as { steps: Array<{ stage?: string }> }).steps;
-    expect(wfSteps.some((s) => s.stage === "accept")).toBe(true);
+    const wfFlat = flattenWorkflowSteps(submittedTaskBody!.workflow as WorkflowBlueprint);
+    expect(wfFlat.some((s) => s.stage === "accept")).toBe(true);
+    expect(wfFlat.findIndex((s) => s.stage === "accept")).toBeLessThan(
+      wfFlat.findIndex((s) => s.stage === "review"),
+    );
     unmountIntake();
 
     // BUG-007b: ReviewChecklistPanel with all passed accept items on done task shows passed copy without defect prompts

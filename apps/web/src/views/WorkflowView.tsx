@@ -646,7 +646,8 @@ export function WorkflowView() {
           const s = bp.steps[i]!;
           if (
             s.kind === "gate" ||
-            (s.kind === "agent" && (s.stage === "implement" || s.stage === "review"))
+            (s.kind === "agent" &&
+              (s.stage === "implement" || s.stage === "accept" || s.stage === "review"))
           ) {
             last = i;
           } else {
@@ -664,12 +665,7 @@ export function WorkflowView() {
               { kind: "gate", stage: "verify", check: "full" },
             ];
       if (!innerCore.some((n) => n.kind === "agent" && n.stage === "review")) {
-        innerCore.push({
-          kind: "agent",
-          stage: "review",
-          role: "reviewer",
-          fresh_context: true,
-        });
+        innerCore.push({ kind: "agent", stage: "review", role: "reviewer", fresh_context: true });
       }
       const newLoop: WorkflowLoopNode = {
         kind: "loop",

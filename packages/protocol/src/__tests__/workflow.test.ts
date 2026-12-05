@@ -110,7 +110,7 @@ describe("workflow composable blueprint schemas & helpers", () => {
         contract: {},
         workflow: full,
       }),
-    ).toEqual(["plan", "implement", "verify", "review", "accept", "deliver"]);
+    ).toEqual(["plan", "implement", "verify", "accept", "review", "deliver"]);
     expect(
       getStageNodeKind(
         {
@@ -432,7 +432,7 @@ describe("workflow composable blueprint schemas & helpers", () => {
         contract: {},
         workflow: withResearch,
       }),
-    ).toEqual(["research", "plan", "implement", "verify", "review", "accept", "deliver"]);
+    ).toEqual(["research", "plan", "implement", "verify", "accept", "review", "deliver"]);
     expect(extractWorkflowToggles(withResearch).includeResearch).toBe(true);
 
     const researchAfterPlan = validateWorkflowBlueprint({
@@ -946,8 +946,8 @@ describe("workflow composable blueprint schemas & helpers", () => {
       "implement(test_first_lock)",
       "implement",
       "verify",
-      "review",
       "accept",
+      "review",
       "deliver",
       "deliver",
     ]);

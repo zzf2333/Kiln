@@ -5341,7 +5341,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     expect(fs.readFileSync(canonicalCleanedFlag, "utf8").trim()).toBe("cleaned-ok");
     expect(server.pendingDecisions.get("t-wf-hostop")).toBeNull();
 
-    // Case 3: full_delivery preset runs plan(advisor) -> PLAN.md -> implement -> review -> accept(verifier) -> deliver_approval -> merge_main
+    // Case 3: full_delivery preset runs plan(advisor) -> PLAN.md -> implement -> accept(verifier) -> review -> deliver_approval -> merge_main
     fakeBackend.enqueueScript(
       [
         { kind: "approval", action: "wf_full_advisor", detail: "advisor plan" },
@@ -5414,7 +5414,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       .getRecordedSpecs()
       .filter((s) => s.taskId === "t-wf-full")
       .map((s) => s.role);
-    expect(fullRolesExecuted).toEqual(["advisor", "worker", "reviewer", "verifier"]);
+    expect(fullRolesExecuted).toEqual(["advisor", "worker", "verifier", "reviewer"]);
 
     const fullDeliverDec = server.pendingDecisions.get("t-wf-full")!;
     expect(fullDeliverDec.reason).toBe("deliver_approval");
