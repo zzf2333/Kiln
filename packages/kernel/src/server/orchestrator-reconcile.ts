@@ -1,6 +1,7 @@
 import type { RunEvent, RunMeta, SessionRef, StageId, TaskStatus } from "@kiln/protocol";
 import type { BackendRegistry } from "../backend/index.js";
 import { deriveTaskStatus, type KilnStore } from "../store/index.js";
+import { syncWorkerDropboxReceipt } from "./receipt-dropbox.js";
 
 export interface ReconcileScannedRunDir {
   dirName: string;
@@ -118,7 +119,11 @@ export async function reconcileOrchestratorOnStart(
     }
 
     const runMeta = matchingRun.meta;
-    if (matchingRun.hasReceipt) {
+    const hasSyncedDropbox =
+      !matchingRun.hasReceipt &&
+      runMeta.role === "worker" &&
+      syncWorkerDropboxReceipt(ctx.store, taskId, matchingRun.dirName, runMeta.run_id);
+    if (matchingRun.hasReceipt || hasSyncedDropbox) {
       try {
         switch (runMeta.stage) {
           case "plan":

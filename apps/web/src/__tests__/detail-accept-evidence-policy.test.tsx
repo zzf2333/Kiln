@@ -3,6 +3,8 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskDetailResponse } from "../api/types";
 import { DetailAcceptBarSection } from "../components/detail/DetailAcceptBarSection";
+import { DetailRunArtifactsSection } from "../components/detail/DetailRunArtifactsSection";
+import { normalizeTaskRuns } from "../components/detail/detailHelpers";
 
 function makeDetail(
   evidencePolicy: NonNullable<
@@ -246,5 +248,69 @@ describe("DetailAcceptBarSection visual evidence policy badge", () => {
     );
 
     expect(screen.getByText(/冻结探针未通过/)).toBeTruthy();
+  });
+
+  it("renders contract invariant failures in both accept matrix and GATE.yaml artifacts fold", () => {
+    const detail = makeDetail({ kind: "none" }, true);
+    const run = detail.runs[0]!;
+    const { acceptReport: _unused, ...runWithoutAccept } = run;
+    detail.runs[0] = {
+      ...runWithoutAccept,
+      meta: run.meta ? { ...run.meta, stage: "implement", role: "worker" } : null,
+      gate: {
+        schema_version: 1,
+        run_id: "run-gate-inv-fail",
+        contract_version: 1,
+        schema_ok: true,
+        scope_ok: true,
+        artifacts_ok: true,
+        out_of_scope_paths: [],
+        frozen_files_changed: [],
+        accept_exit_code: 0,
+        accept_duration_ms: 85,
+        accept_cmd: "pnpm test",
+        invariants_ok: false,
+        invariant_failures: ["src 净增行数 (+8) 超过契约上限 invariants.max_src_net_loc_delta (3)"],
+        escalated_to_l2: false,
+        checked_at: "2026-12-05T12:04:00Z",
+      },
+    };
+    const normalizedRuns = normalizeTaskRuns(detail, Date.now());
+    const { container } = render(
+      <div>
+        <DetailAcceptBarSection
+          detail={detail}
+          normalizedRuns={normalizedRuns}
+          pipelineStages={["implement", "verify", "accept", "review", "deliver"]}
+          authMode="local"
+          alignHeadline="Test"
+          antiDriftGates={[]}
+          reviewSkippedByFastForward={false}
+          acceptSkippedByFastForward={false}
+          onOpenBriefModal={vi.fn()}
+          onOpenCustomLightbox={vi.fn()}
+        />
+        <DetailRunArtifactsSection
+          detail={detail}
+          normalizedRuns={normalizedRuns}
+          selectedIdx={0}
+          selectedRun={normalizedRuns[0]!}
+          nowMs={Date.now()}
+          isRemote={false}
+          rosterNames={{}}
+          showHandoff={false}
+          showRawEvents={false}
+          onToggleRawEvents={vi.fn()}
+          onSelectRun={vi.fn()}
+          onOpenRunTui={vi.fn()}
+        />
+      </div>,
+    );
+
+    expect(screen.getByText(/契约不变量未通过/)).toBeTruthy();
+    expect(screen.getByText(/1 项违例/)).toBeTruthy();
+    expect(container.querySelector('[data-gate-invariants="failed"]')?.textContent).toContain(
+      "src 净增行数 (+8)",
+    );
   });
 });

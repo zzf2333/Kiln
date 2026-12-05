@@ -1,7 +1,8 @@
-import type {
-  GateReport,
-  ReviewerReceiptFrontmatter,
-  VerifierReceiptFrontmatter,
+import {
+  isGateReportPassed,
+  type GateReport,
+  type ReviewerReceiptFrontmatter,
+  type VerifierReceiptFrontmatter,
 } from "@kiln/protocol";
 
 /**
@@ -9,15 +10,7 @@ import type {
  * Returns `null` when all gate checks passed.
  */
 export function computeGateFailureFingerprint(report: GateReport): string | null {
-  const artifactsOk = report.artifacts_ok !== false;
-  const probesOk = report.probes_ok !== false;
-  if (
-    report.schema_ok &&
-    report.scope_ok &&
-    artifactsOk &&
-    report.accept_exit_code === 0 &&
-    probesOk
-  ) {
+  if (isGateReportPassed(report)) {
     return null;
   }
 
@@ -28,18 +21,25 @@ export function computeGateFailureFingerprint(report: GateReport): string | null
   if (!report.scope_ok) {
     parts.push(`gate:scope:${[...report.out_of_scope_paths].sort().join(",")}`);
   }
-  if (!artifactsOk) {
+  if (report.artifacts_ok === false) {
     parts.push("gate:artifacts");
   }
   if (report.accept_exit_code !== 0) {
     parts.push(`gate:accept:exit=${report.accept_exit_code}`);
   }
-  if (!probesOk) {
+  if (report.probes_ok === false) {
     const failedProbes = (report.probe_results ?? [])
       .filter((p) => p.exit_code !== 0 || p.timed_out)
       .map((p) => p.name)
       .sort();
     parts.push(`gate:probes:${failedProbes.join(",")}`);
+  }
+  if (report.invariants_ok === false) {
+    const invSummary = (report.invariant_failures ?? [])
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+      .sort();
+    parts.push(`gate:invariants:${invSummary.join(",") || "failed"}`);
   }
   return parts.join("|");
 }

@@ -19,7 +19,7 @@ import { DetailActiveRunStage } from "../components/detail/DetailActiveRunStage"
 import { DetailFlowRail } from "../components/detail/DetailFlowRail";
 import { DetailRetroBudgetSection } from "../components/detail/DetailRetroBudgetSection";
 import { DetailTaskDocsSection } from "../components/detail/DetailTaskDocsSection";
-import { normalizeTaskRuns } from "../components/detail/detailHelpers";
+import { isGatePassed, normalizeTaskRuns } from "../components/detail/detailHelpers";
 import {
   STATUS_CHIP,
   TRACK_LABEL,
@@ -306,8 +306,10 @@ export function DetailView() {
     latestGate
       ? {
           label: "验收门禁",
-          text: `exit ${latestGate.accept_exit_code}`,
-          tone: latestGate.accept_exit_code === 0 ? "ok" : "bad",
+          text: isGatePassed(latestGate)
+            ? `exit ${latestGate.accept_exit_code}`
+            : `未通过 (exit ${latestGate.accept_exit_code})`,
+          tone: isGatePassed(latestGate) ? "ok" : "bad",
         }
       : { label: "验收门禁", text: "待运行", tone: "warn" },
   ];

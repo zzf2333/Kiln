@@ -227,6 +227,7 @@ export interface AcceptEnvHandoffContext {
   observeHttp?: boolean;
   entryHint?: string;
   evidenceDir: string;
+  blackboxIsolated?: boolean;
 }
 
 export interface BuildHandoffParams {
@@ -414,8 +415,8 @@ function buildStageCognitiveDirective(params: {
       : "";
   return [
     `### 阶段认知与自由度模式：严格收敛执行（implement）`,
-    `- 请严格遵循定稿方案与交付契约做最小完整落地，严禁越过 \`contract.scope\` 或自行扩大需求边界；若触发方案中的 \`Re-plan if\` 条件、发现不可逾越前提或需要重编排步骤/角色，请立即通过 \`outcome: need_decision\`（\`category: "workflow_replan"\`）上报以唤醒 \`advisor\` 重排，而非盲目强改。${lockedTestsNote}`,
-    `- **多步/多 Wave 增量自检**：若 \`PLAN.md\` 包含多个阶段（Wave）或涉及超过 3 个文件，每完成一个阶段即运行局部类型检查或针对性单测确认无回归后再推进下一阶段，避免问题堆积到收尾一次性爆发。`,
+    `- 请严格遵循定稿方案与交付契约做最小完整落地，严禁越过 \`contract.scope\` 或自行扩大需求边界；若触发 \`Re-plan if\` 条件，请通过 \`outcome: need_decision\`（\`category: "workflow_replan"\`）唤醒 \`advisor\`。${lockedTestsNote}`,
+    `- **多步/多 Wave 增量自检与隔离**：若 \`PLAN.md\` 含多阶段或改 >=3 文件，每步先做局部检查再推进；严禁访问工作区外 \`tasks/.../runs/\` 目录，改代码优先用宿主原生工具。`,
   ].join("\n");
 }
 
@@ -536,7 +537,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
         ].join("\n")
       : [
           `当前执行环境未注入 MCP，请严格遵守文件降级协议：`,
-          `- 阶段回执**只能**写入下文末尾「# 本轮执行指令」给出的**工作区外回执绝对路径**（位于 \`.kiln/tasks/.../runs/.../\` 目录）；**严禁在当前项目工作区 (\`cwd\`) 内创建回执或任何临时协议文件**，否则必触发 \`scope_ok=false\` 范围门禁拦截！`,
+          `- 阶段回执**只能**写入下文末尾「# 本轮执行指令」给出的**工作区外回执投递绝对路径**；**严禁在当前项目工作区 (\`cwd\`) 内创建回执或任何临时协议文件**，否则必触发 \`scope_ok=false\` 范围门禁拦截！`,
           `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
           ...(advisorRoutingHint ? [advisorRoutingHint] : []),
         ].join("\n");
@@ -576,16 +577,10 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
       );
     }
   }
-  if (planDoc) {
-    if (stage === "accept") {
-      artifactSections.push(
-        `## 技术实施方案 (PLAN.md 指针)\n- 真实验收应保持用户视角黑盒核查；如需对照方案详情可按需读取：${store.paths.planMd(card.id)}`,
-      );
-    } else {
-      artifactSections.push(
-        `## 技术实施方案 (PLAN.md)\n${compactHandoffSection(planDoc, 24_000, store.paths.planMd(card.id))}`,
-      );
-    }
+  if (planDoc && stage !== "accept") {
+    artifactSections.push(
+      `## 技术实施方案 (PLAN.md)\n${compactHandoffSection(planDoc, 24_000, store.paths.planMd(card.id))}`,
+    );
   }
   const contextMapDoc =
     stage !== "accept" ? readOptionalText(store.paths.contextMapMd(card.id)) : null;
@@ -727,6 +722,11 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
             ? [`- 主被测访问地址 (accept_url): ${acceptEnvContext.primaryUrl}`]
             : []),
           ...(acceptEnvContext.entryHint ? [`- 入口提示: ${acceptEnvContext.entryHint}`] : []),
+          ...(acceptEnvContext.blackboxIsolated
+            ? [
+                `- **物理黑盒隔离视图已启用**：当前工作区仅含构建产物（不含 \`src/\` 与单元测试）；请从公开入口、文档与示例直接构造黑盒场景验证。`,
+              ]
+            : []),
           ...(acceptEnvContext.services && acceptEnvContext.services.length > 0
             ? [
                 `- 已拉起被测服务：`,

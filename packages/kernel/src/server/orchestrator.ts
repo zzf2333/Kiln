@@ -25,6 +25,7 @@ import {
   nextWorkflowStepAfter,
   parseAndValidateReceipt,
   parseFrontmatterMarkdown,
+  resolveParallelVerifyPair,
   resolveStageSessionContinuity,
   resolveTaskWorkflow,
   resolveWorkflowStepAt,
@@ -40,7 +41,6 @@ import {
   type GateReport,
   type MidFlightSubtaskSpec,
   type PendingDecision,
-  type ReceiptKind,
   type RoleId,
   type RunEvent,
   type RunMeta,
@@ -75,6 +75,7 @@ import {
   archiveVerifierProbes,
   checkScope,
   cleanupTaskCheckpoints,
+  cleanupVerifierBlackboxWorkspace,
   computeFrozenSnapshot,
   createGitWorktreeCheckpoint,
   detectFrozenFilesChanged,
@@ -87,6 +88,7 @@ import {
   normalizeRepoRelativePath,
   prepareGitWorktree,
   prepareScratchWorkspace,
+  prepareVerifierBlackboxWorkspace,
   captureVerifierWorkspaceDiff,
   type AcceptBaselineRecord,
   readHostBackupManifest,
@@ -166,16 +168,25 @@ import {
 } from "./orchestrator-deliver.js";
 import { cleanupCancelledTaskWorktree } from "./deliver-git-merge.js";
 import {
+  dispatchParallelAcceptReviewStageRun,
+  type ParallelVerifyHost,
+} from "./orchestrator-parallel-verify.js";
+import {
+  cleanupWorkerDropboxReceipt,
+  countConsecutiveSameGateFailures,
+  countConsecutiveSameStageFailures,
+  detectVerifierCommandExecutionError,
+  materializeReadOnlyReceiptFromMessages,
+  resolveReceiptKindForRole,
+  resolveWorkerDropboxReceiptPath,
+  syncWorkerDropboxReceipt,
+} from "./receipt-dropbox.js";
+import {
   STAGE_LABEL_ZH,
-  buildAssistantTurnTexts,
-  detectShellSyntaxIssue,
   formatStageFailureQuestion,
   isModelOrAuthConfigErrorMessage,
-  isShellLaunchOrSyntaxFailure,
   isWriteToolName,
   parkWaitingRunSessionIfEligible,
-  stripOuterMarkdownFence,
-  unwrapShellCommandInvocation,
 } from "./orchestrator-soft-steer.js";
 import { performTaskSteer, type SteerMode } from "./orchestrator-in-place-steer.js";
 import { buildInRunReceiptNudgePrompt } from "./orchestrator-steer-notes.js";
@@ -257,66 +268,6 @@ const MAX_IN_RUN_RECEIPT_CONTINUATIONS = 2;
 export const MAX_CONSECUTIVE_FAILED_WRITE_ATTEMPTS = 8;
 export const MAX_READONLY_SAME_TOOL_TARGET_CALLS = 3;
 export const MAX_READONLY_TURN_TOOL_CALLS = 24;
-
-function extractCandidateReceiptMarkdowns(turnText: string): string[] {
-  const cleaned = stripOuterMarkdownFence(turnText).replace(
-    /([^\r\n])---\r?\n(?=run_id\s*:)/g,
-    "$1\n---\n",
-  );
-  const lines = cleaned.split(/\r?\n/);
-  const startLines: number[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i]!.trim() !== "---") {
-      continue;
-    }
-    let hasRunId = false;
-    let hasClosingFence = false;
-    const lookaheadLimit = Math.min(lines.length, i + 28);
-    for (let j = i + 1; j < lookaheadLimit; j++) {
-      const lineTrim = lines[j]!.trim();
-      if (lineTrim === "---") {
-        hasClosingFence = true;
-        break;
-      }
-      if (/^run_id\s*:/.test(lineTrim)) {
-        hasRunId = true;
-      }
-    }
-    if (hasRunId && hasClosingFence) {
-      startLines.push(i);
-    }
-  }
-
-  if (startLines.length === 0) {
-    return [];
-  }
-
-  const candidates: string[] = [];
-  for (let k = 0; k < startLines.length; k++) {
-    const start = startLines[k]!;
-    const end = k + 1 < startLines.length ? startLines[k + 1]! : lines.length;
-    const slice = lines.slice(start, end).join("\n").trim();
-    if (slice.length > 0) {
-      candidates.push(slice);
-    }
-  }
-  return candidates;
-}
-
-function resolveReceiptKindForRole(role: RoleId): ReceiptKind | null {
-  switch (role) {
-    case "worker":
-      return "worker";
-    case "reviewer":
-    case "verifier":
-    case "triage":
-    case "advisor":
-      return role;
-    default:
-      return null;
-  }
-}
 
 export type { DeliverContext, DeliverHandler, DeliverOutcome };
 
@@ -428,11 +379,7 @@ import { resolveStagedHostMapping } from "./orchestrator-host-mapping.js";
 
 export { resolveStagedHostMapping };
 
-/**
- * Deterministic execution orchestrator connecting `KilnScheduler`, `ExecutionBackend`,
- * `KilnStore`, `TaskStateMachine`, `runVerificationGate`, `PendingDecisionStore`,
- * `LiveRateTracker`, `CaffeinateController`, and `SseHub`.
- */
+/** Deterministic execution orchestrator. */
 export class KilnOrchestrator {
   private readonly store: KilnStore;
   private readonly stateMachine: TaskStateMachine;
@@ -803,6 +750,11 @@ export class KilnOrchestrator {
       this.runRuntime.clearRun(handle.runId, {
         preserveReadOnlySignature: options?.preserveReadOnlySignature,
       });
+      if (handle.role === "verifier") {
+        cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(safeTaskId, handle.runDirName));
+      } else if (handle.role === "worker" && !options?.preserveWarmSessions) {
+        cleanupWorkerDropboxReceipt(this.store, handle.runId);
+      }
       if (this.activeRuns.get(safeTaskId)?.runId === handle.runId) {
         this.activeRuns.delete(safeTaskId);
       }
@@ -814,6 +766,9 @@ export class KilnOrchestrator {
       if (aux.taskId === safeTaskId) {
         this.auxiliaryActiveHandles.delete(auxKey);
         await aux.backend.cancel(aux.sessionRef).catch(() => {});
+        if (!options?.preserveReadOnlySignature) {
+          this.runRuntime.deleteAdvisorPreRunDirtySig(aux.runId);
+        }
       }
     }
     if (op) {
@@ -1079,6 +1034,9 @@ export class KilnOrchestrator {
     if (handle.stage === "accept") {
       await this.stopAcceptEnv(handle.taskId).catch(() => {});
       this.activeAcceptEnvConfigs.delete(handle.taskId);
+      cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(handle.taskId, handle.runDirName));
+    } else if (handle.role === "worker") {
+      cleanupWorkerDropboxReceipt(this.store, handle.runId);
     }
     if (!this.isRunStillCurrent(handle.taskId, handle.runId, handle.contractVersion)) {
       this.syncCaffeinate();
@@ -1744,47 +1702,59 @@ export class KilnOrchestrator {
     let previousFailureSummary: string | null = null;
     let previousReviewSummary: string | null = null;
     let previousAcceptSummary: string | null = null;
+    let reviewResolved = false;
+    let acceptResolved = false;
     const previousAcceptImagePaths: RunAttachmentInput[] = [];
 
     for (let i = runs.length - 1; i >= 0; i--) {
       const r = runs[i]!;
-      if (
-        stage === "implement" &&
-        previousFailureSummary === null &&
-        (r.meta.stage === "implement" || r.meta.stage === "verify")
-      ) {
+      if (stage === "implement" && (r.meta.stage === "implement" || r.meta.stage === "verify")) {
         const gate = readYamlOptional(
           this.store.paths.gateYaml(taskId, r.dirName),
           GateReportSchema,
         );
         if (gate && (!isGateReportPassed(gate) || gate.frozen_files_changed.length > 0)) {
-          previousFailureSummary = buildGateFailureDeltaSummary({
-            store: this.store,
-            taskId,
-            runDirName: r.dirName,
-            runMeta: r.meta,
-            gate,
-          });
+          if (previousFailureSummary === null) {
+            previousFailureSummary = buildGateFailureDeltaSummary({
+              store: this.store,
+              taskId,
+              runDirName: r.dirName,
+              runMeta: r.meta,
+              gate,
+            });
+          }
+        } else if (r.meta.stage === "implement" && gate && isGateReportPassed(gate)) {
+          break;
         }
       }
-      if (previousReviewSummary === null && r.meta.stage === "review" && r.hasReceipt) {
+      if (
+        !reviewResolved &&
+        previousReviewSummary === null &&
+        r.meta.stage === "review" &&
+        r.hasReceipt
+      ) {
         const raw = readOptionalText(this.store.paths.receiptMd(taskId, r.dirName));
         if (raw) {
           const parsed = parseAndValidateReceipt("reviewer", raw);
-          if (parsed.ok && parsed.frontmatter.verdict === "changes_requested") {
-            const defects =
-              extractSection(parsed.body, "缺陷清单") ||
-              extractSection(parsed.body, "结论") ||
-              parsed.body;
-            previousReviewSummary = [
-              `- 审查 Run: ${r.meta.run_id} (P0=${parsed.frontmatter.p0}, P1=${parsed.frontmatter.p1}, P2=${parsed.frontmatter.p2})`,
-              defects.trim().slice(0, 1500),
-            ].join("\n");
+          if (parsed.ok) {
+            if (parsed.frontmatter.verdict === "changes_requested") {
+              const defects =
+                extractSection(parsed.body, "缺陷清单") ||
+                extractSection(parsed.body, "结论") ||
+                parsed.body;
+              previousReviewSummary = [
+                `- 审查 Run: ${r.meta.run_id} (P0=${parsed.frontmatter.p0}, P1=${parsed.frontmatter.p1}, P2=${parsed.frontmatter.p2})`,
+                defects.trim().slice(0, 1500),
+              ].join("\n");
+            } else {
+              reviewResolved = true;
+            }
           }
         }
       }
       if (
         (stage === "implement" || stage === "accept") &&
+        !acceptResolved &&
         previousAcceptSummary === null &&
         r.meta.stage === "accept"
       ) {
@@ -1792,22 +1762,26 @@ export class KilnOrchestrator {
           this.store.paths.runAcceptReportYaml(taskId, r.dirName),
           AcceptVerificationReportSchema,
         );
-        if (acceptReport && (!acceptReport.gate_ok || acceptReport.verdict !== "pass")) {
-          previousAcceptSummary = buildAcceptFailureDeltaSummary({
-            store: this.store,
-            taskId,
-            runDirName: r.dirName,
-            runId: r.meta.run_id,
-            hasReceipt: r.hasReceipt,
-            acceptReport,
-            outImagePaths: previousAcceptImagePaths,
-          });
+        if (acceptReport) {
+          if (!acceptReport.gate_ok || acceptReport.verdict !== "pass") {
+            previousAcceptSummary = buildAcceptFailureDeltaSummary({
+              store: this.store,
+              taskId,
+              runDirName: r.dirName,
+              runId: r.meta.run_id,
+              hasReceipt: r.hasReceipt,
+              acceptReport,
+              outImagePaths: previousAcceptImagePaths,
+            });
+          } else {
+            acceptResolved = true;
+          }
         }
       }
       if (
         previousFailureSummary !== null &&
-        previousReviewSummary !== null &&
-        previousAcceptSummary !== null
+        (previousReviewSummary !== null || reviewResolved) &&
+        (previousAcceptSummary !== null || acceptResolved)
       ) {
         break;
       }
@@ -1872,6 +1846,7 @@ export class KilnOrchestrator {
     cwd: string;
     inputRef?: string;
     mcpEnabled: boolean;
+    receiptPathOverride?: string;
     rosterRoleId?: string;
     stepLabel?: string;
     customInstructions?: string;
@@ -3057,11 +3032,28 @@ export class KilnOrchestrator {
       }
     }
 
+    if (plan.stage === "accept" && plan.role === "verifier") {
+      const pair = resolveParallelVerifyPair(plan.card, plan.stepIndex ?? null, plan.card.track);
+      if (pair && (effectiveAcceptEntry ?? { kind: "none" as const }).kind === "none") {
+        if (
+          await dispatchParallelAcceptReviewStageRun(
+            this.buildParallelVerifyHost(),
+            plan,
+            assignment,
+            pair,
+          )
+        ) {
+          return;
+        }
+      }
+    }
+
     const workspace = await this.prepareWorkspaceForPlan(plan.card, plan.stage);
     const runDirName = this.allocateRunDirName(plan.taskId, plan.stage);
     const runId = `run-${plan.taskId}-${plan.stage}-r${plan.round}-v${plan.contractVersion}-${randomUUID().slice(0, 6)}`;
     const now = new Date().toISOString();
 
+    let effectiveRunCwd = workspace.cwd;
     let acceptEnvContext: AcceptEnvHandoffContext | null = null;
     if (plan.stage === "accept") {
       const entry = effectiveAcceptEntry ?? { kind: "none" as const };
@@ -3090,6 +3082,15 @@ export class KilnOrchestrator {
       }
       const evidenceDir = this.store.paths.runEvidenceDir(plan.taskId, runDirName);
       ensureDir(evidenceDir);
+      const blackboxRes =
+        plan.card.workspace_mode === "git_worktree"
+          ? prepareVerifierBlackboxWorkspace({
+              worktreePath: workspace.cwd,
+              runDirPath: this.store.paths.runDir(plan.taskId, runDirName),
+              acceptEntryKind: entry.kind,
+            })
+          : { cwd: workspace.cwd, isolated: false };
+      effectiveRunCwd = blackboxRes.cwd;
       if (entry.kind !== "none") {
         await this.stopAcceptEnv(plan.taskId);
         const startRes = await this.acceptEnvStarter({
@@ -3245,6 +3246,7 @@ export class KilnOrchestrator {
         acceptEnvContext = {
           entryKind: "none",
           evidenceDir,
+          blackboxIsolated: effectiveRunCwd !== workspace.cwd,
         };
       }
     }
@@ -3329,6 +3331,11 @@ export class KilnOrchestrator {
           })
         : null;
 
+    const workerDropboxPath =
+      !caps.mcpInjection && plan.role === "worker"
+        ? resolveWorkerDropboxReceiptPath(this.store, runId)
+        : undefined;
+
     const handoff = this.buildHandoffPayload({
       card: plan.card,
       runId,
@@ -3336,9 +3343,10 @@ export class KilnOrchestrator {
       stage: plan.stage,
       round: plan.round,
       role: plan.role,
-      cwd: workspace.cwd,
+      cwd: effectiveRunCwd,
       inputRef: workspace.inputRef,
       mcpEnabled: caps.mcpInjection,
+      ...(workerDropboxPath !== undefined ? { receiptPathOverride: workerDropboxPath } : {}),
       rosterRoleId: assignment.rosterRoleId,
       stepLabel: assignment.stepLabel,
       customInstructions: assignment.customInstructions,
@@ -3418,6 +3426,9 @@ export class KilnOrchestrator {
     const allowRunning = opts?.deliverConflictNote !== undefined;
     if (!this.isDispatchPlanStillRunnable(plan, allowRunning)) {
       this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+      if (plan.stage === "accept") {
+        cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
+      }
       return;
     }
 
@@ -3463,6 +3474,9 @@ export class KilnOrchestrator {
           void backend.cancel(warmEntry.sessionRef).catch(() => {});
         }
         this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+        if (plan.stage === "accept") {
+          cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
+        }
         return;
       }
       const warmMessage = `# HANDOFF (热会话续跑 · 继承自 ${warmEntry.lastRunId})\n\n${handoff.dynamicTail}`;
@@ -3501,7 +3515,7 @@ export class KilnOrchestrator {
         ...(assignment.heterogeneityLevel !== undefined
           ? { heterogeneity_level: assignment.heterogeneityLevel }
           : {}),
-        cwd: workspace.cwd,
+        cwd: effectiveRunCwd,
         ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
         ...(checkpointRef !== undefined ? { checkpoint_ref: checkpointRef } : {}),
         started_at: now,
@@ -3509,6 +3523,9 @@ export class KilnOrchestrator {
       const leaseResult = this.store.persistRunBeforeDispatch(warmRunMeta, runDirName, warmMessage);
       if (!leaseResult.acquired) {
         this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+        if (plan.stage === "accept") {
+          cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
+        }
         void backend.cancel(warmEntry.sessionRef).catch(() => {});
         return;
       }
@@ -3557,6 +3574,9 @@ export class KilnOrchestrator {
             );
           }
           await backend.cancel(warmSessionRef).catch(() => {});
+          if (plan.stage === "accept") {
+            cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
+          }
           this.syncCaffeinate();
           return;
         }
@@ -3636,7 +3656,7 @@ export class KilnOrchestrator {
       ...(assignment.heterogeneityLevel !== undefined
         ? { heterogeneity_level: assignment.heterogeneityLevel }
         : {}),
-      cwd: workspace.cwd,
+      cwd: effectiveRunCwd,
       ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
       ...(checkpointRef !== undefined ? { checkpoint_ref: checkpointRef } : {}),
       started_at: now,
@@ -3649,6 +3669,9 @@ export class KilnOrchestrator {
     } else {
       if (!this.isDispatchPlanStillRunnable(plan, allowRunning)) {
         this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+        if (plan.stage === "accept") {
+          cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
+        }
         return;
       }
       const leaseResult = this.store.persistRunBeforeDispatch(
@@ -3658,6 +3681,9 @@ export class KilnOrchestrator {
       );
       if (!leaseResult.acquired) {
         this.runRuntime.deleteAdvisorPreRunDirtySig(runId);
+        if (plan.stage === "accept") {
+          cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
+        }
         return;
       }
       this.syncCaffeinate();
@@ -3741,7 +3767,7 @@ export class KilnOrchestrator {
       ...(assignment.reasoningEffort !== undefined
         ? { reasoningEffort: assignment.reasoningEffort }
         : {}),
-      cwd: workspace.cwd,
+      cwd: effectiveRunCwd,
       prompt: handoffMarkdown,
       freshContext: assignment.freshContext,
       ...(canReuseStageSession ? { persistSession: true } : {}),
@@ -3851,6 +3877,7 @@ export class KilnOrchestrator {
       if (plan.stage === "accept") {
         await this.stopAcceptEnv(plan.taskId);
         this.activeAcceptEnvConfigs.delete(plan.taskId);
+        cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
       }
       await this.handleBackendStartError(plan, runDirName, effectiveRunMeta, err);
       return;
@@ -3889,6 +3916,7 @@ export class KilnOrchestrator {
       if (plan.stage === "accept") {
         await this.stopAcceptEnv(plan.taskId);
         this.activeAcceptEnvConfigs.delete(plan.taskId);
+        cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(plan.taskId, runDirName));
       }
       if (existingLease?.state === "active" && existingLease.run_id === runId) {
         this.store.sqlite.expireActiveLeaseByTask(plan.taskId, new Date().toISOString(), "expired");
@@ -3913,6 +3941,63 @@ export class KilnOrchestrator {
 
     this.attachSessionConsumer(plan.taskId, runDirName, updatedRunMeta, backend, sessionRef);
     this.flushDeferredApprovals();
+  }
+
+  private buildParallelVerifyHost(): ParallelVerifyHost {
+    return {
+      store: this.store,
+      runRuntime: this.runRuntime,
+      backendRegistry: this.backendRegistry,
+      agentCapabilitiesMap: this.agentCapabilitiesMap,
+      providerHealth: this.providerHealth,
+      scheduler: this.scheduler,
+      rateLimitCooldownMs: this.rateLimitCooldownMs,
+      rateTracker: this.rateTracker,
+      sseHub: this.sseHub,
+      socketPath: this.socketPath,
+      mcpServerCommand: this.mcpServerCommand,
+      isStopped: () => this.stopped,
+      nowMs: this.nowMs,
+      auxiliaryActiveHandles: this.auxiliaryActiveHandles,
+      inFlightOperations: this.inFlightOperations,
+      incrementStartingBackend: (delta) => {
+        this.startingBackendCount = Math.max(0, this.startingBackendCount + delta);
+      },
+      flushDeferredApprovals: () => this.flushDeferredApprovals(),
+      issueRunToken: (i) => this.issueRunToken(i),
+      findBackendWithAgent: (b, a) => this.findBackendWithAgent(b, a),
+      prepareWorkspaceForPlan: (c, s) => this.prepareWorkspaceForPlan(c, s),
+      isDispatchPlanStillRunnable: (p, a) => this.isDispatchPlanStillRunnable(p, a),
+      isRunStillCurrent: (t, r, v) => this.isRunStillCurrent(t, r, v),
+      allocateRunDirName: (t, s) => this.allocateRunDirName(t, s),
+      collectCumulativeChangeInfo: (p) => this.collectCumulativeChangeInfo(p),
+      listTaskRunDirs: (t) => this.listTaskRunDirs(t),
+      computeWorktreeDirtySignature: (c) => this.computeWorktreeDirtySignature(c),
+      buildHandoffPayload: (p) => this.buildHandoffPayload(p),
+      publishTaskUpdated: (t, p) => this.publishTaskUpdated(t, p),
+      syncCaffeinate: () => this.syncCaffeinate(),
+      ensureAndCheckAcceptBaseline: (c) => this.ensureAndCheckAcceptBaseline(c),
+      detectAdvisorWorkspaceMutation: (c, r, f) => this.detectAdvisorWorkspaceMutation(c, r, f),
+      blockVerifierWorkspaceMutation: (i) => this.blockVerifierWorkspaceMutation(i),
+      tryMaterializeReadOnlyReceiptFromMessages: (t, d, m, mcp) =>
+        this.tryMaterializeReadOnlyReceiptFromMessages(t, d, m, mcp),
+      readReceiptAndCommitLease: (t, d, m) => this.readReceiptAndCommitLease(t, d, m),
+      detectVerifierCommandExecutionError: (p) => this.detectVerifierCommandExecutionError(p),
+      computeStageCounters: (t, c, s, ex) => this.computeStageCounters(t, c, s, ex),
+      computeConsecutiveSameVerifierFailureCount: (t, c, r, fm, b) =>
+        this.computeConsecutiveSameVerifierFailureCount(t, c, r, fm, b),
+      computeConsecutiveSameReviewerFailureCount: (t, c, r, fm, b) =>
+        this.computeConsecutiveSameReviewerFailureCount(t, c, r, fm, b),
+      isExplicitRosterRoleEnabled: (rk) => this.isExplicitRosterRoleEnabled(rk),
+      isAdvisorConfigured: () => this.isAdvisorConfigured(),
+      resolveImplementReworkStepIndex: (t, c, d, tr) =>
+        this.resolveImplementReworkStepIndex(t, c, d, tr),
+      advanceToNextStage: (t, s, e, si) => this.advanceToNextStage(t, s, e, si),
+      transitionTaskToWaiting: (t, d, e) => this.transitionTaskToWaiting(t, d, e),
+      applyStageFailure: (t, s, m, f, e, ao) => this.applyStageFailure(t, s, m, f, e, ao),
+      handleStageExitFailure: (t, d, m, det, g) => this.handleStageExitFailure(t, d, m, det, g),
+      writeAdvisorRequest: (t, r) => this.writeAdvisorRequest(t, r),
+    };
   }
 
   private async dispatchDualSynthesisStageRun(
@@ -4111,6 +4196,7 @@ export class KilnOrchestrator {
               );
               const untilIso =
                 this.providerHealth?.recordRateLimit(ev.provider, {
+                  defaultCooldownMs: this.rateLimitCooldownMs,
                   ...(ev.until !== undefined ? { until: ev.until } : {}),
                   ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
                 }) ?? ev.until;
@@ -4912,6 +4998,9 @@ export class KilnOrchestrator {
     err: unknown,
   ): Promise<void> {
     if (!this.isRunStillCurrent(plan.taskId, runMeta.run_id, plan.contractVersion, true)) {
+      if (runMeta.role === "worker") {
+        syncWorkerDropboxReceipt(this.store, plan.taskId, runDirName, runMeta.run_id);
+      }
       const existingLease = this.store.getStageLease(plan.taskId);
       const latestCard = readYamlOptional(this.store.paths.cardYaml(plan.taskId), TaskCardSchema);
       if (
@@ -5161,8 +5250,10 @@ export class KilnOrchestrator {
 
               if (ev.kind === "rate_limited") {
                 const cooldownMs =
-                  ev.retryAfterSec !== undefined
-                    ? Math.max(1_000, ev.retryAfterSec * 1_000)
+                  ev.retryAfterSec !== undefined &&
+                  Number.isFinite(ev.retryAfterSec) &&
+                  ev.retryAfterSec > 0
+                    ? Math.round(ev.retryAfterSec * 1_000)
                     : this.rateLimitCooldownMs;
                 this.scheduler.markRateLimited(
                   {
@@ -5175,6 +5266,7 @@ export class KilnOrchestrator {
                 const untilIso =
                   this.providerHealth?.recordRateLimit(ev.provider, {
                     ...(ev.retryAfterSec !== undefined ? { retryAfterSec: ev.retryAfterSec } : {}),
+                    defaultCooldownMs: cooldownMs,
                     ...(ev.until !== undefined ? { until: ev.until } : {}),
                     ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
                   }) ?? ev.until;
@@ -5314,6 +5406,9 @@ export class KilnOrchestrator {
             }
 
             const receiptKind = resolveReceiptKindForRole(runMeta.role);
+            if (runMeta.role === "worker") {
+              syncWorkerDropboxReceipt(this.store, taskId, runDirName, runMeta.run_id);
+            }
             let rawReceipt = readOptionalText(this.store.paths.receiptMd(taskId, runDirName));
             if (rawReceipt === null) {
               rawReceipt = this.tryMaterializeReadOnlyReceiptFromMessages(
@@ -5345,7 +5440,10 @@ export class KilnOrchestrator {
             }
 
             const nudgePrompt = buildInRunReceiptNudgePrompt({
-              receiptPath: this.store.paths.receiptMd(taskId, runDirName),
+              receiptPath:
+                !caps.mcpInjection && runMeta.role === "worker"
+                  ? resolveWorkerDropboxReceiptPath(this.store, runMeta.run_id)
+                  : this.store.paths.receiptMd(taskId, runDirName),
               runMeta,
               reason: nudgeReason,
               mcpEnabled: caps.mcpInjection === true,
@@ -5486,7 +5584,7 @@ export class KilnOrchestrator {
     }
     const now = new Date().toISOString();
     this.store.sqlite.expireActiveLeaseByTask(taskId, now, "expired");
-    if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
+    if (!this.isRunStillCurrent(taskId, guard.runId, guard.contractVersion)) {
       this.syncCaffeinate();
       return true;
     }
@@ -5524,6 +5622,46 @@ export class KilnOrchestrator {
     return true;
   }
 
+  private async handleStageExitFailure(
+    taskId: string,
+    runDirName: string,
+    runMeta: RunMeta,
+    detail: string,
+    guard: ExpectedRunGuard,
+  ): Promise<void> {
+    if (isRateLimitErrorMessage(detail)) {
+      const now = new Date().toISOString();
+      writeFileAtomic(
+        path.join(this.store.paths.runDir(taskId, runDirName), "RATE_LIMITED"),
+        `${now}\n`,
+      );
+      this.store.sqlite.expireActiveLeaseByTask(taskId, now, "expired");
+      if (!this.isRunStillCurrent(taskId, guard.runId, guard.contractVersion)) {
+        this.syncCaffeinate();
+        return;
+      }
+      this.scheduler.markRateLimited(
+        { backendId: runMeta.backend_id, agent: runMeta.agent, model: runMeta.model },
+        this.rateLimitCooldownMs,
+      );
+      this.store.appendStateEvent(taskId, { type: "queued", at: now });
+      this.syncCaffeinate();
+      this.publishTaskUpdated(taskId, { status: "queued", stage: runMeta.stage });
+      void this.wake();
+      return;
+    }
+    if (this.transitionModelOrAuthConfigBlocked(taskId, runMeta, detail, guard)) {
+      return;
+    }
+    await this.applyStageFailure(
+      taskId,
+      runMeta.stage,
+      runMeta,
+      { kind: "runtime_error", message: detail },
+      guard,
+    );
+  }
+
   private async finalizeActiveRun(
     taskId: string,
     runDirName: string,
@@ -5531,233 +5669,207 @@ export class KilnOrchestrator {
     exitEvent: Extract<RunEvent, { kind: "exit" }> | null,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (this.stopped || signal?.aborted) {
-      this.syncCaffeinate();
-      return;
-    }
+    let parkedInWarmPool = false;
+    try {
+      if (this.stopped || signal?.aborted) {
+        this.syncCaffeinate();
+        return;
+      }
 
-    const card = this.store.readTaskCard(taskId);
-    const derived = deriveTaskStatus(card, this.store.readStateEvents(taskId));
+      const card = this.store.readTaskCard(taskId);
+      const derived = deriveTaskStatus(card, this.store.readStateEvents(taskId));
 
-    // Guard 1: task paused, cancelled, finished, contract bumped, or superseded by newer run.
-    if (
-      derived.status === "paused" ||
-      derived.status === "cancelled" ||
-      derived.status === "done" ||
-      derived.status === "external" ||
-      card.contract_version !== runMeta.contract_version
-    ) {
-      this.syncCaffeinate();
-      return;
-    }
+      if (
+        derived.status === "paused" ||
+        derived.status === "cancelled" ||
+        derived.status === "done" ||
+        derived.status === "external" ||
+        card.contract_version !== runMeta.contract_version
+      ) {
+        this.syncCaffeinate();
+        return;
+      }
 
-    // Guard 2: already moved to waiting via wb_ask_decision during this turn.
-    if (derived.status === "waiting" && this.pendingDecisions.get(taskId) !== null) {
-      const latestRunMeta =
-        readYamlOptional(this.store.paths.runYaml(taskId, runDirName), RunMetaSchema) ?? runMeta;
-      await parkWaitingRunSessionIfEligible({
-        store: this.store,
-        warmPool: this.warmPool,
-        agentCapabilitiesMap: this.agentCapabilitiesMap,
-        runRuntime: this.runRuntime,
-        getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
-        getWarmCacheTtlMs: () => this.getWarmCacheTtlMs(),
-        taskId,
-        card,
-        runMeta: latestRunMeta,
-        exitEvent,
-        backend: this.backendRegistry.get(latestRunMeta.backend_id),
-      });
-      this.syncCaffeinate();
-      return;
-    }
-
-    if (derived.status !== "running" || derived.activeRunId !== runMeta.run_id) {
-      this.syncCaffeinate();
-      return;
-    }
-
-    const guard: ExpectedRunGuard = {
-      runId: runMeta.run_id,
-      contractVersion: runMeta.contract_version,
-    };
-
-    if (exitEvent?.reason === "failed") {
-      const detail = exitEvent.detail ?? "run_failed";
-      if (isRateLimitErrorMessage(detail)) {
-        const now = new Date().toISOString();
-        writeFileAtomic(
-          path.join(this.store.paths.runDir(taskId, runDirName), "RATE_LIMITED"),
-          `${now}\n`,
-        );
-        this.store.sqlite.expireActiveLeaseByTask(taskId, now, "expired");
-        if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
-          this.syncCaffeinate();
-          return;
-        }
-        this.scheduler.markRateLimited(
-          {
-            backendId: runMeta.backend_id,
-            agent: runMeta.agent,
-            model: runMeta.model,
-          },
-          this.rateLimitCooldownMs,
-        );
-        this.store.appendStateEvent(taskId, {
-          type: "queued",
-          at: now,
+      if (derived.status === "waiting" && this.pendingDecisions.get(taskId) !== null) {
+        const latestRunMeta =
+          readYamlOptional(this.store.paths.runYaml(taskId, runDirName), RunMetaSchema) ?? runMeta;
+        await parkWaitingRunSessionIfEligible({
+          store: this.store,
+          warmPool: this.warmPool,
+          agentCapabilitiesMap: this.agentCapabilitiesMap,
+          runRuntime: this.runRuntime,
+          getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
+          getWarmCacheTtlMs: () => this.getWarmCacheTtlMs(),
+          taskId,
+          card,
+          runMeta: latestRunMeta,
+          exitEvent,
+          backend: this.backendRegistry.get(latestRunMeta.backend_id),
         });
         this.syncCaffeinate();
-        this.publishTaskUpdated(taskId, { status: "queued", stage: runMeta.stage });
-        void this.wake();
         return;
       }
 
-      if (this.transitionModelOrAuthConfigBlocked(taskId, runMeta, detail, guard)) {
+      if (derived.status !== "running" || derived.activeRunId !== runMeta.run_id) {
+        this.syncCaffeinate();
         return;
       }
 
-      await this.applyStageFailure(
-        taskId,
-        runMeta.stage,
-        runMeta,
-        { kind: "runtime_error", message: detail },
-        guard,
-      );
-      return;
-    }
+      const guard: ExpectedRunGuard = {
+        runId: runMeta.run_id,
+        contractVersion: runMeta.contract_version,
+      };
 
-    this.recentSpaceCompletedAtMs.set(card.space, Date.now());
-    const sessionKey = this.runRuntime.getSessionKey(runMeta.run_id);
-    const reuseCount = this.runRuntime.getReuseCount(runMeta.run_id) ?? 0;
-    const warmStepMeta = this.runRuntime.getWarmStepMeta(runMeta.run_id);
-    const lastContextPercent = this.runRuntime.getContextPercent(runMeta.run_id) ?? null;
-    this.runRuntime.clearWarmTracking(runMeta.run_id);
-
-    const latestRunMeta =
-      readYamlOptional(this.store.paths.runYaml(taskId, runDirName), RunMetaSchema) ?? runMeta;
-    const backendForRun = this.backendRegistry.get(latestRunMeta.backend_id);
-    const capsForRun =
-      this.agentCapabilitiesMap.get(latestRunMeta.agent) ??
-      (backendForRun
-        ? await backendForRun.capabilities(latestRunMeta.agent).catch(() => undefined)
-        : undefined);
-    let parkedInWarmPool = false;
-
-    const runStepNode = resolveWorkflowStepAt(
-      card,
-      warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null,
-      runMeta.stage,
-      card.track,
-    )?.node;
-    const runStaticContinuity =
-      latestRunMeta.session_continuity ??
-      resolveStageSessionContinuity({
-        stage: runMeta.stage,
-        node: runStepNode ?? null,
-        ...(latestRunMeta.escalated_from !== undefined
-          ? { escalatedFrom: latestRunMeta.escalated_from }
-          : {}),
-      });
-
-    if (
-      runStaticContinuity === "persistent" &&
-      exitEvent?.reason === "completed" &&
-      sessionKey !== undefined
-    ) {
-      const stageSlot = buildStageSessionSlotKey(
-        runMeta.stage,
-        runMeta.stage === "plan" || runMeta.stage === "advise"
-          ? null
-          : (warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null),
-      );
-      const cwd =
-        latestRunMeta.cwd ??
-        (card.workspace_mode === "git_worktree"
-          ? this.getGitWorktreeDir(taskId)
-          : this.store.paths.workspaceDir(taskId));
-      if (
-        backendForRun &&
-        capsForRun?.warmSessionReuse === true &&
-        reuseCount < WARM_MAX_CONSECUTIVE_REUSES &&
-        (lastContextPercent === null || lastContextPercent < WARM_CONTEXT_PERCENT_LIMIT)
-      ) {
-        this.warmPool.park(
-          {
-            taskId,
-            stageSlot,
-            sessionRef: latestRunMeta.session_ref,
-            sessionKey,
-            backend: backendForRun,
-            backendId: latestRunMeta.backend_id,
-            agent: latestRunMeta.agent,
-            model: latestRunMeta.model,
-            cwd,
-            rosterRoleId: latestRunMeta.roster_role,
-            contractVersion: latestRunMeta.contract_version,
-            stepIndex: warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null,
-            stepLabel: warmStepMeta?.stepLabel,
-            customInstructions: warmStepMeta?.customInstructions,
-            lastRunId: latestRunMeta.run_id,
-            reuseCount,
-            lastContextPercent,
-            lastUsedAtMs: Date.now(),
-          },
-          this.getWarmCacheTtlMs(),
-        );
-        parkedInWarmPool = true;
-      }
-    }
-
-    try {
-      if (exitEvent?.reason === "cancelled") {
-        await this.applyStageFailure(
+      if (exitEvent?.reason === "failed") {
+        await this.handleStageExitFailure(
           taskId,
-          runMeta.stage,
+          runDirName,
           runMeta,
-          {
-            kind: "runtime_error",
-            message: exitEvent.detail ?? "run_cancelled_unexpectedly",
-          },
+          exitEvent.detail ?? "run_failed",
           guard,
         );
         return;
       }
 
-      switch (runMeta.stage) {
-        case "plan":
-          await this.finalizePlanRun(taskId, runDirName, runMeta);
-          break;
-        case "research":
-          await this.finalizeResearchRun(taskId, runDirName, runMeta);
-          break;
-        case "implement":
-          await this.finalizeWorkerRun(taskId, runDirName, runMeta, exitEvent, signal);
-          break;
-        case "verify":
-          await this.finalizeVerifyAgentRun(taskId, runDirName, runMeta, exitEvent, signal);
-          break;
-        case "review":
-          await this.finalizeReviewerRun(taskId, runDirName, runMeta, exitEvent);
-          break;
-        case "accept":
-          await this.finalizeVerifierRun(taskId, runDirName, runMeta);
-          break;
-        case "triage":
-          await this.finalizeTriageRun(taskId, runDirName, runMeta);
-          break;
-        case "advise":
-          await this.finalizeAdvisorRun(taskId, runDirName, runMeta);
-          break;
-        case "deliver":
-          await this.finalizeDeliverAgentRun(taskId, runDirName, runMeta);
-          break;
-        default:
-          break;
+      this.recentSpaceCompletedAtMs.set(card.space, Date.now());
+      const sessionKey = this.runRuntime.getSessionKey(runMeta.run_id);
+      const reuseCount = this.runRuntime.getReuseCount(runMeta.run_id) ?? 0;
+      const warmStepMeta = this.runRuntime.getWarmStepMeta(runMeta.run_id);
+      const lastContextPercent = this.runRuntime.getContextPercent(runMeta.run_id) ?? null;
+      this.runRuntime.clearWarmTracking(runMeta.run_id);
+
+      const latestRunMeta =
+        readYamlOptional(this.store.paths.runYaml(taskId, runDirName), RunMetaSchema) ?? runMeta;
+      const backendForRun = this.backendRegistry.get(latestRunMeta.backend_id);
+      const capsForRun =
+        this.agentCapabilitiesMap.get(latestRunMeta.agent) ??
+        (backendForRun
+          ? await backendForRun.capabilities(latestRunMeta.agent).catch(() => undefined)
+          : undefined);
+
+      const runStepNode = resolveWorkflowStepAt(
+        card,
+        warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null,
+        runMeta.stage,
+        card.track,
+      )?.node;
+      const runStaticContinuity =
+        latestRunMeta.session_continuity ??
+        resolveStageSessionContinuity({
+          stage: runMeta.stage,
+          node: runStepNode ?? null,
+          ...(latestRunMeta.escalated_from !== undefined
+            ? { escalatedFrom: latestRunMeta.escalated_from }
+            : {}),
+        });
+
+      if (
+        runStaticContinuity === "persistent" &&
+        exitEvent?.reason === "completed" &&
+        sessionKey !== undefined
+      ) {
+        const stageSlot = buildStageSessionSlotKey(
+          runMeta.stage,
+          runMeta.stage === "plan" || runMeta.stage === "advise"
+            ? null
+            : (warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null),
+        );
+        const cwd =
+          latestRunMeta.cwd ??
+          (card.workspace_mode === "git_worktree"
+            ? this.getGitWorktreeDir(taskId)
+            : this.store.paths.workspaceDir(taskId));
+        if (
+          backendForRun &&
+          capsForRun?.warmSessionReuse === true &&
+          reuseCount < WARM_MAX_CONSECUTIVE_REUSES &&
+          (lastContextPercent === null || lastContextPercent < WARM_CONTEXT_PERCENT_LIMIT)
+        ) {
+          this.warmPool.park(
+            {
+              taskId,
+              stageSlot,
+              sessionRef: latestRunMeta.session_ref,
+              sessionKey,
+              backend: backendForRun,
+              backendId: latestRunMeta.backend_id,
+              agent: latestRunMeta.agent,
+              model: latestRunMeta.model,
+              cwd,
+              rosterRoleId: latestRunMeta.roster_role,
+              contractVersion: latestRunMeta.contract_version,
+              stepIndex: warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null,
+              stepLabel: warmStepMeta?.stepLabel,
+              customInstructions: warmStepMeta?.customInstructions,
+              lastRunId: latestRunMeta.run_id,
+              reuseCount,
+              lastContextPercent,
+              lastUsedAtMs: Date.now(),
+            },
+            this.getWarmCacheTtlMs(),
+          );
+          parkedInWarmPool = true;
+        }
+      }
+
+      try {
+        if (exitEvent?.reason === "cancelled") {
+          await this.applyStageFailure(
+            taskId,
+            runMeta.stage,
+            runMeta,
+            {
+              kind: "runtime_error",
+              message: exitEvent.detail ?? "run_cancelled_unexpectedly",
+            },
+            guard,
+          );
+          return;
+        }
+
+        switch (runMeta.stage) {
+          case "plan":
+            await this.finalizePlanRun(taskId, runDirName, runMeta);
+            break;
+          case "research":
+            await this.finalizeResearchRun(taskId, runDirName, runMeta);
+            break;
+          case "implement":
+            await this.finalizeWorkerRun(taskId, runDirName, runMeta, exitEvent, signal);
+            break;
+          case "verify":
+            await this.finalizeVerifyAgentRun(taskId, runDirName, runMeta, exitEvent, signal);
+            break;
+          case "review":
+            await this.finalizeReviewerRun(taskId, runDirName, runMeta, exitEvent);
+            break;
+          case "accept":
+            await this.finalizeVerifierRun(taskId, runDirName, runMeta);
+            break;
+          case "triage":
+            await this.finalizeTriageRun(taskId, runDirName, runMeta);
+            break;
+          case "advise":
+            await this.finalizeAdvisorRun(taskId, runDirName, runMeta);
+            break;
+          case "deliver":
+            await this.finalizeDeliverAgentRun(taskId, runDirName, runMeta);
+            break;
+          default:
+            break;
+        }
+      } finally {
+        if (!parkedInWarmPool && capsForRun?.warmSessionReuse === true && backendForRun) {
+          await backendForRun.cancel(latestRunMeta.session_ref).catch(() => {});
+        }
       }
     } finally {
-      if (!parkedInWarmPool && capsForRun?.warmSessionReuse === true && backendForRun) {
-        await backendForRun.cancel(latestRunMeta.session_ref).catch(() => {});
+      if (!parkedInWarmPool) {
+        if (runMeta.role === "verifier") {
+          cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(taskId, runDirName));
+        } else if (runMeta.role === "worker") {
+          cleanupWorkerDropboxReceipt(this.store, runMeta.run_id);
+        }
       }
     }
   }
@@ -5788,37 +5900,13 @@ export class KilnOrchestrator {
     runMeta: RunMeta,
     mcpEnabled: boolean,
   ): string | null {
-    if (mcpEnabled || (!isReadOnlyRole(runMeta.role) && runMeta.role !== "verifier")) {
-      return null;
-    }
-    const receiptKind = resolveReceiptKindForRole(runMeta.role);
-    if (receiptKind === null) {
-      return null;
-    }
-    const receiptPath = this.store.paths.receiptMd(taskId, runDirName);
-    if (fs.existsSync(receiptPath)) {
-      return null;
-    }
-
-    const eventsPath = this.store.paths.runEventsNdjson(taskId, runDirName);
-    const events = fs.existsSync(eventsPath) ? readNdjsonValidated(eventsPath, RunEventSchema) : [];
-    const turnTexts = buildAssistantTurnTexts(events);
-    for (let t = turnTexts.length - 1; t >= 0; t--) {
-      const candidates = extractCandidateReceiptMarkdowns(turnTexts[t]!);
-      for (let c = candidates.length - 1; c >= 0; c--) {
-        const candidate = candidates[c]!;
-        const parsed = parseAndValidateReceipt(receiptKind, candidate);
-        if (
-          parsed.ok &&
-          parsed.frontmatter.run_id === runMeta.run_id &&
-          parsed.frontmatter.contract_version === runMeta.contract_version
-        ) {
-          writeFileAtomic(receiptPath, `${candidate.trim()}\n`);
-          return `${candidate.trim()}\n`;
-        }
-      }
-    }
-    return null;
+    return materializeReadOnlyReceiptFromMessages(
+      this.store,
+      taskId,
+      runDirName,
+      runMeta,
+      mcpEnabled,
+    );
   }
 
   private async resolveMcpEnabledForRun(runMeta: RunMeta): Promise<boolean> {
@@ -5847,6 +5935,9 @@ export class KilnOrchestrator {
   ): Promise<
     { ok: true; rawReceipt: string } | { ok: false; reason: "missing" | "lease_expired" }
   > {
+    if (runMeta.role === "worker") {
+      syncWorkerDropboxReceipt(this.store, taskId, runDirName, runMeta.run_id);
+    }
     const receiptPath = this.store.paths.receiptMd(taskId, runDirName);
     let rawReceipt = readOptionalText(receiptPath);
     if (rawReceipt === null) {
@@ -6224,39 +6315,13 @@ export class KilnOrchestrator {
     currentRunId: string,
     currentReport: GateReport,
   ): number {
-    const currentFp = computeGateFailureFingerprint(currentReport);
-    if (!currentFp) {
-      return 0;
-    }
-    const runs = this.listCurrentSegmentRuns(taskId, card);
-    const currentIdx = runs.findIndex((r) => r.meta.run_id === currentRunId);
-    const slice = currentIdx >= 0 ? runs.slice(0, currentIdx + 1) : runs;
-
-    let count = 0;
-    for (let i = slice.length - 1; i >= 0; i--) {
-      const r = slice[i]!;
-      if (r.meta.run_id === currentRunId) {
-        count += 1;
-        continue;
-      }
-      if (r.meta.stage === "advise" || r.meta.stage === "triage") {
-        continue;
-      }
-      if (r.meta.stage === "implement") {
-        const prevGate = readYamlOptional(
-          this.store.paths.gateYaml(taskId, r.dirName),
-          GateReportSchema,
-        );
-        const prevFp = prevGate ? computeGateFailureFingerprint(prevGate) : null;
-        if (prevFp === currentFp) {
-          count += 1;
-          continue;
-        }
-        break;
-      }
-      break;
-    }
-    return count;
+    return countConsecutiveSameGateFailures({
+      store: this.store,
+      taskId,
+      segmentRuns: this.listCurrentSegmentRuns(taskId, card),
+      currentRunId,
+      currentReport,
+    });
   }
 
   private computeConsecutiveSameStageFailureCount(params: {
@@ -6267,66 +6332,16 @@ export class KilnOrchestrator {
     skipStages: ReadonlySet<StageId>;
     currentFp: string | null;
   }): number {
-    const { taskId, card, currentRunId, targetStage, skipStages, currentFp } = params;
-    if (!currentFp) return 0;
-    const runs = this.listCurrentSegmentRuns(taskId, card);
-    const currentIdx = runs.findIndex((r) => r.meta.run_id === currentRunId);
-    const slice = currentIdx >= 0 ? runs.slice(0, currentIdx + 1) : runs;
-    const currentStepIndex = currentIdx >= 0 ? runs[currentIdx]!.meta.step_index : undefined;
-
-    let count = 0;
-    for (let i = slice.length - 1; i >= 0; i--) {
-      const r = slice[i]!;
-      if (r.meta.run_id === currentRunId) {
-        count += 1;
-        continue;
-      }
-      if (r.meta.stage === "advise" || r.meta.stage === "triage") break;
-      if (skipStages.has(r.meta.stage)) continue;
-      if (r.meta.stage !== targetStage) break;
-      if (
-        currentStepIndex !== undefined &&
-        r.meta.step_index !== undefined &&
-        r.meta.step_index !== currentStepIndex
-      ) {
-        continue;
-      }
-      const raw = readOptionalText(this.store.paths.receiptMd(taskId, r.dirName));
-      if (!raw) continue;
-      let prevFp: string | null;
-      if (targetStage === "review") {
-        const parsed = parseAndValidateReceipt("reviewer", raw);
-        if (
-          !parsed.ok ||
-          parsed.frontmatter.run_id !== r.meta.run_id ||
-          parsed.frontmatter.contract_version !== card.contract_version
-        ) {
-          continue;
-        }
-        prevFp = computeReviewerFailureFingerprint(parsed.frontmatter, parsed.body);
-      } else {
-        const parsed = parseAndValidateReceipt("verifier", raw);
-        if (
-          !parsed.ok ||
-          parsed.frontmatter.run_id !== r.meta.run_id ||
-          parsed.frontmatter.contract_version !== card.contract_version
-        ) {
-          continue;
-        }
-        const report = readYamlOptional(
-          this.store.paths.runAcceptReportYaml(taskId, r.dirName),
-          AcceptVerificationReportSchema,
-        );
-        if (report && !report.gate_ok) continue;
-        prevFp = computeVerifierFailureFingerprint(parsed.frontmatter, parsed.body);
-      }
-      if (prevFp === currentFp) {
-        count += 1;
-        continue;
-      }
-      break;
-    }
-    return count;
+    return countConsecutiveSameStageFailures({
+      store: this.store,
+      taskId: params.taskId,
+      card: params.card,
+      segmentRuns: this.listCurrentSegmentRuns(params.taskId, params.card),
+      currentRunId: params.currentRunId,
+      targetStage: params.targetStage,
+      skipStages: params.skipStages,
+      currentFp: params.currentFp,
+    });
   }
 
   private computeConsecutiveSameReviewerFailureCount(
@@ -6567,8 +6582,7 @@ export class KilnOrchestrator {
       stage: nextStage,
       contractVersion: nextState.contractVersion,
     });
-    // Use void wake() so callers on KilnScheduler.onDispatch (e.g. handleBackendStartError,
-    // dispatchVerifyStage) never deadlock awaiting the currently executing scheduler tick.
+    // Fire-and-forget wake prevents deadlocking active scheduler tick.
     void this.wake();
     return true;
   }
@@ -8321,82 +8335,11 @@ export class KilnOrchestrator {
     card: TaskCard;
     runCwd?: string;
   }): Promise<{ command: string; exit_code: number | null; detail: string } | null> {
-    const { taskId, runDirName, card, runCwd } = params;
-    const acceptCmd = card.contract.accept_cmd?.trim();
-    if (acceptCmd) {
-      const cmdSyntaxErr = await detectShellSyntaxIssue(acceptCmd);
-      if (cmdSyntaxErr) {
-        return {
-          command: acceptCmd,
-          exit_code: 2,
-          detail: cmdSyntaxErr.slice(0, 600),
-        };
-      }
-      const cwd =
-        runCwd ||
-        (card.workspace_mode === "git_worktree"
-          ? this.getGitWorktreeDir(taskId)
-          : this.store.paths.workspaceDir(taskId));
-      if (fs.existsSync(cwd)) {
-        const res = await runIsolatedCommand(acceptCmd, { cwd, timeoutMs: 10_000 }).catch(
-          () => null,
-        );
-        if (res) {
-          const combined = (res.stderr || res.stdout).trim();
-          if (
-            res.exitCode === 126 ||
-            res.exitCode === 127 ||
-            isShellLaunchOrSyntaxFailure(res.exitCode, combined)
-          ) {
-            return {
-              command: acceptCmd,
-              exit_code: res.exitCode,
-              detail: (combined || `Command exited with code ${String(res.exitCode)}`).slice(
-                0,
-                600,
-              ),
-            };
-          }
-        }
-      }
-    }
-
-    // Only treat verifier session shell errors as command execution errors when the FINAL non-MCP tool failure itself is a shell launch/syntax error.
-    const eventsPath = this.store.paths.runEventsNdjson(taskId, runDirName);
-    const events = fs.existsSync(eventsPath) ? readNdjsonValidated(eventsPath, RunEventSchema) : [];
-    let lastNonMcpToolEnd: Extract<RunEvent, { kind: "tool" }> | null = null;
-    for (const ev of events) {
-      if (ev.kind === "tool" && ev.phase === "end" && !/(?:^|\.|__)(?:wb_|mcp)/i.test(ev.name)) {
-        lastNonMcpToolEnd = ev;
-      }
-    }
-
-    if (lastNonMcpToolEnd && lastNonMcpToolEnd.isError) {
-      if (
-        isShellLaunchOrSyntaxFailure(lastNonMcpToolEnd.exitCode, lastNonMcpToolEnd.detail ?? "")
-      ) {
-        return {
-          command: lastNonMcpToolEnd.target ?? lastNonMcpToolEnd.name,
-          exit_code: lastNonMcpToolEnd.exitCode ?? null,
-          detail: (lastNonMcpToolEnd.detail ?? "command execution error").slice(0, 600),
-        };
-      }
-      if (
-        lastNonMcpToolEnd.target &&
-        /sh|bash|zsh|cmd|exec|command/i.test(lastNonMcpToolEnd.name)
-      ) {
-        const syntaxErr = await detectShellSyntaxIssue(lastNonMcpToolEnd.target);
-        if (syntaxErr) {
-          return {
-            command: unwrapShellCommandInvocation(lastNonMcpToolEnd.target).slice(0, 300),
-            exit_code: lastNonMcpToolEnd.exitCode ?? 2,
-            detail: syntaxErr.slice(0, 600),
-          };
-        }
-      }
-    }
-
-    return null;
+    return await detectVerifierCommandExecutionError({
+      store: this.store,
+      getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
+      ...params,
+    });
   }
 
   private async finalizeVerifierRun(
@@ -8412,197 +8355,311 @@ export class KilnOrchestrator {
     const capturedAcceptEntry = this.activeAcceptEnvConfigs.get(taskId);
     this.activeAcceptEnvConfigs.delete(taskId);
 
-    if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
-      this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
-      this.syncCaffeinate();
-      return;
-    }
-
-    const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
-    const card = this.store.readTaskCard(taskId);
-    const acceptEntry = capturedAcceptEntry ?? this.resolveEffectiveAcceptEntry(card);
-    const inRunMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
-    const baselineCheck =
-      card.workspace_mode === "git_worktree"
-        ? await this.ensureAndCheckAcceptBaseline(card)
-        : { mutated: false, baseline: null, currentSignature: null };
-    const workspaceMutated = inRunMutated || baselineCheck.mutated;
-    const leaseExpired = !receiptLoad.ok && receiptLoad.reason === "lease_expired";
-
-    if (workspaceMutated && !leaseExpired) {
-      await this.blockVerifierWorkspaceMutation({
-        taskId,
-        card,
-        runId: runMeta.run_id,
-        runDirName,
-        acceptEntry,
-        baseline: baselineCheck.baseline,
-        envSnapshot,
-        guard,
-      });
-      return;
-    }
-
-    if (!receiptLoad.ok) {
-      if (receiptLoad.reason === "lease_expired") {
+    try {
+      if (!this.isRunStillCurrent(taskId, runMeta.run_id, runMeta.contract_version)) {
+        this.runRuntime.deleteAdvisorPreRunDirtySig(runMeta.run_id);
         this.syncCaffeinate();
         return;
       }
-      await this.applyStageFailure(
-        taskId,
-        "accept",
-        runMeta,
-        {
-          kind: "schema_invalid",
-          errors: ["Missing verifier RECEIPT.md"],
-        },
-        guard,
-      );
-      return;
-    }
 
-    const parsed = parseAndValidateReceipt("verifier", receiptLoad.rawReceipt);
-    if (!parsed.ok) {
-      await this.applyStageFailure(
-        taskId,
-        "accept",
-        runMeta,
-        {
-          kind: "schema_invalid",
-          errors: parsed.errors,
-        },
-        guard,
-      );
-      return;
-    }
+      const receiptLoad = await this.readReceiptAndCommitLease(taskId, runDirName, runMeta);
+      const card = this.store.readTaskCard(taskId);
+      const acceptEntry = capturedAcceptEntry ?? this.resolveEffectiveAcceptEntry(card);
+      const inRunMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
+      const baselineCheck =
+        card.workspace_mode === "git_worktree"
+          ? await this.ensureAndCheckAcceptBaseline(card)
+          : { mutated: false, baseline: null, currentSignature: null };
+      const workspaceMutated = inRunMutated || baselineCheck.mutated;
+      const leaseExpired = !receiptLoad.ok && receiptLoad.reason === "lease_expired";
 
-    if (
-      parsed.frontmatter.run_id !== runMeta.run_id ||
-      parsed.frontmatter.contract_version !== card.contract_version
-    ) {
-      await this.applyStageFailure(
-        taskId,
-        "accept",
-        runMeta,
-        {
-          kind: "schema_invalid",
-          errors: [
-            `Verifier receipt run_id/contract_version mismatch (${parsed.frontmatter.run_id}, v${parsed.frontmatter.contract_version})`,
-          ],
-        },
-        guard,
-      );
-      return;
-    }
+      if (workspaceMutated && !leaseExpired) {
+        await this.blockVerifierWorkspaceMutation({
+          taskId,
+          card,
+          runId: runMeta.run_id,
+          runDirName,
+          acceptEntry,
+          baseline: baselineCheck.baseline,
+          envSnapshot,
+          guard,
+        });
+        return;
+      }
 
-    const evidencePolicy =
-      card.contract.evidence_policy ?? this.store.readSpace(card.space)?.evidence_policy;
-    const acceptReport = validateVerifierEvidenceGate({
-      runId: runMeta.run_id,
-      contractVersion: card.contract_version,
-      runStartedAtIso: runMeta.started_at,
-      evidenceDir: this.store.paths.runEvidenceDir(taskId, runDirName),
-      acceptEntry,
-      ...(evidencePolicy !== undefined ? { evidencePolicy } : {}),
-      receipt: parsed.frontmatter,
-      workspaceMutated,
-      services: envSnapshot?.services ?? [],
-      traffic: envSnapshot?.traffic ?? {
-        observed: false,
-        total_requests: 0,
-        unique_paths: [],
-        error_responses: [],
-      },
-    });
-    writeYamlAtomic(
-      this.store.paths.runAcceptReportYaml(taskId, runDirName),
-      acceptReport,
-      AcceptVerificationReportSchema,
-    );
-
-    if (parsed.frontmatter.verdict === "pass") {
-      if (!acceptReport.gate_ok) {
-        const missingEvidencePaths = acceptReport.evidence_files
-          .filter((ev) => !ev.valid)
-          .map((ev) => `${ev.rel_path}${ev.error ? ` (${ev.error})` : ""}`);
-        const requireEvidenceGuidance =
-          missingEvidencePaths.length > 0 ||
-          acceptReport.rejection_reasons.includes("missing_visual_evidence") ||
-          acceptReport.rejection_reasons.includes("missing_evidence_artifacts");
+      if (!receiptLoad.ok) {
+        if (receiptLoad.reason === "lease_expired") {
+          this.syncCaffeinate();
+          return;
+        }
         await this.applyStageFailure(
           taskId,
           "accept",
           runMeta,
           {
             kind: "schema_invalid",
-            errors: acceptReport.rejection_reasons,
+            errors: ["Missing verifier RECEIPT.md"],
           },
           guard,
-          {
-            missingEvidencePaths,
-            ...(acceptReport.evidence_policy !== undefined
-              ? { evidencePolicy: acceptReport.evidence_policy }
-              : {}),
-            requireEvidenceGuidance,
-          },
         );
         return;
       }
-      const nextStep = nextWorkflowStepAfter(
-        card,
-        runMeta.step_index ?? null,
-        "accept",
-        card.track,
-      );
-      await this.advanceToNextStage(
-        taskId,
-        nextStep?.stage ?? "deliver",
-        guard,
-        nextStep?.stepIndex ?? null,
-      );
-    } else {
-      const cmdErr = await this.detectVerifierCommandExecutionError({
-        taskId,
-        runDirName,
-        card,
-        runCwd: runMeta.cwd,
-      });
-      if (cmdErr !== null) {
-        const blockedReport = AcceptVerificationReportSchema.parse({
-          ...acceptReport,
-          verdict: "blocked",
-          gate_ok: false,
-          rejection_reasons: Array.from(
-            new Set([...acceptReport.rejection_reasons, "accept_command_execution_error"]),
-          ),
-          command_error: cmdErr,
-        });
-        writeYamlAtomic(
-          this.store.paths.runAcceptReportYaml(taskId, runDirName),
-          blockedReport,
-          AcceptVerificationReportSchema,
+
+      const parsed = parseAndValidateReceipt("verifier", receiptLoad.rawReceipt);
+      if (!parsed.ok) {
+        await this.applyStageFailure(
+          taskId,
+          "accept",
+          runMeta,
+          {
+            kind: "schema_invalid",
+            errors: parsed.errors,
+          },
+          guard,
         );
+        return;
+      }
+
+      if (
+        parsed.frontmatter.run_id !== runMeta.run_id ||
+        parsed.frontmatter.contract_version !== card.contract_version
+      ) {
+        await this.applyStageFailure(
+          taskId,
+          "accept",
+          runMeta,
+          {
+            kind: "schema_invalid",
+            errors: [
+              `Verifier receipt run_id/contract_version mismatch (${parsed.frontmatter.run_id}, v${parsed.frontmatter.contract_version})`,
+            ],
+          },
+          guard,
+        );
+        return;
+      }
+
+      const evidencePolicy =
+        card.contract.evidence_policy ?? this.store.readSpace(card.space)?.evidence_policy;
+      const acceptReport = validateVerifierEvidenceGate({
+        runId: runMeta.run_id,
+        contractVersion: card.contract_version,
+        runStartedAtIso: runMeta.started_at,
+        evidenceDir: this.store.paths.runEvidenceDir(taskId, runDirName),
+        acceptEntry,
+        ...(evidencePolicy !== undefined ? { evidencePolicy } : {}),
+        receipt: parsed.frontmatter,
+        workspaceMutated,
+        services: envSnapshot?.services ?? [],
+        traffic: envSnapshot?.traffic ?? {
+          observed: false,
+          total_requests: 0,
+          unique_paths: [],
+          error_responses: [],
+        },
+      });
+      writeYamlAtomic(
+        this.store.paths.runAcceptReportYaml(taskId, runDirName),
+        acceptReport,
+        AcceptVerificationReportSchema,
+      );
+
+      if (parsed.frontmatter.verdict === "pass") {
+        if (!acceptReport.gate_ok) {
+          const missingEvidencePaths = acceptReport.evidence_files
+            .filter((ev) => !ev.valid)
+            .map((ev) => `${ev.rel_path}${ev.error ? ` (${ev.error})` : ""}`);
+          const requireEvidenceGuidance =
+            missingEvidencePaths.length > 0 ||
+            acceptReport.rejection_reasons.includes("missing_visual_evidence") ||
+            acceptReport.rejection_reasons.includes("missing_evidence_artifacts");
+          await this.applyStageFailure(
+            taskId,
+            "accept",
+            runMeta,
+            {
+              kind: "schema_invalid",
+              errors: acceptReport.rejection_reasons,
+            },
+            guard,
+            {
+              missingEvidencePaths,
+              ...(acceptReport.evidence_policy !== undefined
+                ? { evidencePolicy: acceptReport.evidence_policy }
+                : {}),
+              requireEvidenceGuidance,
+            },
+          );
+          return;
+        }
+        const nextStep = nextWorkflowStepAfter(
+          card,
+          runMeta.step_index ?? null,
+          "accept",
+          card.track,
+        );
+        await this.advanceToNextStage(
+          taskId,
+          nextStep?.stage ?? "deliver",
+          guard,
+          nextStep?.stepIndex ?? null,
+        );
+      } else {
+        const cmdErr = await this.detectVerifierCommandExecutionError({
+          taskId,
+          runDirName,
+          card,
+          runCwd: runMeta.cwd,
+        });
+        if (cmdErr !== null) {
+          const blockedReport = AcceptVerificationReportSchema.parse({
+            ...acceptReport,
+            verdict: "blocked",
+            gate_ok: false,
+            rejection_reasons: Array.from(
+              new Set([...acceptReport.rejection_reasons, "accept_command_execution_error"]),
+            ),
+            command_error: cmdErr,
+          });
+          writeYamlAtomic(
+            this.store.paths.runAcceptReportYaml(taskId, runDirName),
+            blockedReport,
+            AcceptVerificationReportSchema,
+          );
+          const pending = PendingDecisionSchema.parse({
+            id: `dec-${randomUUID().slice(0, 8)}`,
+            task_id: taskId,
+            run_id: runMeta.run_id,
+            contract_version: card.contract_version,
+            reason: "accept_command_execution_error",
+            category: "accept_command_error",
+            question: `真实验收阶段命令执行报错（未判定为业务产物失败），任务已停留在「真实验收」等待处理：\n- 命令：\`${cmdErr.command}\`\n- 退出码：${String(cmdErr.exit_code ?? "unknown")}\n- 输出：${cmdErr.detail}\n\n请确认是否直接在下方修正验收命令后重跑「真实验收」，或确认为代码问题再退回实施。`,
+            options: [
+              {
+                id: "opt-retry-accept",
+                label: "留在「真实验收」重跑（可同步修正验收命令）",
+                action: "resume",
+                target_stage: "accept",
+                recommended: true,
+              },
+              {
+                id: "opt-rework-impl",
+                label: "退回实施阶段修改代码",
+                action: "resume",
+                target_stage: "implement",
+                recommended: false,
+              },
+              {
+                id: "opt-cancel",
+                label: "取消任务",
+                action: "cancel",
+                recommended: false,
+              },
+            ],
+            created_at: new Date().toISOString(),
+          });
+          this.transitionTaskToWaiting(taskId, pending, guard);
+          return;
+        }
+        if (
+          Array.isArray(parsed.frontmatter.probe_files) &&
+          parsed.frontmatter.probe_files.length > 0
+        ) {
+          archiveVerifierProbes({
+            store: this.store,
+            taskId,
+            runDirName,
+            runId: runMeta.run_id,
+            contractVersion: card.contract_version,
+            runStartedAtIso: runMeta.started_at,
+            probeFiles: parsed.frontmatter.probe_files,
+          });
+        }
+        const { counters, triageAttempted } = this.computeStageCounters(
+          taskId,
+          card,
+          "accept",
+          runMeta.run_id,
+        );
+        const consecutiveSameFailureCount = this.computeConsecutiveSameVerifierFailureCount(
+          taskId,
+          card,
+          runMeta.run_id,
+          parsed.frontmatter,
+          parsed.body,
+        );
+        const acceptDecision = evaluateVerifierFailureOutcome(card, parsed.frontmatter, counters, {
+          triageAttempted,
+          consecutiveSameFailureCount,
+          advisorAvailable: this.isAdvisorConfigured(),
+        });
+
+        if (acceptDecision.action === "rework_implement") {
+          const restartIdx = this.resolveImplementReworkStepIndex(
+            taskId,
+            card,
+            findLoopRestartStepIndex(card, "implement", card.track, runMeta.step_index ?? null),
+            card.track,
+          );
+          await this.advanceToNextStage(taskId, "implement", guard, restartIdx);
+          return;
+        }
+
+        if (acceptDecision.action === "invoke_advisor") {
+          assertCanInvokeAdvisor("kernel");
+          const failureFp =
+            computeVerifierFailureFingerprint(parsed.frontmatter, parsed.body) ??
+            acceptDecision.reason;
+          const isRoundsExceeded = acceptDecision.reason === "accept_rounds_exceeded";
+          this.writeAdvisorRequest(taskId, {
+            schema_version: 1,
+            contract_version: card.contract_version,
+            trigger: "stuck_same_failure",
+            source_stage: "accept",
+            source_run_id: runMeta.run_id,
+            source_role: "verifier",
+            category: isRoundsExceeded ? "design_tradeoff" : "stuck_loop",
+            reason: acceptDecision.reason,
+            question: isRoundsExceeded
+              ? `任务 "${card.title}" 真实验收已达上限轮次仍未通过（${acceptDecision.reason}），请在不更改交付目标与 scope 的前提下裁决卡点并明确收敛方向。`
+              : `任务 "${card.title}" 真实验收连续 ${consecutiveSameFailureCount} 次因同类场景失败未能通过（${acceptDecision.reason}），请在不更改目标与 scope 的前提下裁决破局方向。`,
+            options: [],
+            failure_fingerprint: failureFp,
+            consecutive_failures: consecutiveSameFailureCount,
+            created_at: new Date().toISOString(),
+          });
+          await this.advanceToNextStage(taskId, "advise", guard);
+          return;
+        }
+
+        if (acceptDecision.action === "invoke_triage") {
+          if (this.isExplicitRosterRoleEnabled("triage")) {
+            await this.advanceToNextStage(taskId, "triage", guard);
+            return;
+          }
+        }
+
         const pending = PendingDecisionSchema.parse({
           id: `dec-${randomUUID().slice(0, 8)}`,
           task_id: taskId,
           run_id: runMeta.run_id,
           contract_version: card.contract_version,
-          reason: "accept_command_execution_error",
-          category: "accept_command_error",
-          question: `真实验收阶段命令执行报错（未判定为业务产物失败），任务已停留在「真实验收」等待处理：\n- 命令：\`${cmdErr.command}\`\n- 退出码：${String(cmdErr.exit_code ?? "unknown")}\n- 输出：${cmdErr.detail}\n\n请确认是否直接在下方修正验收命令后重跑「真实验收」，或确认为代码问题再退回实施。`,
+          reason: acceptDecision.reason,
+          category: "accept_escalation",
+          question: `任务 "${card.title}" 真实验收未通过且达到升级条件 (${acceptDecision.reason})，请拍板决定。`,
           options: [
             {
-              id: "opt-retry-accept",
-              label: "留在「真实验收」重跑（可同步修正验收命令）",
+              id: "opt-rework",
+              label: "退回实施继续修复",
               action: "resume",
-              target_stage: "accept",
+              target_stage: "implement",
               recommended: true,
             },
             {
-              id: "opt-rework-impl",
-              label: "退回实施阶段修改代码",
+              id: "opt-retry-accept",
+              label: "留在「真实验收」重跑",
               action: "resume",
-              target_stage: "implement",
+              target_stage: "accept",
               recommended: false,
             },
             {
@@ -8615,119 +8672,9 @@ export class KilnOrchestrator {
           created_at: new Date().toISOString(),
         });
         this.transitionTaskToWaiting(taskId, pending, guard);
-        return;
       }
-      if (
-        Array.isArray(parsed.frontmatter.probe_files) &&
-        parsed.frontmatter.probe_files.length > 0
-      ) {
-        archiveVerifierProbes({
-          store: this.store,
-          taskId,
-          runDirName,
-          runId: runMeta.run_id,
-          contractVersion: card.contract_version,
-          runStartedAtIso: runMeta.started_at,
-          probeFiles: parsed.frontmatter.probe_files,
-        });
-      }
-      const { counters, triageAttempted } = this.computeStageCounters(
-        taskId,
-        card,
-        "accept",
-        runMeta.run_id,
-      );
-      const consecutiveSameFailureCount = this.computeConsecutiveSameVerifierFailureCount(
-        taskId,
-        card,
-        runMeta.run_id,
-        parsed.frontmatter,
-        parsed.body,
-      );
-      const acceptDecision = evaluateVerifierFailureOutcome(card, parsed.frontmatter, counters, {
-        triageAttempted,
-        consecutiveSameFailureCount,
-        advisorAvailable: this.isAdvisorConfigured(),
-      });
-
-      if (acceptDecision.action === "rework_implement") {
-        const restartIdx = this.resolveImplementReworkStepIndex(
-          taskId,
-          card,
-          findLoopRestartStepIndex(card, "implement", card.track, runMeta.step_index ?? null),
-          card.track,
-        );
-        await this.advanceToNextStage(taskId, "implement", guard, restartIdx);
-        return;
-      }
-
-      if (acceptDecision.action === "invoke_advisor") {
-        assertCanInvokeAdvisor("kernel");
-        const failureFp =
-          computeVerifierFailureFingerprint(parsed.frontmatter, parsed.body) ??
-          acceptDecision.reason;
-        const isRoundsExceeded = acceptDecision.reason === "accept_rounds_exceeded";
-        this.writeAdvisorRequest(taskId, {
-          schema_version: 1,
-          contract_version: card.contract_version,
-          trigger: "stuck_same_failure",
-          source_stage: "accept",
-          source_run_id: runMeta.run_id,
-          source_role: "verifier",
-          category: isRoundsExceeded ? "design_tradeoff" : "stuck_loop",
-          reason: acceptDecision.reason,
-          question: isRoundsExceeded
-            ? `任务 "${card.title}" 真实验收已达上限轮次仍未通过（${acceptDecision.reason}），请在不更改交付目标与 scope 的前提下裁决卡点并明确收敛方向。`
-            : `任务 "${card.title}" 真实验收连续 ${consecutiveSameFailureCount} 次因同类场景失败未能通过（${acceptDecision.reason}），请在不更改目标与 scope 的前提下裁决破局方向。`,
-          options: [],
-          failure_fingerprint: failureFp,
-          consecutive_failures: consecutiveSameFailureCount,
-          created_at: new Date().toISOString(),
-        });
-        await this.advanceToNextStage(taskId, "advise", guard);
-        return;
-      }
-
-      if (acceptDecision.action === "invoke_triage") {
-        if (this.isExplicitRosterRoleEnabled("triage")) {
-          await this.advanceToNextStage(taskId, "triage", guard);
-          return;
-        }
-      }
-
-      const pending = PendingDecisionSchema.parse({
-        id: `dec-${randomUUID().slice(0, 8)}`,
-        task_id: taskId,
-        run_id: runMeta.run_id,
-        contract_version: card.contract_version,
-        reason: acceptDecision.reason,
-        category: "accept_escalation",
-        question: `任务 "${card.title}" 真实验收未通过且达到升级条件 (${acceptDecision.reason})，请拍板决定。`,
-        options: [
-          {
-            id: "opt-rework",
-            label: "退回实施继续修复",
-            action: "resume",
-            target_stage: "implement",
-            recommended: true,
-          },
-          {
-            id: "opt-retry-accept",
-            label: "留在「真实验收」重跑",
-            action: "resume",
-            target_stage: "accept",
-            recommended: false,
-          },
-          {
-            id: "opt-cancel",
-            label: "取消任务",
-            action: "cancel",
-            recommended: false,
-          },
-        ],
-        created_at: new Date().toISOString(),
-      });
-      this.transitionTaskToWaiting(taskId, pending, guard);
+    } finally {
+      cleanupVerifierBlackboxWorkspace(this.store.paths.runDir(taskId, runDirName));
     }
   }
 
@@ -9835,6 +9782,7 @@ export class KilnOrchestrator {
           card.workspace_mode === "git_worktree" ? this.getGitWorktreeDir(plan.taskId) : undefined;
         let acceptCwd = this.store.paths.taskDir(plan.taskId);
         let changedPaths: string[] = [];
+        let subtaskBaseRef: string | undefined;
 
         if (card.workspace_mode === "scratch_dir") {
           const parentWsDir = this.store.paths.workspaceDir(plan.taskId);
@@ -9856,6 +9804,7 @@ export class KilnOrchestrator {
         } else if (worktreePath && fs.existsSync(worktreePath)) {
           acceptCwd = worktreePath;
           const baseRef = activeSubtaskBarrier.base_ref_sha ?? space?.default_branch ?? "main";
+          subtaskBaseRef = baseRef;
           const gitChanges = await inspectGitWorktreeChanges(worktreePath, baseRef);
           changedPaths = gitChanges.changedPaths;
         }
@@ -9904,6 +9853,9 @@ export class KilnOrchestrator {
           acceptCwd,
           acceptDurationMs: Date.now() - startedMs,
           escalatedToL2,
+          ...(card.contract.invariants && subtaskBaseRef
+            ? { invariants: card.contract.invariants, inputRef: subtaskBaseRef, changedPaths }
+            : {}),
           signal,
         });
         if (
@@ -9984,6 +9936,9 @@ export class KilnOrchestrator {
             outOfScopePaths: scopeCheck.outOfScopePaths,
             acceptExitCode,
             probesOk,
+            ...(gateReport.invariants_ok !== undefined
+              ? { invariantsOk: gateReport.invariants_ok }
+              : {}),
             tailSnippet,
           }),
           options: [

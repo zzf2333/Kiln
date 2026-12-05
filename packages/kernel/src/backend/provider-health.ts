@@ -23,28 +23,49 @@ export interface ProviderAvailabilityState {
  * 3) local Kiln window token & USD aggregation.
  */
 export class ProviderHealthTracker {
+  private readonly defaultCooldownMs: number;
   private readonly cooldowns = new Map<string, { untilMs: number; detail?: string }>();
   private readonly nativeQuotas = new Map<string, ProviderNativeQuota | null>();
   private readonly availability = new Map<string, ProviderAvailabilityState>();
 
+  constructor(options?: { defaultCooldownMs?: number }) {
+    const ms = options?.defaultCooldownMs;
+    this.defaultCooldownMs =
+      ms !== undefined && Number.isFinite(ms) && ms >= 0
+        ? Math.round(ms)
+        : DEFAULT_COOLDOWN_SEC * 1000;
+  }
+
   recordRateLimit(
     providerId: string,
-    opts?: { retryAfterSec?: number; until?: string; detail?: string; nowMs?: number },
+    opts?: {
+      retryAfterSec?: number;
+      defaultCooldownMs?: number;
+      until?: string;
+      detail?: string;
+      nowMs?: number;
+    },
   ): string {
     const nowMs = opts?.nowMs ?? Date.now();
+    const fallbackMs =
+      opts?.defaultCooldownMs !== undefined &&
+      Number.isFinite(opts.defaultCooldownMs) &&
+      opts.defaultCooldownMs >= 0
+        ? Math.round(opts.defaultCooldownMs)
+        : this.defaultCooldownMs;
     let untilMs: number;
 
     if (opts?.until) {
       const parsed = Date.parse(opts.until);
-      untilMs = Number.isFinite(parsed) ? parsed : nowMs + DEFAULT_COOLDOWN_SEC * 1000;
+      untilMs = Number.isFinite(parsed) ? parsed : nowMs + fallbackMs;
+    } else if (
+      opts?.retryAfterSec !== undefined &&
+      Number.isFinite(opts.retryAfterSec) &&
+      opts.retryAfterSec > 0
+    ) {
+      untilMs = nowMs + Math.round(opts.retryAfterSec * 1000);
     } else {
-      const sec =
-        opts?.retryAfterSec !== undefined &&
-        Number.isFinite(opts.retryAfterSec) &&
-        opts.retryAfterSec > 0
-          ? opts.retryAfterSec
-          : DEFAULT_COOLDOWN_SEC;
-      untilMs = nowMs + Math.round(sec * 1000);
+      untilMs = nowMs + fallbackMs;
     }
 
     const existing = this.cooldowns.get(providerId);

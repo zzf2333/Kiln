@@ -323,11 +323,12 @@ export interface GateReportPassFields {
   scope_ok: boolean;
   artifacts_ok?: boolean;
   probes_ok?: boolean;
+  invariants_ok?: boolean;
   accept_exit_code: number;
 }
 
 /**
- * Returns true iff a GateReport satisfies schema, scope, artifacts, frozen probes, and accept_cmd exit 0.
+ * Returns true iff a GateReport satisfies schema, scope, artifacts, frozen probes, invariants, and accept_cmd exit 0.
  */
 export function isGateReportPassed(gate: GateReportPassFields): boolean {
   return (
@@ -335,6 +336,7 @@ export function isGateReportPassed(gate: GateReportPassFields): boolean {
     gate.scope_ok &&
     gate.artifacts_ok !== false &&
     gate.probes_ok !== false &&
+    gate.invariants_ok !== false &&
     gate.accept_exit_code === 0
   );
 }

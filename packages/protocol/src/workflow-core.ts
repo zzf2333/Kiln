@@ -86,6 +86,7 @@ export interface WorkflowLoopNode {
   kind: "loop";
   max_rounds: number;
   stuck_threshold: number;
+  parallel_verify?: boolean;
   steps: WorkflowAtomicNode[];
 }
 
@@ -128,6 +129,7 @@ export interface WorkflowPresetOptions {
   hasDeliverCmd?: boolean;
   maxRounds?: number;
   stuckThreshold?: number;
+  parallelVerify?: boolean;
 }
 
 export interface ComposableWorkflowOptions {
@@ -144,6 +146,7 @@ export interface ComposableWorkflowOptions {
   hasDeliverCmd: boolean;
   maxRounds?: number;
   stuckThreshold?: number;
+  parallelVerify?: boolean;
 }
 
 const EXPECTED_ROLE_BY_STAGE: Readonly<Record<WorkflowAgentStage, WorkflowAgentRole>> = {
@@ -259,10 +262,7 @@ export function ensureWorkflowAcceptStep(bp: WorkflowBlueprint): WorkflowBluepri
   return { ...bp, steps };
 }
 
-/**
- * Ensures any `implement` node is covered by a subsequent deterministic `verify` gate
- * before leaving a loop or reaching review/accept/deliver stages.
- */
+/** Normalizes blueprint so every implement node is covered by a downstream verify gate. */
 export function normalizeWorkflowBlueprintSafety(blueprint: WorkflowBlueprint): WorkflowBlueprint {
   const flat = flattenWorkflowSteps(blueprint);
   const checkMode: "full" | "staged_only" = flat.some(
@@ -331,11 +331,7 @@ export function normalizeWorkflowBlueprintSafety(blueprint: WorkflowBlueprint): 
   };
 }
 
-/**
- * Builds a validated composable `WorkflowBlueprint` from high-level step toggles.
- * Automatically inserts a pre-delivery `approval` gate when high-risk `command` actions
- * (`apply_staged` or `run_deliver_cmd`) are active so blueprint invariants always hold.
- */
+/** Builds a validated composable WorkflowBlueprint from UI toggles. */
 export function buildCustomWorkflow(options: ComposableWorkflowOptions): WorkflowBlueprint {
   const steps: WorkflowStep[] = [];
   const hostTwoPhase = options.hostTwoPhase;
@@ -405,6 +401,7 @@ export function buildCustomWorkflow(options: ComposableWorkflowOptions): Workflo
       kind: "loop",
       max_rounds: maxRounds,
       stuck_threshold: stuckThreshold,
+      ...(options.parallelVerify && acceptInLoop ? { parallel_verify: true } : {}),
       steps: [implNode, gateNode, ...(acceptInLoop ? [acceptVerifier] : []), reviewNode],
     });
   } else {
@@ -505,6 +502,7 @@ export function buildWorkflowPreset(
         hasDeliverCmd: options.hasDeliverCmd ?? false,
         maxRounds: options.maxRounds ?? 3,
         stuckThreshold: options.stuckThreshold ?? 2,
+        parallelVerify: options.parallelVerify ?? true,
       });
     case "full_delivery":
       return buildCustomWorkflow({
@@ -520,6 +518,7 @@ export function buildWorkflowPreset(
         hasDeliverCmd: options.hasDeliverCmd ?? false,
         maxRounds: options.maxRounds ?? 3,
         stuckThreshold: options.stuckThreshold ?? 2,
+        parallelVerify: options.parallelVerify ?? true,
       });
   }
 }
@@ -541,10 +540,7 @@ export function flattenWorkflowSteps(blueprint: WorkflowBlueprint): WorkflowAtom
   return flat;
 }
 
-/**
- * Returns true only when `blueprint` satisfies all four invariants required for `host_scoped`
- * two-phase execution (`dry_run_only` + `staged_only` + `apply_staged` + `final_accept_gate`).
- */
+/** True iff blueprint satisfies all 4 invariants for host_scoped two-phase execution. */
 export function hasCompleteHostTwoPhaseWorkflow(blueprint: WorkflowBlueprint): boolean {
   const flat = flattenWorkflowSteps(blueprint);
   const implNodes = flat.filter(
@@ -600,14 +596,15 @@ export function extractWorkflowToggles(blueprint: WorkflowBlueprint): Composable
       ? {
           maxRounds: loopNode.max_rounds,
           stuckThreshold: loopNode.stuck_threshold,
+          ...(loopNode.parallel_verify !== undefined
+            ? { parallelVerify: loopNode.parallel_verify }
+            : {}),
         }
       : {}),
   };
 }
 
-/**
- * Enforces structural & safety invariants on a composable workflow blueprint without Zod.
- */
+/** Enforces structural invariants on a composable workflow blueprint. */
 export function validateWorkflowBlueprint(
   blueprint: WorkflowBlueprint,
 ): { ok: true } | { ok: false; errors: string[] } {
@@ -645,6 +642,24 @@ export function validateWorkflowBlueprint(
         }
         if (!loopHasImplement) {
           errors.push(`loop at steps[${i}] must contain an implement stage agent node`);
+        }
+        if (step.parallel_verify) {
+          const ok = step.steps.some((n, k) => {
+            const b = step.steps[k + 1];
+            return (
+              n.kind === "agent" &&
+              n.stage === "accept" &&
+              n.role === "verifier" &&
+              b?.kind === "agent" &&
+              b.stage === "review" &&
+              b.role === "reviewer"
+            );
+          });
+          if (!ok) {
+            errors.push(
+              `loop.parallel_verify at steps[${i}] requires accept(verifier)->review(reviewer)`,
+            );
+          }
         }
       }
     }
@@ -1000,11 +1015,7 @@ export function nextWorkflowStepAfter(
   };
 }
 
-/**
- * Finds the step index to restart at when looping back (e.g. review -> implement),
- * scoped to the active execution segment (after the latest preceding `plan`/`research` node
- * up to `fromStepIndex`) so multi-segment patched workflows never jump back into historical prefixes.
- */
+/** Resolves restart step index within active execution segment. */
 export function findLoopRestartStepIndex(
   card: WorkflowCardLike,
   targetStage: StageId,
@@ -1326,26 +1337,6 @@ export function validateSplitCardsDag(
   }
 
   return { ok: true, order };
-}
-
-export type TaskAcceptanceMode = "none" | "human_approval" | "agent_verifier";
-
-/**
- * Classifies how independent acceptance is configured for a task or frozen blueprint:
- * Agent verifier (`agent_verifier`), human approval gate (`human_approval`), or disabled (`none`).
- */
-export function describeTaskAcceptanceMode(input: {
-  track?: Track;
-  human_accept?: boolean;
-  workflow?: WorkflowBlueprint;
-}): TaskAcceptanceMode {
-  if (input.workflow !== undefined) {
-    const flat = flattenWorkflowSteps(input.workflow);
-    if (flat.some((s) => s.kind === "agent" && s.stage === "accept")) return "agent_verifier";
-    if (flat.some((s) => s.kind === "approval" && s.stage === "accept")) return "human_approval";
-    return "none";
-  }
-  return input.human_accept ? "human_approval" : "none";
 }
 
 export * from "./workflow-continuity.js";

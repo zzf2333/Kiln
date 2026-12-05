@@ -998,7 +998,10 @@ export function buildRunOverviewSummary(input: BuildRunOverviewInput): {
   const runUsage = computeUsageSnapshot(runUsageRows, pricing);
   const gatePassed = gate ? isGateReportPassed(gate) : null;
   const exitEv = [...events].reverse().find((e) => e.kind === "exit");
-  const isActive = taskStatus === "running" && meta !== null && meta.run_id === activeRunId;
+  const isActive =
+    taskStatus === "running" &&
+    meta !== null &&
+    (meta.run_id === activeRunId || (!exitEv && !receipt && !gate));
 
   let outputVerdict = "完成";
   let outputSummary = "";
@@ -1056,16 +1059,19 @@ export function buildRunOverviewSummary(input: BuildRunOverviewInput): {
 
   if (gate && !gatePassed) {
     outputVerdict = "退回";
-    const gateNote = !gate.schema_ok
+    const g = gate;
+    const gn = !g.schema_ok
       ? "回执 Schema/租约未过"
-      : !gate.scope_ok
-        ? `越界路径 ${gate.out_of_scope_paths.length} 项`
-        : gate.artifacts_ok === false
+      : !g.scope_ok
+        ? `越界路径 ${g.out_of_scope_paths.length} 项`
+        : g.artifacts_ok === false
           ? "缺失预期产出物"
-          : gate.probes_ok === false
+          : g.probes_ok === false
             ? "冻结探针未通过"
-            : `验收命令 exit ${gate.accept_exit_code}`;
-    outputSummary = outputSummary ? `${gateNote} · ${outputSummary}` : gateNote;
+            : g.invariants_ok === false
+              ? "契约不变量未通过"
+              : `验收命令 exit ${g.accept_exit_code}`;
+    outputSummary = outputSummary ? `${gn} · ${outputSummary}` : gn;
   } else if (gatePassed === true && outputVerdict === "完成") {
     outputVerdict = "通过";
   }
@@ -1098,7 +1104,7 @@ export function buildRunOverviewSummary(input: BuildRunOverviewInput): {
       : []),
     ...(gate
       ? [
-          `门禁校验: schema=${gate.schema_ok ? "通过" : "失败"}, scope=${gate.scope_ok ? "通过" : "越界"}, frozen=${gate.frozen_files_changed.length === 0 ? "未触碰" : "触发改动"}, accept=${gate.accept_exit_code}${gate.probes_ok === false ? ", probes=未通过" : ""}`,
+          `门禁校验: schema=${gate.schema_ok ? "通过" : "失败"}, scope=${gate.scope_ok ? "通过" : "越界"}, frozen=${gate.frozen_files_changed.length === 0 ? "未触碰" : "触发改动"}, accept=${gate.accept_exit_code}${gate.probes_ok === false ? ", probes=未通过" : ""}${gate.invariants_ok === false ? ", invariants=未通过" : ""}`,
         ]
       : []),
   ].slice(0, 5);
@@ -1117,7 +1123,10 @@ export function buildRunOverviewSummary(input: BuildRunOverviewInput): {
       scope_ok: gate ? gate.scope_ok : true,
       frozen_ok: gate ? gate.frozen_files_changed.length === 0 : true,
       accept_ok: gate
-        ? gate.accept_exit_code === 0 && gate.probes_ok !== false
+        ? !gate.accept_exit_code &&
+          gate.artifacts_ok !== false &&
+          gate.probes_ok !== false &&
+          gate.invariants_ok !== false
         : !nonPassingWithoutGate,
     },
   });

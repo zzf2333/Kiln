@@ -438,11 +438,12 @@ export async function interruptActiveRunForSteer(
         });
 
     let readOnlyMutated = softRes.readOnlyMutated;
+    const checkSteerReadOnly = effectiveStage !== "accept" || inFlightRunId !== undefined;
     if (!softRes.parked && !readOnlyMutated) {
       await ctx.abortActiveRun(taskId, {
-        preserveReadOnlySignature: effectiveRunId !== undefined && effectiveStage !== "accept",
+        preserveReadOnlySignature: effectiveRunId !== undefined && checkSteerReadOnly,
       });
-      if (effectiveRunId !== undefined && effectiveStage !== "accept") {
+      if (effectiveRunId !== undefined && checkSteerReadOnly) {
         const card = ctx.store.readTaskCard(taskId);
         readOnlyMutated = await ctx
           .checkReadOnlyWorkspaceMutated(card, effectiveRunId)

@@ -80,6 +80,7 @@ export const WorkflowLoopNodeSchema = z.object({
   kind: z.literal("loop"),
   max_rounds: z.number().int().min(1).max(10),
   stuck_threshold: z.number().int().min(1).max(5),
+  parallel_verify: z.boolean().optional(),
   steps: z.array(WorkflowAtomicNodeSchema).min(1),
 });
 

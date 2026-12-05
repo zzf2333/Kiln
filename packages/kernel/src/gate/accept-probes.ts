@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   GateReportSchema,
   SHA256_HEX_RE,
+  type ContractInvariants,
   type GateProbeResult,
   type GateReport,
   type WorkspaceMode,
@@ -17,6 +18,7 @@ import {
 } from "../store/fs-atomic.js";
 import type { KilnStore } from "../store/kiln-store.js";
 import { runIsolatedExecFile } from "./command-runner.js";
+import { evaluateContractInvariants } from "./contract-invariants.js";
 
 const MAX_PROBE_FILE_BYTES = 256 * 1024;
 const MAX_FROZEN_PROBES = 12;
@@ -497,6 +499,9 @@ export async function evaluateSubtaskVerifyGate(input: {
   acceptCwd: string | undefined;
   acceptDurationMs: number;
   escalatedToL2: boolean;
+  invariants?: ContractInvariants;
+  inputRef?: string;
+  changedPaths?: readonly string[];
   signal?: AbortSignal;
 }): Promise<{
   probesOk: boolean | undefined;
@@ -511,6 +516,23 @@ export async function evaluateSubtaskVerifyGate(input: {
     probeCwd: input.workspaceMode === "host_scoped" ? undefined : input.acceptCwd,
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
   });
+  let invariantsOk: boolean | undefined;
+  let invariantFailures: string[] | undefined;
+  if (
+    input.workspaceMode === "git_worktree" &&
+    input.invariants &&
+    input.acceptCwd &&
+    input.inputRef
+  ) {
+    const inv = await evaluateContractInvariants({
+      worktreePath: input.acceptCwd,
+      inputRef: input.inputRef,
+      changedPaths: input.changedPaths ?? [],
+      invariants: input.invariants,
+    });
+    invariantsOk = inv.invariantsOk;
+    if (inv.failures.length > 0) invariantFailures = inv.failures;
+  }
   const gateReport = GateReportSchema.parse({
     schema_version: 1,
     run_id: input.runId,
@@ -523,6 +545,8 @@ export async function evaluateSubtaskVerifyGate(input: {
     accept_exit_code: input.acceptExitCode,
     ...(probesOk !== undefined ? { probes_ok: probesOk } : {}),
     ...(probeResults !== undefined ? { probe_results: probeResults } : {}),
+    ...(invariantsOk !== undefined ? { invariants_ok: invariantsOk } : {}),
+    ...(invariantFailures !== undefined ? { invariant_failures: invariantFailures } : {}),
     accept_duration_ms: Math.max(0, input.acceptDurationMs),
     escalated_to_l2: input.escalatedToL2,
     checked_at: new Date().toISOString(),

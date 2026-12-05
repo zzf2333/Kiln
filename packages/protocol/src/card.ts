@@ -257,6 +257,13 @@ export const AcceptEntryConfigSchema = z
   });
 export type AcceptEntryConfig = z.infer<typeof AcceptEntryConfigSchema>;
 
+export const ContractInvariantsSchema = z.object({
+  max_src_net_loc_delta: z.number().int().optional(),
+  forbid_new_dependencies: z.boolean().optional(),
+  forbid_vacuous_tests: z.boolean().optional(),
+});
+export type ContractInvariants = z.infer<typeof ContractInvariantsSchema>;
+
 export const CardContractSchema = z.object({
   goal: z.string().min(1),
   end: z.string().min(1),
@@ -264,6 +271,7 @@ export const CardContractSchema = z.object({
   accept_files_hash: z.string().min(1),
   scope: z.array(z.string().min(1)),
   non_goals: z.array(z.string().min(1)).optional(),
+  invariants: ContractInvariantsSchema.optional(),
   accept_entry: AcceptEntryConfigSchema.optional(),
   evidence_policy: AcceptEvidencePolicySchema.optional(),
   deliver: DeliverConfigSchema,
@@ -477,6 +485,8 @@ export const GateReportSchema = z.object({
   accept_output: z.string().optional(),
   probes_ok: z.boolean().optional(),
   probe_results: z.array(GateProbeResultSchema).optional(),
+  invariants_ok: z.boolean().optional(),
+  invariant_failures: z.array(z.string()).optional(),
   escalated_to_l2: z.boolean(),
   checked_at: z.string().min(1),
 });

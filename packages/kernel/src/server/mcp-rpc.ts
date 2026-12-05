@@ -760,20 +760,23 @@ export class McpRpcServer {
     WbGetContextInputSchema.parse(rawBody);
     const effectiveRunId = this.resolveEffectiveRunId(claims);
     const card = this.requireCard(claims.taskId);
-    const brief = readOptionalText(this.store.paths.briefMd(claims.taskId)) ?? "";
-    const research = readOptionalText(this.store.paths.researchMd(claims.taskId)) ?? "";
-    const plan = readOptionalText(this.store.paths.planMd(claims.taskId)) ?? "";
-    const stateEvents = this.store.readStateEvents(claims.taskId);
+    const tid = claims.taskId;
+    const s = this.store;
+    const hidePlan = claims.role === "verifier";
+    const brief = readOptionalText(s.paths.briefMd(tid)) ?? "";
+    const research = hidePlan ? "" : (readOptionalText(s.paths.researchMd(tid)) ?? "");
+    const plan = hidePlan ? "" : (readOptionalText(s.paths.planMd(tid)) ?? "");
+    const stateEvents = s.readStateEvents(tid);
     const derived = deriveTaskStatus(card, stateEvents);
-    const taskIndex = this.store.getTaskIndex(claims.taskId);
-    const spaceConfig = this.store.readSpace(card.space);
-    const matchedRun = findRunByRunId(this.store, claims.taskId, effectiveRunId);
-    const activeLease = this.store.getStageLease(claims.taskId);
-    const pendingDecision = this.pendingDecisions.get(claims.taskId);
+    const taskIndex = s.getTaskIndex(tid);
+    const spaceConfig = s.readSpace(card.space);
+    const matchedRun = findRunByRunId(s, tid, effectiveRunId);
+    const activeLease = s.getStageLease(tid);
+    const pendingDecision = this.pendingDecisions.get(tid);
 
     return {
       ok: true,
-      taskId: claims.taskId,
+      taskId: tid,
       runId: effectiveRunId,
       role: claims.role,
       tokenContractVersion: claims.contractVersion,

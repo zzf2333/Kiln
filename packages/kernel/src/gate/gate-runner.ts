@@ -12,6 +12,7 @@ import type { KilnStore } from "../store/kiln-store.js";
 import { assertSafeSegment } from "../store/paths.js";
 import { runFrozenProbesIfAcceptPassed } from "./accept-probes.js";
 import { runIsolatedCommand, type IsolatedCommandResult } from "./command-runner.js";
+import { evaluateContractInvariants } from "./contract-invariants.js";
 import { inspectGitWorktreeChanges } from "./git-worktree.js";
 import {
   isHostTargetWithinScope,
@@ -335,6 +336,8 @@ export async function runVerificationGate(
   let scopeOk = false;
   let outOfScopePaths: string[] = [];
   let frozenFilesChanged: string[] = [];
+  let invariantsOk: boolean | undefined;
+  let invariantFailures: string[] | undefined;
   let commandResult: IsolatedCommandResult | null = null;
   let scratchResult: VerifyScratchWorkspaceResult | undefined;
   let stagedOnlySkipped = false;
@@ -365,6 +368,19 @@ export async function runVerificationGate(
         baselineSnapshot: input.baselineSnapshot,
       });
       frozenFilesChanged = frozenCheck.frozenFilesChanged;
+    }
+
+    if (card.contract.invariants) {
+      const invRes = await evaluateContractInvariants({
+        worktreePath: input.worktreePath,
+        inputRef: authoritativeInputRef,
+        changedPaths: gitChanges.changedPaths,
+        invariants: card.contract.invariants,
+      });
+      invariantsOk = invRes.invariantsOk;
+      if (invRes.failures.length > 0) {
+        invariantFailures = invRes.failures;
+      }
     }
 
     commandResult = await runIsolatedCommand(card.contract.accept_cmd, {
@@ -524,6 +540,8 @@ export async function runVerificationGate(
     ...(acceptOutput !== undefined ? { accept_output: acceptOutput } : {}),
     ...(probesOk !== undefined ? { probes_ok: probesOk } : {}),
     ...(probeResults !== undefined ? { probe_results: probeResults } : {}),
+    ...(invariantsOk !== undefined ? { invariants_ok: invariantsOk } : {}),
+    ...(invariantFailures !== undefined ? { invariant_failures: invariantFailures } : {}),
     escalated_to_l2: escalatedToL2,
     checked_at: checkedAt,
   });
@@ -537,6 +555,7 @@ export async function runVerificationGate(
     report.artifacts_ok &&
     acceptCmdPassed &&
     probesOk !== false &&
+    invariantsOk !== false &&
     receiptFrontmatter.outcome === "completed";
 
   return {

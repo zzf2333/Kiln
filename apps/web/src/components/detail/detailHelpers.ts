@@ -172,8 +172,8 @@ export function normalizeTaskRuns(detail: TaskDetailResponse, nowMs: number): No
     const isActiveRun =
       r.status === "active" ||
       (taskState.status === "running" &&
-        r.meta?.run_id !== undefined &&
-        r.meta.run_id === taskState.activeRunId);
+        ((r.meta?.run_id !== undefined && r.meta.run_id === taskState.activeRunId) ||
+          (exitEvent === undefined && r.receipt === null && r.gate === null)));
 
     let endMs: number | null = null;
     if (!isActiveRun) {

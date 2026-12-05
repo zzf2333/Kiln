@@ -1,5 +1,6 @@
 import {
   getWorkflowLoopPolicy,
+  isGateReportPassed,
   type AdvisorReceiptFrontmatter,
   type CardLimits,
   type GateReport,
@@ -516,12 +517,8 @@ export function evaluateWorkerStageOutcome(
 
   const artifactsOk = gateReport.artifacts_ok !== false;
   const probesOk = gateReport.probes_ok !== false;
-  const gatePassed =
-    gateReport.schema_ok &&
-    gateReport.scope_ok &&
-    artifactsOk &&
-    gateReport.accept_exit_code === 0 &&
-    probesOk;
+  const invariantsOk = gateReport.invariants_ok !== false;
+  const gatePassed = isGateReportPassed(gateReport);
 
   if (receipt.outcome === "need_decision") {
     const escalateMeta = escalateReason !== undefined ? { escalateReason } : {};
@@ -559,14 +556,16 @@ export function evaluateWorkerStageOutcome(
         ? `gate_scope_violation: ${gateReport.out_of_scope_paths.join(", ") || "out of scope"}`
         : !artifactsOk
           ? "gate_artifacts_failed"
-          : !probesOk
-            ? `gate_frozen_probes_failed (${
-                (gateReport.probe_results ?? [])
-                  .filter((p) => p.exit_code !== 0 || p.timed_out)
-                  .map((p) => `${p.name}:exit=${p.exit_code}`)
-                  .join(", ") || "probe_failed"
-              })`
-            : `gate_accept_cmd_failed (exit=${gateReport.accept_exit_code})`;
+          : !invariantsOk
+            ? `gate_invariants_failed (${(gateReport.invariant_failures ?? []).slice(0, 2).join("; ") || "failed"})`
+            : !probesOk
+              ? `gate_frozen_probes_failed (${
+                  (gateReport.probe_results ?? [])
+                    .filter((p) => p.exit_code !== 0 || p.timed_out)
+                    .map((p) => `${p.name}:exit=${p.exit_code}`)
+                    .join(", ") || "probe_failed"
+                })`
+              : `gate_accept_cmd_failed (exit=${gateReport.accept_exit_code})`;
 
     const loopPolicy = getWorkflowLoopPolicy(card);
     if (

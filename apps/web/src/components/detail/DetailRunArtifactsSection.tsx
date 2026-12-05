@@ -89,7 +89,27 @@ export function DetailRunArtifactsSection({
                   {selectedRun.raw.gate.accept_duration_ms}ms
                 </span>
               </div>
+              {selectedRun.raw.gate.invariants_ok !== undefined ? (
+                <div
+                  className="check"
+                  data-gate-invariants-row={String(selectedRun.raw.gate.invariants_ok)}
+                >
+                  <CheckIcon />
+                  <span>契约不变量检查（0-Token 静态门禁）</span>
+                  <span className="r">
+                    {selectedRun.raw.gate.invariants_ok
+                      ? "通过"
+                      : `${selectedRun.raw.gate.invariant_failures?.length ?? 1} 项违例`}
+                  </span>
+                </div>
+              ) : null}
             </div>
+            {selectedRun.raw.gate.invariant_failures &&
+            selectedRun.raw.gate.invariant_failures.length > 0 ? (
+              <div className="code" style={{ marginTop: "8px" }} data-gate-invariants="failed">
+                {selectedRun.raw.gate.invariant_failures.join("\n")}
+              </div>
+            ) : null}
             {selectedRun.raw.gate.accept_output !== undefined ? (
               selectedRun.raw.gate.accept_output === "" ? (
                 <div className="code muted" style={{ marginTop: "8px" }} data-gate-output="empty">

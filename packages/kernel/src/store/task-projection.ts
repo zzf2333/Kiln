@@ -412,3 +412,14 @@ export function syncChatUsageBeforeTaskDelete(
     }
   }
 }
+
+export function cleanupTaskDropboxFiles(paths: KilnPaths, safeTaskId: string): void {
+  const dropboxDir = path.join(paths.home, "run", "receipt-dropbox");
+  if (!fs.existsSync(dropboxDir)) return;
+  const prefix = `run-${safeTaskId}-`;
+  for (const name of fs.readdirSync(dropboxDir)) {
+    if (name.startsWith(prefix)) {
+      fs.rmSync(path.join(dropboxDir, name), { force: true });
+    }
+  }
+}

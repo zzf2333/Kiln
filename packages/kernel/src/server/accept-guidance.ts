@@ -342,17 +342,17 @@ export function buildGateFailureDeltaSummary(input: {
   runMeta: RunMeta;
   gate: GateReport;
 }): string {
-  const { store, taskId, runDirName, runMeta, gate } = input;
+  const { runMeta, gate } = input;
   const lines = [
     `- 来源 Run: ${runMeta.run_id} (${runMeta.stage} · round ${runMeta.round})`,
-    `- schema_ok=${gate.schema_ok}, scope_ok=${gate.scope_ok}, artifacts_ok=${gate.artifacts_ok !== false}, probes_ok=${gate.probes_ok !== false}, accept_exit_code=${gate.accept_exit_code}`,
+    `- schema_ok=${gate.schema_ok}, scope_ok=${gate.scope_ok}, artifacts_ok=${gate.artifacts_ok !== false}, probes_ok=${gate.probes_ok !== false}, invariants_ok=${gate.invariants_ok !== false}, accept_exit_code=${gate.accept_exit_code}`,
   ];
   if (gate.out_of_scope_paths.length > 0) {
     lines.push(`- 越界文件: ${gate.out_of_scope_paths.join(", ")}`);
     lines.push(
       `- ⚠️ 工作区复用于续跑：上述越界文件（${gate.out_of_scope_paths.join(", ")}）仍残留在工作区中，本轮提交回执前必须先删除未跟踪残留或用 \`git checkout HEAD -- <path>\` 恢复被修改的越界文件，否则范围门禁将继续拦截！`,
     );
-    if (gate.accept_exit_code === 0 && gate.probes_ok !== false) {
+    if (gate.accept_exit_code === 0 && gate.probes_ok !== false && gate.invariants_ok !== false) {
       lines.push(
         `- 注意：上一轮确定性验收命令本身已通过 (accept_exit_code=0)，请勿重复折腾已通过的契约内文件；清理越界问题后，严格把新回执写入工作区外指定绝对路径即可。`,
       );
@@ -360,6 +360,16 @@ export function buildGateFailureDeltaSummary(input: {
   }
   if (gate.frozen_files_changed.length > 0) {
     lines.push(`- 冻结文件变动: ${gate.frozen_files_changed.join(", ")}`);
+  }
+  if (
+    gate.invariants_ok === false &&
+    gate.invariant_failures &&
+    gate.invariant_failures.length > 0
+  ) {
+    lines.push("- 契约不变量未通过（0-Token 静态门禁拦截，必须先消除违例）:");
+    for (const invFail of gate.invariant_failures) {
+      lines.push(`  - ${invFail}`);
+    }
   }
   if (gate.probes_ok === false && gate.probe_results && gate.probe_results.length > 0) {
     const failedProbes = gate.probe_results.filter((p) => p.exit_code !== 0 || p.timed_out);
@@ -372,7 +382,6 @@ export function buildGateFailureDeltaSummary(input: {
       }
     }
   }
-  lines.push(`- 门禁详情文件: ${store.paths.gateYaml(taskId, runDirName)}`);
   return lines.join("\n");
 }
 
@@ -430,11 +439,13 @@ export function buildIntegrationVerifyFailureQuestion(input: {
   outOfScopePaths: readonly string[];
   acceptExitCode: number;
   probesOk?: boolean;
+  invariantsOk?: boolean;
   tailSnippet: string;
 }): string {
   const scopePart =
     input.outOfScopePaths.length > 0 ? `, out_of_scope=${input.outOfScopePaths.join(", ")}` : "";
   const probePart = input.probesOk === false ? ", probes_ok=false" : "";
+  const invPart = input.invariantsOk === false ? ", invariants_ok=false" : "";
   const tailPart = input.tailSnippet ? `\n输出摘要:\n\`\`\`\n${input.tailSnippet}\n\`\`\`` : "";
-  return `子卡全部合流后，父卡总集成 verify 未通过（scope_ok=${input.scopeOk}, accept_exit_code=${input.acceptExitCode}${probePart}${scopePart}）。${tailPart}`;
+  return `子卡全部合流后，父卡总集成 verify 未通过（scope_ok=${input.scopeOk}, accept_exit_code=${input.acceptExitCode}${probePart}${invPart}${scopePart}）。${tailPart}`;
 }

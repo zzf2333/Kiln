@@ -68,6 +68,7 @@ import {
 import {
   ChatUsageDiskEntrySchema,
   STAGE_ORDER,
+  cleanupTaskDropboxFiles,
   deriveTaskStatus,
   isTerminalStatus,
   syncChatUsageBeforeTaskDelete,
@@ -819,11 +820,7 @@ export class KilnStore {
     fs.rmSync(this.paths.taskDir(safeTaskId), { recursive: true, force: true });
   }
 
-  /**
-   * Permanently deletes a task's disk directory, host backups, and workspace.
-   * Preserves historical usage telemetry in `chat-usage.ndjson` / `usage_turns` by default
-   * so billing totals survive `rebuildIndexFromDisk()`, unless `purgeUsage: true`.
-   */
+  /** Deletes a task's disk directory, backups, workspace, and dropbox receipts. */
   deleteTask(
     taskId: string,
     options?: { purgeUsage?: boolean },
@@ -840,6 +837,7 @@ export class KilnStore {
     fs.rmSync(this.paths.taskDir(safeTaskId), { recursive: true, force: true });
     fs.rmSync(this.paths.backupDir(safeTaskId), { recursive: true, force: true });
     fs.rmSync(this.paths.workspaceDir(safeTaskId), { recursive: true, force: true });
+    cleanupTaskDropboxFiles(this.paths, safeTaskId);
 
     return { deleted: true, purgedUsage: purgeUsage };
   }

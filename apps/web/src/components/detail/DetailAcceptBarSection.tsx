@@ -116,7 +116,9 @@ export function DetailAcceptBarSection({
           ? "产物缺失"
           : latestGate.probes_ok === false
             ? "冻结探针未通过"
-            : `exit ${latestGate.accept_exit_code}`
+            : latestGate.invariants_ok === false
+              ? "契约不变量未通过"
+              : `exit ${latestGate.accept_exit_code}`
     : "";
   const gateMatrixStatus = latestGate
     ? gateMatrixPassed

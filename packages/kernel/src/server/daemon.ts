@@ -210,7 +210,13 @@ export class KilndServer {
     this.store = options.store ?? new KilnStore({ kilnHome: options.kilnHome });
     this.stateMachine = options.stateMachine ?? new TaskStateMachine(this.store);
     this.backendRegistry = options.backendRegistry ?? new BackendRegistry();
-    this.providerHealth = options.providerHealth ?? new ProviderHealthTracker();
+    this.providerHealth =
+      options.providerHealth ??
+      new ProviderHealthTracker(
+        options.rateLimitCooldownMs !== undefined
+          ? { defaultCooldownMs: options.rateLimitCooldownMs }
+          : undefined,
+      );
     this.sseHub = options.sseHub ?? new SseHub();
     this.scriptRunner =
       options.scriptRunner ?? new KilnScriptRunner({ store: this.store, sseHub: this.sseHub });
@@ -874,9 +880,7 @@ export class KilndServer {
     }
   }
 
-  /**
-   * Signs an ephemeral HMAC-SHA256 `KILN_RUN_TOKEN` bound to task/run/role/contractVersion.
-   */
+  /** Signs an ephemeral HMAC-SHA256 `KILN_RUN_TOKEN`. */
   issueRunToken(input: IssueRunTokenInput): string {
     const iat = input.iat ?? Math.floor(Date.now() / 1000);
     const ttl = input.ttlSeconds ?? 3600;
@@ -895,24 +899,17 @@ export class KilndServer {
     );
   }
 
-  /**
-   * Verifies a `KILN_RUN_TOKEN` against this server's HMAC secret.
-   */
+  /** Verifies a `KILN_RUN_TOKEN` against this server's secret. */
   verifyRunToken(token: string, nowMs?: number): RunTokenClaims {
     return verifyRunToken(token, this.tokenSecret, nowMs);
   }
 
-  /**
-   * Invokes the daemon MCP RPC dispatcher in-process using the exact same auth,
-   * role-allowlist, and handler pipeline bound to `kilnd.sock`.
-   */
+  /** Invokes the daemon MCP RPC dispatcher in-process. */
   async invokeMcpRpc(input: McpRpcHttpRequest): Promise<McpRpcHttpResponse> {
     return await this.mcpRpcServer.dispatchHttpRequest(input);
   }
 
-  /**
-   * Recomputes the current running leaf task count and synchronizes `CaffeinateController`.
-   */
+  /** Recomputes running leaf task count and syncs `CaffeinateController`. */
   syncCaffeinate(): number {
     const count = countRunningLeafTasks(this.store);
     this.caffeinate.syncRunningCount(count);
