@@ -112,6 +112,7 @@ export const LimitsConfigSchema = z.object({
   budget_soft_warning_ratio: z.number().finite().min(0.1).max(0.99).optional(),
   budget_exclude_subscription_providers: z.boolean().optional(),
   stall_timeout_sec: z.number().int().min(0).max(86_400).optional(),
+  tool_stall_timeout_sec: z.number().int().min(0).max(86_400).optional(),
   preferred_tui_terminal: TuiTerminalIdSchema.optional(),
 });
 export type LimitsConfig = z.infer<typeof LimitsConfigSchema>;
@@ -764,11 +765,8 @@ export function projectWorkflowsConfigToRoster(
           }
         : {}),
     };
-    if (binding) {
-      updated.primary = cloneNodeBinding(binding);
-    } else {
-      delete updated.primary;
-    }
+    if (binding) updated.primary = cloneNodeBinding(binding);
+    else delete updated.primary;
     nextRoster[rosterId] = RosterEntrySchema.parse(updated);
   }
 
@@ -787,11 +785,9 @@ export function projectWorkflowsConfigToRoster(
     fallbacks: [],
     allow_full_access_fallback: false,
   };
-  if (effectiveDeliverMode !== "kernel" && deliverPrimary) {
+  if (effectiveDeliverMode !== "kernel" && deliverPrimary)
     deliverEntry.primary = cloneNodeBinding(deliverPrimary);
-  } else {
-    delete deliverEntry.primary;
-  }
+  else delete deliverEntry.primary;
   nextRoster.deliverer = RosterEntrySchema.parse(deliverEntry);
 
   return RosterConfigSchema.parse({

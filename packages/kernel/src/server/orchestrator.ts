@@ -221,9 +221,19 @@ import { SpaceMergeLock } from "./merge-queue.js";
 import {
   DEFAULT_STALL_CHECK_INTERVAL_MS,
   DEFAULT_STALL_TIMEOUT_SEC,
+  DEFAULT_TOOL_STALL_TIMEOUT_SEC,
+  createRunActivityState,
+  decideStallRecoveryAction,
   evaluateRunStallState,
+  formatStallAbortDetail,
+  formatStallAdvisorQuestion,
+  formatStallWarningDetail,
+  getInFlightTool,
   probeSessionWithTimeout,
+  resolveEffectiveStallThresholds,
+  updateRunActivityFromEvent,
   type EvaluateRunStallResult,
+  type RunActivityState,
 } from "./stall-watchdog.js";
 import { z } from "zod";
 
@@ -357,6 +367,7 @@ interface ActiveRunHandle {
   lastEventAtMs: number;
   stallWarnedAtMs: number | null;
   stallRecovering: boolean;
+  activity: RunActivityState;
   streamAcceptingSteer: boolean;
   inPlaceSteerWaiter?: Promise<"sent" | "fallback">;
 }
@@ -854,15 +865,15 @@ export class KilnOrchestrator {
     if (this.stopped || this.stallSweepInFlight) {
       return;
     }
-    const timeoutSec =
-      this.store.readConfig("limits")?.stall_timeout_sec ?? DEFAULT_STALL_TIMEOUT_SEC;
-    if (timeoutSec <= 0) {
-      return;
-    }
+    const limitsCfg = this.store.readConfig("limits");
+    const timeoutSec = limitsCfg?.stall_timeout_sec ?? DEFAULT_STALL_TIMEOUT_SEC;
+    if (timeoutSec <= 0) return;
 
     this.stallSweepInFlight = true;
     try {
       const stallTimeoutMs = timeoutSec * 1_000;
+      const toolStallTimeoutMs =
+        (limitsCfg?.tool_stall_timeout_sec ?? DEFAULT_TOOL_STALL_TIMEOUT_SEC) * 1_000;
       const handles = Array.from(this.activeRuns.values());
       for (const handle of handles) {
         if (
@@ -873,16 +884,16 @@ export class KilnOrchestrator {
         ) {
           continue;
         }
-        const current = this.activeRuns.get(handle.taskId);
-        if (!current || current.runId !== handle.runId) {
-          continue;
-        }
+        if (this.activeRuns.get(handle.taskId)?.runId !== handle.runId) continue;
 
-        const now = this.nowMs();
-        const silentMs = Math.max(0, now - handle.lastEventAtMs);
-        if (silentMs < stallTimeoutMs) {
-          continue;
-        }
+        const inFlightTool = getInFlightTool(handle.activity);
+        const { softMs } = resolveEffectiveStallThresholds(
+          stallTimeoutMs,
+          toolStallTimeoutMs,
+          inFlightTool !== null,
+        );
+        const silentMs = Math.max(0, this.nowMs() - handle.lastEventAtMs);
+        if (softMs <= 0 || silentMs < softMs) continue;
 
         const probeResult = await probeSessionWithTimeout(handle.backend, handle.sessionRef);
         if (
@@ -900,6 +911,8 @@ export class KilnOrchestrator {
         const evalResult = evaluateRunStallState({
           silentMs: afterProbeSilentMs,
           stallTimeoutMs,
+          toolStallTimeoutMs,
+          inFlightTool: getInFlightTool(handle.activity),
           alreadyWarned: handle.stallWarnedAtMs !== null,
           probeResult,
         });
@@ -914,7 +927,11 @@ export class KilnOrchestrator {
             probeAlive: probeResult ? probeResult.alive : null,
             ...(probeResult ? { probeStatus: probeResult.status } : {}),
             action: "warn",
-            detail: `No run events for ${evalResult.silentSec}s while session status is ${probeResult?.status ?? "unknown"}`,
+            detail: formatStallWarningDetail(
+              evalResult.silentSec,
+              probeResult?.status,
+              evalResult.stalledTool,
+            ),
           };
           this.store.recordRunEvent(handle.taskId, handle.runDirName, warnEvent);
           this.sseHub.publish({
@@ -1023,9 +1040,8 @@ export class KilnOrchestrator {
       handle.stallRecovering ||
       handle.abortController.signal.aborted ||
       !this.isRunStillCurrent(handle.taskId, handle.runId, handle.contractVersion)
-    ) {
+    )
       return;
-    }
 
     handle.stallRecovering = true;
     handle.cancelledByControl = true;
@@ -1042,15 +1058,13 @@ export class KilnOrchestrator {
     ]);
 
     this.runRuntime.clearWarmTracking(handle.runId);
-    if (this.activeRuns.get(handle.taskId)?.runId === handle.runId) {
+    if (this.activeRuns.get(handle.taskId)?.runId === handle.runId)
       this.activeRuns.delete(handle.taskId);
-    }
     this.warmPool.evictTask(handle.taskId);
     if (handle.stage === "accept") {
       await this.stopAcceptEnv(handle.taskId).catch(() => {});
       this.activeAcceptEnvConfigs.delete(handle.taskId);
     }
-
     if (!this.isRunStillCurrent(handle.taskId, handle.runId, handle.contractVersion)) {
       this.syncCaffeinate();
       return;
@@ -1058,7 +1072,6 @@ export class KilnOrchestrator {
 
     const nowIso = new Date(this.nowMs()).toISOString();
     this.store.sqlite.expireActiveLeaseByTask(handle.taskId, nowIso, "expired");
-
     const card = this.store.readTaskCard(handle.taskId);
     const { counters } = this.computeStageCounters(handle.taskId, card, handle.stage, handle.runId);
     const priorStalls = this.countPriorAbortedStallsInWindow(
@@ -1074,19 +1087,18 @@ export class KilnOrchestrator {
       this.isAdvisorConfigured() &&
       counters.advisorCalls < card.limits.advisor_calls;
 
-    let recoveryAction: "retry_stage" | "invoke_advisor" | "escalate_failure";
-    if (stalledCountOnStage === 1 && counters.stageRetries < card.limits.retries_per_stage) {
-      recoveryAction = "retry_stage";
-    } else if (canAdvise) {
-      recoveryAction = "invoke_advisor";
-    } else {
-      recoveryAction = "escalate_failure";
-    }
-
-    const abortReason =
-      evalResult.action === "abort_dead"
-        ? `Session probe reported dead/closed after ${evalResult.silentSec}s silence`
-        : `Hard stall timeout reached after ${evalResult.silentSec}s silence`;
+    const recoveryAction = decideStallRecoveryAction({
+      stalledCountOnStage,
+      stageRetries: counters.stageRetries,
+      maxStageRetries: card.limits.retries_per_stage,
+      canAdvise,
+      stalledTool: evalResult.stalledTool ?? null,
+    });
+    const abortReason = formatStallAbortDetail(
+      evalResult.action,
+      evalResult.silentSec,
+      evalResult.stalledTool,
+    );
 
     const abortEvent: RunEvent = {
       kind: "stall_warning",
@@ -1155,7 +1167,13 @@ export class KilnOrchestrator {
         source_role: handle.role,
         category: "run_stalled",
         reason: abortReason,
-        question: `任务 "${card.title}" 在阶段 ${handle.stage} 连续第 ${stalledCountOnStage} 次发生心跳停滞（${abortReason}），请在不改动契约目标与 scope 的前提下评估卡点并给出收敛执行方案。`,
+        question: formatStallAdvisorQuestion({
+          title: card.title,
+          stage: handle.stage,
+          stalledCountOnStage,
+          abortReason,
+          ...(evalResult.stalledTool ? { stalledTool: evalResult.stalledTool } : {}),
+        }),
         options: [],
         consecutive_failures: stalledCountOnStage,
         created_at: nowIso,
@@ -5115,6 +5133,7 @@ export class KilnOrchestrator {
       lastEventAtMs: startedAtMs,
       stallWarnedAtMs: null,
       stallRecovering: false,
+      activity: createRunActivityState(),
       streamAcceptingSteer: true,
     };
 
@@ -5148,10 +5167,14 @@ export class KilnOrchestrator {
             handle.streamAcceptingSteer = true;
             for await (const ev of backend.events(handle.sessionRef)) {
               if (handle.stallRecovering) {
-                break;
+                if (ev.kind === "usage") this.store.recordRunEvent(taskId, runDirName, ev);
+                if (ev.kind === "exit") break;
+                continue;
               }
-              handle.lastEventAtMs = this.nowMs();
+              const evNow = this.nowMs();
+              handle.lastEventAtMs = evNow;
               handle.stallWarnedAtMs = null;
+              updateRunActivityFromEvent(handle.activity, ev, evNow);
 
               this.store.recordRunEvent(taskId, runDirName, ev);
 

@@ -289,12 +289,20 @@ export {
 export {
   DEFAULT_STALL_CHECK_INTERVAL_MS,
   DEFAULT_STALL_TIMEOUT_SEC,
+  DEFAULT_TOOL_STALL_TIMEOUT_SEC,
   HARD_STALL_MULTIPLIER,
   STALL_PROBE_TIMEOUT_MS,
+  createRunActivityState,
+  decideStallRecoveryAction,
   evaluateRunStallState,
+  getInFlightTool,
   probeSessionWithTimeout,
+  resolveEffectiveStallThresholds,
+  updateRunActivityFromEvent,
   type EvaluateRunStallInput,
   type EvaluateRunStallResult,
+  type RunActivityState,
+  type StalledToolInfo,
 } from "./stall-watchdog.js";
 export {
   MAX_REFINERY_AUTO_REWORKS,

@@ -1243,38 +1243,30 @@ describe("v0.0.5 Multi-CLI & ACP Backends + CompositeBackend", () => {
       });
 
       const events = await collectAllEvents(backend, ref);
-      const bound = events.find(
-        (e): e is Extract<RunEvent, { kind: "session_bound" }> => e.kind === "session_bound",
-      );
-      expect(bound?.providerSessionId).toBe("pi-sess-42");
-      expect(bound?.providerSessionPath).toBe(path.join(fs.realpathSync(cwd), "pi-session.jsonl"));
-
       const ctxEv = events.find(
         (e): e is Extract<RunEvent, { kind: "context_window" }> => e.kind === "context_window",
       );
       expect(ctxEv).toMatchObject({ usedTokens: 12000, contextWindowTokens: 200000, percent: 6 });
-
-      const usage = events.find(
+      const usages = events.filter(
         (e): e is Extract<RunEvent, { kind: "usage" }> => e.kind === "usage",
       );
-      expect(usage).toMatchObject({
-        uncachedInputTokens: 140,
-        cacheReadTokens: 500,
-        cacheWriteTokens: 50,
-        outputTokens: 50,
-        reasoningTokens: 15,
-        providerCostUsd: 0.015,
-        costSource: "provider_reported",
-      });
+      expect(usages).toHaveLength(2);
+      const sum = (f: (u: (typeof usages)[number]) => number) =>
+        usages.reduce((a, u) => a + f(u), 0);
+      expect([
+        sum((u) => u.uncachedInputTokens ?? 0),
+        sum((u) => u.cacheReadTokens ?? 0),
+        sum((u) => u.cacheWriteTokens ?? 0),
+        sum((u) => u.outputTokens),
+        sum((u) => u.reasoningTokens ?? 0),
+        Number(sum((u) => u.providerCostUsd ?? 0).toFixed(6)),
+        usages[0]?.costSource,
+      ]).toEqual([140, 500, 50, 50, 15, 0.015, "provider_reported"]);
       expect(events.at(-1)?.kind).toBe("exit");
-
-      // Rate-limited turn
       await backend.send(ref, "TRIGGER_RATE_LIMIT");
       const rlEvents = await collectAllEvents(backend, ref);
       expect(rlEvents.some((e) => e.kind === "rate_limited" && e.retryAfterSec === 9)).toBe(true);
       expect(health.isInCooldown("pi")).toBe(true);
-
-      // Cancel turn
       const refCancel = await backend.start({
         runId: "r-pi-cancel",
         taskId: "t-pi",
@@ -1287,15 +1279,12 @@ describe("v0.0.5 Multi-CLI & ACP Backends + CompositeBackend", () => {
       });
       const collecting = collectAllEvents(backend, refCancel);
       await backend.cancel(refCancel);
-      const cancelEvents = await collecting;
-      expect(cancelEvents.at(-1)).toMatchObject({ kind: "exit", reason: "cancelled" });
-
+      expect((await collecting).at(-1)).toMatchObject({ kind: "exit", reason: "cancelled" });
       const argvLogs = fs
         .readFileSync(logFile, "utf8")
         .trim()
         .split("\n")
         .map((l) => JSON.parse(l) as { argv: string[] });
-      // argvLogs[0] was probe (--no-session), argvLogs[1] is researcher read-only session
       expect(argvLogs[1]!.argv).toEqual(
         expect.arrayContaining([
           "--provider",

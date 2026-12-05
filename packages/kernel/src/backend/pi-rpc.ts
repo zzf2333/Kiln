@@ -45,15 +45,12 @@ import {
   type SessionProbeResult,
 } from "./types.js";
 import {
-  DEFAULT_PROVIDER_USAGE_RULES,
   accumulateMessageUsage,
   createContextWindowEvent,
   createProviderUsageNormalizerState,
-  flushAccumulatedTurnUsage,
-  normalizeProviderTurnUsage,
-  resolveProviderUsageRule,
   type ProviderUsageNormalizerState,
 } from "./usage-normalizer.js";
+import { emitPiFallbackUsageEvent, flushPiTurnUsageEvent } from "./pi-rpc-usage.js";
 
 const DEFAULT_CANCEL_TIMEOUT_MS = 3_000;
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
@@ -95,6 +92,7 @@ interface PiTurnState {
   cancelTimer: ReturnType<typeof setTimeout> | null;
   lastErrorMessage: string | null;
   sawAssistantUsage: boolean;
+  usageSeq: number;
   pendingToolCalls: Map<string, PendingPiToolCall>;
   pendingToolQueue: PendingPiToolCall[];
 }
@@ -482,8 +480,10 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
             turn.cancelTimer = null;
           }
           if (turn.cancelling) {
+            this.flushPendingTurnUsage(session, turn);
             turn.queue.emitExit("cancelled", "Cancelled");
           } else {
+            this.flushPendingTurnUsage(session, turn);
             const detail =
               turn.lastErrorMessage ??
               info.error?.message ??
@@ -579,8 +579,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
         timeoutMs: this.rpcTimeoutMs,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.finishTurnWithFailure(session, turn, msg);
+      this.finishTurnWithFailure(session, turn, err instanceof Error ? err.message : String(err));
       throw err;
     }
   }
@@ -619,6 +618,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
         if (!turn.queue.isFinished()) {
           void session.proc.close().finally(() => {
             if (!turn.queue.isFinished()) {
+              this.flushPendingTurnUsage(session, turn);
               turn.queue.emitExit("cancelled", "Cancelled (abort timeout)");
             }
             session.status = "closed";
@@ -669,6 +669,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
 
     await session.proc.close().catch(() => {});
     if (!turn.queue.isFinished()) {
+      this.flushPendingTurnUsage(session, turn);
       turn.queue.emitExit("cancelled", "Cancelled (interruptTurn timeout)");
     }
     session.status = "closed";
@@ -728,6 +729,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       cancelTimer: null,
       lastErrorMessage: null,
       sawAssistantUsage: false,
+      usageSeq: 0,
       pendingToolCalls: new Map(),
       pendingToolQueue: [],
     };
@@ -842,6 +844,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
         if (extracted) {
           turn.sawAssistantUsage = true;
           accumulateMessageUsage(session.usageState, extracted);
+          this.flushPendingTurnUsage(session, turn, at);
         }
         break;
       }
@@ -910,33 +913,18 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       }
     }
 
-    const rule = resolveProviderUsageRule(
-      this.provider.id,
-      this.provider.usage_rule ?? DEFAULT_PROVIDER_USAGE_RULES.pi,
-    );
-    const flushed = flushAccumulatedTurnUsage(session.usageState, {
-      provider: this.provider.id,
-      model: session.runSpec.model,
-      agentId: this.provider.id,
-      rule,
-      candidateTurnIds: [turn.turnId],
-    });
-    if (flushed) {
-      turn.queue.push({ kind: "usage", at, ...flushed });
-    } else if (agentEndMsg.usage && typeof agentEndMsg.usage === "object") {
-      const raw = extractPiRawUsage(agentEndMsg.usage);
-      const fallbackUsage = normalizeProviderTurnUsage({
-        provider: this.provider.id,
+    const prevUsageSeq = turn.usageSeq;
+    this.flushPendingTurnUsage(session, turn, at);
+    if (turn.usageSeq === prevUsageSeq) {
+      emitPiFallbackUsageEvent({
+        usageState: session.usageState,
+        provider: this.provider,
         model: session.runSpec.model,
-        agentId: this.provider.id,
-        raw,
-        rule,
-        state: session.usageState,
-        candidateTurnIds: [turn.turnId],
+        turnId: turn.turnId,
+        rawAgentUsage: agentEndMsg.usage,
+        queue: turn.queue,
+        at,
       });
-      if (fallbackUsage) {
-        turn.queue.push({ kind: "usage", at, ...fallbackUsage });
-      }
     }
 
     if (turn.cancelling) {
@@ -971,8 +959,21 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
         detail,
       });
     }
+    this.flushPendingTurnUsage(session, turn, at);
     session.status = "idle";
     turn.queue.emitExit("failed", detail);
+  }
+
+  private flushPendingTurnUsage(session: PiSessionState, turn: PiTurnState, at?: string): void {
+    turn.usageSeq = flushPiTurnUsageEvent({
+      usageState: session.usageState,
+      provider: this.provider,
+      model: session.runSpec.model,
+      turnId: turn.turnId,
+      usageSeq: turn.usageSeq,
+      queue: turn.queue,
+      at,
+    });
   }
 
   private requireSession(sessionRef: SessionRef): PiSessionState {

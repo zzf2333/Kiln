@@ -646,35 +646,7 @@ export function evaluateWorkerStageOutcome(
     ) {
       const escalateMeta = escalateReason !== undefined ? { escalateReason } : {};
       const stuckReason = `stuck_same_failure (${gateFailureReason})`;
-      if (options?.advisorAvailable && counters.advisorCalls < card.limits.advisor_calls) {
-        return {
-          action: "invoke_advisor",
-          level: "L2",
-          gatePassed: false,
-          ignoredSelfReportedPass,
-          escalateToL2,
-          ...escalateMeta,
-          effectiveTrack,
-          reason: stuckReason,
-          breaker,
-        };
-      }
-      if (!options?.triageAttempted) {
-        return {
-          action: "invoke_triage",
-          level: "L2",
-          gatePassed: false,
-          ignoredSelfReportedPass,
-          escalateToL2,
-          ...escalateMeta,
-          effectiveTrack,
-          reason: stuckReason,
-          breaker,
-        };
-      }
-      return {
-        action: "wait_human",
-        level: "L3",
+      const baseStuck = {
         gatePassed: false,
         ignoredSelfReportedPass,
         escalateToL2,
@@ -682,7 +654,14 @@ export function evaluateWorkerStageOutcome(
         effectiveTrack,
         reason: stuckReason,
         breaker,
-      };
+      } as const;
+      if (options?.advisorAvailable && counters.advisorCalls < card.limits.advisor_calls) {
+        return { action: "invoke_advisor", level: "L2", ...baseStuck };
+      }
+      if (!options?.triageAttempted) {
+        return { action: "invoke_triage", level: "L2", ...baseStuck };
+      }
+      return { action: "wait_human", level: "L3", ...baseStuck };
     }
 
     const failureDecision = handleExecutionFailure({
@@ -692,16 +671,18 @@ export function evaluateWorkerStageOutcome(
       limits: card.limits,
       triageAttempted: options?.triageAttempted,
     });
-    if (failureDecision.action === "cooldown_requeue") {
+    if (failureDecision.action === "cooldown_requeue")
       throw new Error("Unexpected cooldown_requeue for gate failure");
-    }
-    return mapFailureToWorkerDecision(failureDecision, {
+    const mapped = mapFailureToWorkerDecision(failureDecision, {
       gatePassed: false,
       ignoredSelfReportedPass,
       escalateToL2,
       escalateReason,
       effectiveTrack,
     });
+    return mapped.action === "wait_human" && mapped.reason === "max_tokens_exceeded"
+      ? { ...mapped, reason: gateFailureReason }
+      : mapped;
   }
 
   if (counters.totalTokens >= card.limits.max_tokens) {
