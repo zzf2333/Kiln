@@ -194,7 +194,7 @@ describe("config, events, and zero-node-dependency invariant", () => {
     // Verify browser-safe @kiln/protocol/web exports stay zero-Zod while exposing constants & types
     expect(webExports.DEFAULT_REMOTE_PORT).toBe(4311);
     expect(webExports.DEFAULT_LOCAL_PORT).toBe(4310);
-    expect(webExports.DEFAULT_MAX_CARD_TOKENS).toBe(2_000_000);
+    expect(webExports.DEFAULT_MAX_CARD_TOKENS).toBe(5_000_000);
     expect(LimitsConfigSchema.parse({ schema_version: 1 }).max_card_tokens).toBe(
       DEFAULT_MAX_CARD_TOKENS,
     );

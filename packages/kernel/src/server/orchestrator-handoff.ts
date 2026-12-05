@@ -21,6 +21,7 @@ import {
 import { isReadOnlyRole } from "../backend/index.js";
 import type { KilnStore } from "../store/index.js";
 import { parseContextMapHeader } from "./context-map.js";
+import { compactHandoffSection, formatDecisionsForHandoff } from "./handoff-compactor.js";
 import { selectActiveLedgerEntriesForHandoff } from "./improvements.js";
 import {
   extractActiveSteerNotes,
@@ -32,6 +33,7 @@ import { readOptionalText } from "./pending-decisions.js";
 export {
   extractActiveSteerNotes,
   extractUnconsumedPostDispatchSteers,
+  formatDecisionsForHandoff,
   hasUnconsumedPostDispatchSteer,
 };
 
@@ -360,6 +362,7 @@ function buildStageCognitiveDirective(params: {
       `- 当前正在只读分析目标工作区 ${cwd}、BRIEF.md 与调研结论。`,
       ...(reconReuseNote ? [reconReuseNote] : []),
       planGranularityNote,
+      `- **关键外部假设零写入探针**：若方案依赖第三方库渲染行为、终端/协议宽度计算或运行时 API 细节，请在定稿 \`PLAN.md\` 前于只读会话内执行轻量零写入探针（如 \`node -e\` 或只读 CLI 检查）实证关键行为，避免凭记忆假设导致实施返工；仍严禁修改工作区任何文件。`,
       `- 若大任务在目标与 \`contract.scope\` 内可拆为 2–4 个正交并行模块，可在回执 frontmatter 提交 \`spawn_subtasks\` 自动裂变为并行子卡并让父卡进入总验收屏障（超 4 张或越界需人类审批；\`host_scoped\` 禁拆子卡）。`,
       `- 严禁直接修改源码或暂存文件；完成后提交 advisor 角色回执（outcome: resolved）；若必须改契约/扩 scope/人类审批，请在 frontmatter 置位 requires_* 字段或提交 outcome: need_decision。`,
     ].join("\n");
@@ -432,62 +435,11 @@ function buildStageCognitiveDirective(params: {
     lockedContractTests.length > 0
       ? `\n- **红绿建测锁定考卷生效中**：下列测试文件已被 \`test_first_lock\` 锁定并纳入 \`frozen_baseline.json\` 冻结基线，**严禁修改、删除或削弱断言**（一旦触碰将被 0-Token 门禁立即拒收）：${lockedContractTests.map((p) => `\`${p}\``).join("、")}。你只能修改业务源码使测试由红转绿；若经严格核查确信某条锁定测试本身与 \`BRIEF\`/\`PLAN\` 矛盾，请勿私自改测试，须提交 \`outcome: "need_decision"\`（\`category: "technical_ambiguity"\`）请求 \`advisor\` 通过 \`workflow_patch\` 解锁重出。`
       : "";
-  return `### 阶段认知与自由度模式：严格收敛执行（implement）\n- 请严格遵循定稿方案与交付契约做最小完整落地，严禁越过 \`contract.scope\` 或自行扩大需求边界；若触发方案中的 \`Re-plan if\` 条件、发现不可逾越前提或需要重编排步骤/角色，请立即通过 \`outcome: need_decision\`（\`category: "workflow_replan"\`）上报以唤醒 \`advisor\` 重排，而非盲目强改。${lockedTestsNote}`;
-}
-
-/**
- * Strips duplicated YAML frontmatter `rationale` payloads from append-only `decisions.md`
- * entries before embedding them in HANDOFF.md, keeping full readable bodies intact.
- */
-export function formatDecisionsForHandoff(rawDecisions: string): string {
-  const trimmed = rawDecisions.trim();
-  if (!trimmed) return "";
-  const lines = trimmed.split(/\r?\n/);
-  const out: string[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const isStartBoundary = lines[i] === "---" && (i === 0 || lines[i - 1]?.trim() === "");
-    if (isStartBoundary) {
-      let closeIdx = -1;
-      for (let j = i + 1; j < lines.length; j += 1) {
-        if (lines[j] === "---") {
-          closeIdx = j;
-          break;
-        }
-      }
-      if (closeIdx > i + 1) {
-        const fmLines = lines.slice(i + 1, closeIdx);
-        const hasDecisionMeta = fmLines.some((l) =>
-          /^(?:decider|decided_at|schema_version):/.test(l),
-        );
-        if (hasDecisionMeta) {
-          const metaMap: Record<string, string> = {};
-          for (const l of fmLines) {
-            const m = /^(id|decider|contract_version|action|decided_at):\s*(.+)$/.exec(l);
-            if (m) metaMap[m[1]!] = m[2]!.trim();
-          }
-          const parts = [
-            metaMap.id ? `id=${metaMap.id}` : "",
-            metaMap.decider ? `decider=${metaMap.decider}` : "",
-            metaMap.contract_version ? `v${metaMap.contract_version}` : "",
-            metaMap.action ? `action=${metaMap.action}` : "",
-            metaMap.decided_at ? `at=${metaMap.decided_at}` : "",
-          ].filter(Boolean);
-          out.push(parts.length > 0 ? `[裁决记录 · ${parts.join(" | ")}]` : "[裁决记录]");
-          i = closeIdx + 1;
-          continue;
-        }
-      }
-    }
-    out.push(lines[i]!);
-    i += 1;
-  }
-
-  return out
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return [
+    `### 阶段认知与自由度模式：严格收敛执行（implement）`,
+    `- 请严格遵循定稿方案与交付契约做最小完整落地，严禁越过 \`contract.scope\` 或自行扩大需求边界；若触发方案中的 \`Re-plan if\` 条件、发现不可逾越前提或需要重编排步骤/角色，请立即通过 \`outcome: need_decision\`（\`category: "workflow_replan"\`）上报以唤醒 \`advisor\` 重排，而非盲目强改。${lockedTestsNote}`,
+    `- **多步/多 Wave 增量自检**：若 \`PLAN.md\` 包含多个阶段（Wave）或涉及超过 3 个文件，每完成一个阶段即运行局部类型检查或针对性单测确认无回归后再推进下一阶段，避免问题堆积到收尾一次性爆发。`,
+  ].join("\n");
 }
 
 /**
@@ -534,7 +486,9 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
       ? (readOptionalText(store.paths.planMd(card.id)) ?? "")
       : "";
   const rawDecisions = readOptionalText(store.paths.decisionsMd(card.id)) ?? "";
-  const decisions = rawDecisions ? formatDecisionsForHandoff(rawDecisions) : "";
+  const decisions = rawDecisions
+    ? formatDecisionsForHandoff(rawDecisions, { diskPath: store.paths.decisionsMd(card.id) })
+    : "";
   const hasAdvisorOrHumanDecision =
     decisions.length > 0 &&
     /decider=(advisor|human)|技术顾问裁决|最终决定与重跑范围/.test(decisions);
@@ -637,7 +591,9 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
   // Stage context projection (progressive disclosure against Context Rot)
   const artifactSections: string[] = [];
   if (brief) {
-    artifactSections.push(`## 立项说明 (BRIEF)\n${brief}`);
+    artifactSections.push(
+      `## 立项说明 (BRIEF)\n${compactHandoffSection(brief, 16_000, store.paths.briefMd(card.id))}`,
+    );
   }
   if (researchDoc) {
     if (stage === "implement" && planDoc.trim().length > 0) {
@@ -645,7 +601,9 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
         `## 调研结论 (RESEARCH.md 指针)\n- 调研结论已收敛至下方 \`PLAN.md\`，如需核查原始代码地图请按需读取：${store.paths.researchMd(card.id)}`,
       );
     } else if (stage !== "accept") {
-      artifactSections.push(`## 调研结论 (RESEARCH.md)\n${researchDoc}`);
+      artifactSections.push(
+        `## 调研结论 (RESEARCH.md)\n${compactHandoffSection(researchDoc, 24_000, store.paths.researchMd(card.id))}`,
+      );
     }
   }
   if (planDoc) {
@@ -654,7 +612,9 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
         `## 技术实施方案 (PLAN.md 指针)\n- 真实验收应保持用户视角黑盒核查；如需对照方案详情可按需读取：${store.paths.planMd(card.id)}`,
       );
     } else {
-      artifactSections.push(`## 技术实施方案 (PLAN.md)\n${planDoc}`);
+      artifactSections.push(
+        `## 技术实施方案 (PLAN.md)\n${compactHandoffSection(planDoc, 24_000, store.paths.planMd(card.id))}`,
+      );
     }
   }
   const contextMapDoc =
