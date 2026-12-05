@@ -359,3 +359,14 @@ files = [
   "packages/kernel/src/store/sqlite.ts",
 ]
 defect = "dispatchAgentStageRun 在工作树准备、检查点与热会话 probe/send 等异步间隙内未重核任务状态，且 persistRunBeforeDispatch 与 acquireStageLease 未要求任务仍处于 queued 或 running 状态，导致预租约与热发送窗口并发收到 pause/cancel 后仍落盘 RUN.yaml 并追加 running 事件将已暂停或已取消任务复活。"
+
+[[cases]]
+id = "R43"
+intro = "f49c6c024c03de281d9173216ab1bb86469f941b"
+fix = ["46770f44c8fbd175a7989024f3c442400f44c735"]
+risk = "high"
+files = [
+  "packages/kernel/src/server/orchestrator.ts",
+  "packages/kernel/src/state/escalation.ts",
+]
+defect = "f49c6c0 将自动化 accept (verifier) 移入闭环且置于 review 之前，但 finalizeVerifierRun 在业务失败时未接入独立轮次上限与同因停滞熔断导致无限空转，且 computeConsecutiveSameReviewerFailureCount 与 triageAttempted 未跳过闭环中间阶段导致审查同因停滞失效及 triage 重试死循环。"
