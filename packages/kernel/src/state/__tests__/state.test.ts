@@ -397,8 +397,8 @@ describe("6+1 state transitions, track stages, and external side-effect idempote
     expect(getTrackStages("L2", true)).toEqual([
       "implement",
       "verify",
-      "review",
       "accept",
+      "review",
       "deliver",
     ]);
 
@@ -408,7 +408,9 @@ describe("6+1 state transitions, track stages, and external side-effect idempote
     expect(nextStageAfter("L1", "accept", true)).toBe("deliver");
     expect(nextStageAfter("L1", "deliver", false)).toBeNull();
     expect(nextStageAfter("L2", "verify", false)).toBe("review");
-    expect(nextStageAfter("L2", "review", true)).toBe("accept");
+    expect(nextStageAfter("L2", "verify", true)).toBe("accept");
+    expect(nextStageAfter("L2", "accept", true)).toBe("review");
+    expect(nextStageAfter("L2", "review", true)).toBe("deliver");
 
     expect(() => getTrackStages("L3", false)).toThrowError(UnsupportedTrackError);
     expect(() => nextStageAfter("L3", "implement", false)).toThrowError(UnsupportedTrackError);
@@ -715,15 +717,48 @@ describe("Escalation chain, circuit breaker, advisor authorization, and gate ver
       nextStage: "deliver",
     });
 
-    const humanAcceptPass = evaluateReviewerStageOutcome(
+    const workflowlessHumanAcceptCard = makeTaskCard({
+      track: "L2",
+      contract: { ...makeTaskCard().contract, human_accept: true },
+    });
+    expect(getTaskPipelineStages(workflowlessHumanAcceptCard)).toEqual([
+      "implement",
+      "verify",
+      "accept",
+      "review",
+      "deliver",
+    ]);
+    const workflowlessPass = evaluateReviewerStageOutcome(
+      workflowlessHumanAcceptCard,
+      makeReviewerReceipt({ verdict: "pass", p0: 0, p1: 0 }),
+      makeCounters(),
+    );
+    expect(workflowlessPass).toEqual({
+      action: "advance_stage",
+      level: "none",
+      passed: true,
+      forgedPassIgnored: false,
+      nextStage: "deliver",
+    });
+
+    const approvalAcceptPass = evaluateReviewerStageOutcome(
       makeTaskCard({
         track: "L2",
-        contract: { ...makeTaskCard().contract, human_accept: true },
+        workflow: buildCustomWorkflow({
+          preset: "custom",
+          includePlan: false,
+          includeReview: true,
+          includeAccept: true,
+          acceptMode: "approval",
+          deliverApproval: false,
+          hostTwoPhase: false,
+          hasDeliverCmd: false,
+        }),
       }),
       makeReviewerReceipt({ verdict: "pass", p0: 0, p1: 0 }),
       makeCounters(),
     );
-    expect(humanAcceptPass).toEqual({
+    expect(approvalAcceptPass).toEqual({
       action: "advance_stage",
       level: "none",
       passed: true,

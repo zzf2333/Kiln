@@ -71,7 +71,7 @@ export function getTrackStages(track: Track, humanAccept: boolean): readonly Sta
         : (["implement", "verify", "deliver"] as const);
     case "L2":
       return humanAccept
-        ? (["implement", "verify", "review", "accept", "deliver"] as const)
+        ? (["implement", "verify", "accept", "review", "deliver"] as const)
         : (["implement", "verify", "review", "deliver"] as const);
     case "L3":
       throw new UnsupportedTrackError(track);
@@ -99,7 +99,7 @@ export function nextStageAfter(
 
 /**
  * Resolves the ordered execution stages for a task card:
- * delegates to `card.workflow` when present, or falls back to legacy `L1`/`L2` track pipelines.
+ * delegates uniformly to `getWorkflowStages(card, effectiveTrack)` and throws `UnsupportedTrackError` for `L3`.
  */
 export function getTaskPipelineStages(
   card: WorkflowCardLike,
@@ -107,9 +107,6 @@ export function getTaskPipelineStages(
 ): readonly StageId[] {
   if (effectiveTrack === "L3") {
     throw new UnsupportedTrackError("L3");
-  }
-  if (!card.workflow) {
-    return getTrackStages(effectiveTrack, Boolean(card.contract.human_accept));
   }
   return getWorkflowStages(card, effectiveTrack);
 }

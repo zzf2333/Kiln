@@ -354,7 +354,7 @@ describe("Track 5 [B12.4] review checklist HTTP API", () => {
     expect(body).toMatchObject({
       mode: "waived_and_advanced",
       status: "queued",
-      stage: "accept",
+      stage: "deliver",
     });
 
     // Put task into waiting(budget_exceeded) and ensure checklist rework is blocked with 409

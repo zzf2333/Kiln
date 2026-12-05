@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   WorkflowBlueprintSchema,
+  applyAdvisorWorkflowPatch,
   buildCustomWorkflow,
   buildWorkflowPreset,
   createDefaultWorkflowTemplates,
@@ -163,5 +164,100 @@ describe("Track 4: automated accept(verifier) runs before review inside loop", (
       ],
     });
     expect(legacy.ok).toBe(true);
+  });
+
+  it("applyAdvisorWorkflowPatch from review preserves accept in spliced tail without duplicating on re-patch", () => {
+    const full = buildWorkflowPreset("full_delivery");
+    const first = applyAdvisorWorkflowPatch({
+      currentBlueprint: full,
+      sourceStepIndex: 4,
+      sourceStage: "review",
+      rationale: "Re-plan after review",
+      replaceRemainingSteps: [
+        { kind: "agent", stage: "plan", role: "advisor", fresh_context: true },
+        { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+        { kind: "agent", stage: "review", role: "reviewer", fresh_context: true },
+      ],
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) throw new Error(first.errors.join("; "));
+    const firstFlat = flattenWorkflowSteps(first.blueprint);
+    const firstTail = firstFlat.slice(first.resumeStepIndex).map((n) => n.stage);
+    expect(firstTail).toEqual([
+      "plan",
+      "implement",
+      "verify",
+      "review",
+      "accept",
+      "deliver",
+      "deliver",
+    ]);
+
+    // Second patch from the spliced tail's review must keep exactly 1 accept in the new tail
+    const secondReviewIdx = firstFlat.map((n) => n.stage).lastIndexOf("review");
+    const second = applyAdvisorWorkflowPatch({
+      currentBlueprint: first.blueprint,
+      sourceStepIndex: secondReviewIdx,
+      sourceStage: "review",
+      rationale: "Re-plan a second time",
+      replaceRemainingSteps: [
+        { kind: "agent", stage: "plan", role: "advisor", fresh_context: true },
+        { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+        { kind: "agent", stage: "review", role: "reviewer", fresh_context: true },
+      ],
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) throw new Error(second.errors.join("; "));
+    const secondTail = flattenWorkflowSteps(second.blueprint)
+      .slice(second.resumeStepIndex)
+      .map((n) => n.stage);
+    expect(secondTail.filter((s) => s === "accept")).toHaveLength(1);
+    expect(secondTail).toEqual([
+      "plan",
+      "implement",
+      "verify",
+      "review",
+      "accept",
+      "deliver",
+      "deliver",
+    ]);
+  });
+
+  it("applyAdvisorWorkflowPatch from review injects verifier accept before review inside replacement loop", () => {
+    const full = buildWorkflowPreset("full_delivery");
+    const res = applyAdvisorWorkflowPatch({
+      currentBlueprint: full,
+      sourceStepIndex: 4,
+      sourceStage: "review",
+      rationale: "Replace tail with fresh review loop",
+      replaceRemainingSteps: [
+        {
+          kind: "loop",
+          max_rounds: 2,
+          stuck_threshold: 2,
+          steps: [
+            { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+            { kind: "gate", stage: "verify", check: "full" },
+            { kind: "agent", stage: "review", role: "reviewer", fresh_context: true },
+          ],
+        },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.errors.join("; "));
+    const tailLoop = res.blueprint.steps.find((s, i) => i >= 4 && s.kind === "loop");
+    expect(tailLoop?.kind).toBe("loop");
+    if (tailLoop?.kind === "loop") {
+      expect(tailLoop.steps.map((n) => n.stage)).toEqual([
+        "implement",
+        "verify",
+        "accept",
+        "review",
+      ]);
+    }
+    const flatTail = flattenWorkflowSteps(res.blueprint)
+      .slice(res.resumeStepIndex)
+      .map((n) => n.stage);
+    expect(flatTail).toEqual(["implement", "verify", "accept", "review", "deliver", "deliver"]);
   });
 });
