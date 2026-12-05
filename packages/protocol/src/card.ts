@@ -39,6 +39,7 @@ import {
   WorkspaceModeSchema,
 } from "./card-events.js";
 import { MidFlightSubtaskSpecSchema } from "./receipts.js";
+import { AcceptEvidencePolicySchema } from "./card-accept.js";
 import { WorkflowBlueprintSchema } from "./workflow.js";
 
 export * from "./card-events.js";
@@ -264,6 +265,7 @@ export const CardContractSchema = z.object({
   scope: z.array(z.string().min(1)),
   non_goals: z.array(z.string().min(1)).optional(),
   accept_entry: AcceptEntryConfigSchema.optional(),
+  evidence_policy: AcceptEvidencePolicySchema.optional(),
   deliver: DeliverConfigSchema,
   human_accept: z.boolean().default(false),
   require_review: z.boolean().optional(),
@@ -499,6 +501,7 @@ export const SpaceConfigSchema = z.object({
   clone_deps: z.array(z.string()).default([]),
   default_accept_cmd: z.string().min(1).optional(),
   accept_entry: AcceptEntryConfigSchema.optional(),
+  evidence_policy: AcceptEvidencePolicySchema.optional(),
   verifier_playbook_path: z.string().trim().min(1).optional(),
   freeze_patterns: z.array(z.string()).default([]),
   pinned: z.boolean().optional(),

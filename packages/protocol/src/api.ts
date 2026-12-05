@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AcceptEntryConfigSchema,
+  AcceptEvidencePolicySchema,
   DecisionActionSchema,
   PrioritySchema,
   SpaceScriptsSchema,
@@ -103,6 +104,7 @@ export const UpsertSpaceRequestSchema = z.object({
   clone_deps: z.array(z.string().trim().min(1)).default([]),
   default_accept_cmd: z.string().trim().min(1).optional(),
   accept_entry: AcceptEntryConfigSchema.optional(),
+  evidence_policy: AcceptEvidencePolicySchema.optional(),
   verifier_playbook_path: z.string().trim().min(1).optional(),
   freeze_patterns: z.array(z.string().trim().min(1)).default([]),
   pinned: z.boolean().optional(),

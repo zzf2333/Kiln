@@ -2,10 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import type {
   AcceptEntryConfig,
+  AcceptEntryKind,
   AcceptEvidenceFileCheck,
+  AcceptEvidencePolicy,
   AcceptServiceStatus,
   AcceptTrafficSummary,
   AcceptVerificationReport,
+  VerifierCapability,
+  VerifierEntryMode,
   VerifierReceiptFrontmatter,
 } from "@kiln/protocol";
 import { realpathCanonical } from "../store/fs-atomic.js";
@@ -83,10 +87,36 @@ export interface ValidateVerifierEvidenceGateInput {
   runStartedAtIso: string;
   evidenceDir: string;
   acceptEntry: AcceptEntryConfig;
+  evidencePolicy?: AcceptEvidencePolicy;
   receipt: VerifierReceiptFrontmatter;
   workspaceMutated: boolean;
   services: readonly AcceptServiceStatus[];
   traffic: AcceptTrafficSummary;
+}
+
+/**
+ * Resolves the effective acceptance evidence policy from explicit card/space configuration
+ * or falls back cleanly to legacy entry-mode visual rules.
+ */
+export function resolveEffectiveEvidencePolicy(input: {
+  cardPolicy?: AcceptEvidencePolicy;
+  spacePolicy?: AcceptEvidencePolicy;
+  acceptEntry: { kind: AcceptEntryKind; required_capability?: VerifierCapability };
+  receiptEntryMode?: VerifierEntryMode;
+}): AcceptEvidencePolicy {
+  if (input.cardPolicy !== undefined) return input.cardPolicy;
+  if (input.spacePolicy !== undefined) return input.spacePolicy;
+  const { acceptEntry, receiptEntryMode } = input;
+  if (acceptEntry.kind === "desktop_app" || receiptEntryMode === "desktop_gui") {
+    return { kind: "visual", min_images: 1, source: "desktop" };
+  }
+  if (
+    (acceptEntry.kind === "http_server" && acceptEntry.required_capability === "browser") ||
+    receiptEntryMode === "browser"
+  ) {
+    return { kind: "visual", min_images: 1, source: "browser" };
+  }
+  return { kind: "none" };
 }
 
 /**
@@ -106,6 +136,7 @@ export function validateVerifierEvidenceGate(
     runStartedAtIso,
     evidenceDir,
     acceptEntry,
+    evidencePolicy,
     receipt,
     workspaceMutated,
     services,
@@ -167,6 +198,8 @@ export function validateVerifierEvidenceGate(
   const minAllowedMtimeMs = Number.isFinite(parsedStartMs) ? parsedStartMs - 2_000 : 0;
 
   const evidenceChecks: AcceptEvidenceFileCheck[] = [];
+  const seenNormRel = new Set<string>();
+  const seenCanonicalFiles = new Set<string>();
   let validImageCount = 0;
 
   for (const rawPath of declaredRawPaths) {
@@ -182,6 +215,10 @@ export function validateVerifierEvidenceGate(
       });
       continue;
     }
+    if (seenNormRel.has(normRel)) {
+      continue;
+    }
+    seenNormRel.add(normRel);
 
     const ext = path.extname(normRel).toLowerCase();
     const isImageExt = IMAGE_EXTENSIONS.has(ext);
@@ -240,6 +277,10 @@ export function validateVerifierEvidenceGate(
       });
       continue;
     }
+    if (seenCanonicalFiles.has(realFile)) {
+      continue;
+    }
+    seenCanonicalFiles.add(realFile);
 
     if (!stat.isFile() || stat.size <= 0) {
       addReason("evidence_file_empty");
@@ -297,14 +338,19 @@ export function validateVerifierEvidenceGate(
     });
   }
 
-  const requiresVisualEvidence =
-    receipt.entry_mode === "browser" ||
-    receipt.entry_mode === "desktop_gui" ||
-    (acceptEntry.kind === "http_server" && acceptEntry.required_capability === "browser") ||
-    acceptEntry.kind === "desktop_app";
+  const effectivePolicy = resolveEffectiveEvidencePolicy({
+    ...(evidencePolicy !== undefined ? { cardPolicy: evidencePolicy } : {}),
+    acceptEntry,
+    ...(receipt.entry_mode !== undefined ? { receiptEntryMode: receipt.entry_mode } : {}),
+  });
+  const validFileCount = evidenceChecks.filter((ev) => ev.valid).length;
 
-  if (receipt.verdict === "pass" && requiresVisualEvidence && validImageCount === 0) {
-    addReason("missing_visual_evidence");
+  if (receipt.verdict === "pass") {
+    if (effectivePolicy.kind === "visual" && validImageCount < effectivePolicy.min_images) {
+      addReason("missing_visual_evidence");
+    } else if (effectivePolicy.kind === "artifacts" && validFileCount < effectivePolicy.min_files) {
+      addReason("missing_evidence_artifacts");
+    }
   }
 
   const gateOk = rejectionReasons.length === 0;
@@ -318,6 +364,7 @@ export function validateVerifierEvidenceGate(
     checked_at: new Date().toISOString(),
     entry_kind: acceptEntry.kind,
     ...(receipt.entry_mode !== undefined ? { entry_mode: receipt.entry_mode } : {}),
+    evidence_policy: effectivePolicy,
     verdict: finalVerdict,
     gate_ok: gateOk,
     rejection_reasons: rejectionReasons,

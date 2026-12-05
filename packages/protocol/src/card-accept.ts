@@ -1,6 +1,25 @@
 import { z } from "zod";
 import { ACCEPT_ENTRY_KINDS, STAGE_IDS, VERIFIER_ENTRY_MODES } from "./constants.js";
 
+export const ACCEPT_VISUAL_SOURCES = ["browser", "desktop", "tui_or_render"] as const;
+export type AcceptVisualSource = (typeof ACCEPT_VISUAL_SOURCES)[number];
+
+export const AcceptEvidencePolicySchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("none"),
+  }),
+  z.object({
+    kind: z.literal("artifacts"),
+    min_files: z.number().int().min(1).max(20).default(1),
+  }),
+  z.object({
+    kind: z.literal("visual"),
+    min_images: z.number().int().min(1).max(20).default(1),
+    source: z.enum(ACCEPT_VISUAL_SOURCES).default("tui_or_render"),
+  }),
+]);
+export type AcceptEvidencePolicy = z.infer<typeof AcceptEvidencePolicySchema>;
+
 export const AcceptServiceStatusSchema = z.object({
   name: z.string().min(1),
   status: z.enum(["ready", "failed", "crashed", "stopped"]),
@@ -54,6 +73,7 @@ export const AcceptVerificationReportSchema = z.object({
   checked_at: z.string().min(1),
   entry_kind: z.enum(ACCEPT_ENTRY_KINDS),
   entry_mode: z.enum(VERIFIER_ENTRY_MODES).optional(),
+  evidence_policy: AcceptEvidencePolicySchema.optional(),
   verdict: z.enum(["pass", "fail", "blocked"]),
   gate_ok: z.boolean(),
   rejection_reasons: z.array(z.string()).default([]),

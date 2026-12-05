@@ -325,6 +325,21 @@ export function DetailAcceptBarSection({
               {latestReport.entry_mode ? (
                 <span className="chip">{latestReport.entry_mode}</span>
               ) : null}
+              {latestReport.evidence_policy?.kind === "visual" ? (
+                <span className="chip" data-accept-evidence-policy="visual">
+                  视觉取证 ·{" "}
+                  {latestReport.evidence_policy.source === "tui_or_render"
+                    ? "TUI/渲染"
+                    : latestReport.evidence_policy.source === "browser"
+                      ? "浏览器"
+                      : "桌面"}{" "}
+                  ≥{latestReport.evidence_policy.min_images}图
+                </span>
+              ) : latestReport.evidence_policy?.kind === "artifacts" ? (
+                <span className="chip" data-accept-evidence-policy="artifacts">
+                  产物取证 ≥{latestReport.evidence_policy.min_files}份
+                </span>
+              ) : null}
               {latestReport.traffic.observed ? (
                 <span className="chip">
                   代理观测 {latestReport.traffic.total_requests} 次请求 · 4xx/5xx:{" "}
@@ -370,6 +385,18 @@ export function DetailAcceptBarSection({
                   {sc.status === "pass" ? "✓" : sc.status === "fail" ? "✕" : "-"} {sc.name}
                 </span>
               ))}
+            </div>
+          ) : null}
+
+          {latestReport.evidence_policy?.kind === "visual" &&
+          validImages.length < latestReport.evidence_policy.min_images ? (
+            <div
+              className="warn-line"
+              data-accept-missing-visual="true"
+              style={{ marginTop: "6px" }}
+            >
+              尚未落盘足量有效视觉截图证据（已校验 {validImages.length} / 要求至少{" "}
+              {latestReport.evidence_policy.min_images} 张有效 PNG/JPEG/WebP）。
             </div>
           ) : null}
 

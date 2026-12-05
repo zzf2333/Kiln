@@ -34,7 +34,6 @@ import {
   RunMetaSchema,
   RunSpaceScriptRequestSchema,
   SessionRefSchema,
-  SpaceConfigSchema,
   StageIdSchema,
   SteerTaskRequestSchema,
   SyncPricingRequestSchema,
@@ -202,6 +201,7 @@ import {
   resolveNativeTuiCommand,
 } from "./tui-launcher.js";
 import { extractActiveSteerNotes } from "./orchestrator-handoff.js";
+import { buildUpsertedSpaceConfig } from "./accept-guidance.js";
 
 export type HttpApiListenerMode = "local" | "remote";
 
@@ -1436,31 +1436,9 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     }
     const body = UpsertSpaceRequestSchema.parse(await readJsonBodyStrict(c));
     const inspected = await inspectGitSpacePath(body.repo_path);
-    const existed = store.readSpace(spaceId) !== null;
-    const space = SpaceConfigSchema.parse({
-      schema_version: 1,
-      id: spaceId,
-      name: body.name,
-      repo_path: inspected.repo_path,
-      default_branch: body.default_branch,
-      copy_untracked: body.copy_untracked,
-      clone_deps: body.clone_deps,
-      freeze_patterns: body.freeze_patterns,
-      ...(body.default_accept_cmd !== undefined
-        ? { default_accept_cmd: body.default_accept_cmd }
-        : {}),
-      ...(body.accept_entry !== undefined ? { accept_entry: body.accept_entry } : {}),
-      ...(body.verifier_playbook_path !== undefined
-        ? { verifier_playbook_path: body.verifier_playbook_path }
-        : {}),
-      ...(body.intake_checklist !== undefined ? { intake_checklist: body.intake_checklist } : {}),
-      ...(body.accept_scenarios !== undefined ? { accept_scenarios: body.accept_scenarios } : {}),
-      ...(body.default_workflow_preset !== undefined
-        ? { default_workflow_preset: body.default_workflow_preset }
-        : {}),
-      ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
-      ...(body.scripts !== undefined ? { scripts: body.scripts } : {}),
-    });
+    const existing = store.readSpace(spaceId);
+    const existed = existing !== null;
+    const space = buildUpsertedSpaceConfig(spaceId, inspected.repo_path, body, existing);
     store.writeSpace(space);
     sseHub.publish({ type: "catalog.changed", scope: "spaces", at: new Date().toISOString() });
     return c.json({ ok: true, space }, existed ? 200 : 201);

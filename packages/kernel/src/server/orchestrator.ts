@@ -198,10 +198,10 @@ import {
   type AcceptEnvStarterFn,
 } from "./accept-env.js";
 import {
-  detectImageMagic,
-  normalizeDeclaredEvidenceRelPath,
-  validateVerifierEvidenceGate,
-} from "./accept-evidence.js";
+  buildAcceptFailureDeltaSummary,
+  buildAcceptMissingEvidenceEscalation,
+} from "./accept-guidance.js";
+import { validateVerifierEvidenceGate } from "./accept-evidence.js";
 import { extractDeterministicTaskRetro, runAiTaskRetro } from "./retro-engine.js";
 import {
   DEFAULT_WARM_CACHE_TTL_MS,
@@ -1801,91 +1801,15 @@ export class KilnOrchestrator {
           AcceptVerificationReportSchema,
         );
         if (acceptReport && (!acceptReport.gate_ok || acceptReport.verdict !== "pass")) {
-          const lines: string[] = [
-            `- 验收 Run: ${r.meta.run_id} (verdict=${acceptReport.verdict}, gate_ok=${acceptReport.gate_ok})`,
-          ];
-          if (acceptReport.rejection_reasons.length > 0) {
-            lines.push(`- 拦截/失败原因: ${acceptReport.rejection_reasons.join(", ")}`);
-          }
-          if (acceptReport.prepare_error) {
-            lines.push(`- 环境准备失败: ${acceptReport.prepare_error.slice(0, 800)}`);
-          }
-          if (acceptReport.command_error) {
-            lines.push(
-              `- 命令执行错误: \`${acceptReport.command_error.command}\` (exit=${String(acceptReport.command_error.exit_code)}) — ${acceptReport.command_error.detail.slice(0, 400)}`,
-            );
-          }
-          const invalidEvidence = acceptReport.evidence_files.filter((ev) => !ev.valid);
-          if (invalidEvidence.length > 0) {
-            lines.push(
-              `- 缺失或无效证据路径（CLI 任务无需截图请设 evidence_files: []，勿引用未生成文件）: ${invalidEvidence
-                .map((ev) => `${ev.rel_path}${ev.error ? ` (${ev.error})` : ""}`)
-                .join(", ")}`,
-            );
-          }
-          const failedScenarios = acceptReport.scenarios.filter((s) => s.status === "fail");
-          if (failedScenarios.length > 0) {
-            lines.push(
-              `- 失败场景:\n${failedScenarios
-                .map((s) => `  - ${s.name}${s.note ? `: ${s.note}` : ""}`)
-                .join("\n")}`,
-            );
-          }
-          for (const svc of acceptReport.services) {
-            if (svc.status === "crashed" || svc.status === "failed") {
-              lines.push(
-                `- 被测服务异常 [${svc.name}] (${svc.status}, exit=${String(svc.exit_code)}):`,
-              );
-              if (svc.tail_log) {
-                lines.push("```\n" + svc.tail_log.slice(-1000) + "\n```");
-              }
-            }
-          }
-          if (acceptReport.traffic.error_responses.length > 0) {
-            lines.push(
-              `- 代理观测到的异常响应: ${acceptReport.traffic.error_responses
-                .slice(0, 8)
-                .map((e) => `${e.service} ${e.method} ${e.path} -> ${e.status}`)
-                .join("; ")}`,
-            );
-          }
-          const rawReceipt = r.hasReceipt
-            ? readOptionalText(this.store.paths.receiptMd(taskId, r.dirName))
-            : null;
-          if (rawReceipt) {
-            const parsedVerifier = parseAndValidateReceipt("verifier", rawReceipt);
-            if (parsedVerifier.ok) {
-              const detail = extractSection(parsedVerifier.body, "验收场景明细");
-              if (detail) {
-                lines.push(`- 验收说明:\n${detail.trim().slice(0, 1200)}`);
-              }
-            }
-          }
-          const evidenceDir = this.store.paths.runEvidenceDir(taskId, r.dirName);
-          for (const ev of acceptReport.evidence_files) {
-            if (!ev.valid || ev.kind !== "image" || previousAcceptImagePaths.length >= 4) {
-              continue;
-            }
-            const normRel = normalizeDeclaredEvidenceRelPath(ev.rel_path);
-            if (!normRel) continue;
-            const absImg = path.resolve(evidenceDir, normRel);
-            if (fs.existsSync(absImg)) {
-              const magic = ev.mime_type ?? detectImageMagic(fs.readFileSync(absImg));
-              if (magic === "image/png" || magic === "image/jpeg" || magic === "image/webp") {
-                previousAcceptImagePaths.push({
-                  path: absImg,
-                  mimeType: magic,
-                  filename: path.basename(absImg),
-                });
-              }
-            }
-          }
-          if (previousAcceptImagePaths.length > 0) {
-            lines.push(
-              `- 失败视觉证据文件: ${previousAcceptImagePaths.map((a) => a.path).join(", ")}`,
-            );
-          }
-          previousAcceptSummary = lines.join("\n");
+          previousAcceptSummary = buildAcceptFailureDeltaSummary({
+            store: this.store,
+            taskId,
+            runDirName: r.dirName,
+            runId: r.meta.run_id,
+            hasReceipt: r.hasReceipt,
+            acceptReport,
+            outImagePaths: previousAcceptImagePaths,
+          });
         }
       }
       if (
@@ -6833,8 +6757,18 @@ export class KilnOrchestrator {
     const missingPaths =
       escalationMeta?.missingEvidencePaths?.filter((p) => p.trim().length > 0) ?? [];
     const hasMissingEvidence = stage === "accept" && missingPaths.length > 0;
-    const questionText = hasMissingEvidence
-      ? `任务 "${card.title}" 在「真实验收」阶段声明的证据文件不存在或无效（缺失相对路径：${missingPaths.join("、")}），被门禁拦截（${decision.reason}）。请补齐证据文件，或清理 CLI 任务中的无效截图引用后再重试「真实验收」。`
+    const evidencePolicy =
+      card.contract.evidence_policy ?? this.store.readSpace(card.space)?.evidence_policy;
+    const missingGuide = hasMissingEvidence
+      ? buildAcceptMissingEvidenceEscalation({
+          title: card.title,
+          reason: decision.reason,
+          missingPaths,
+          ...(evidencePolicy !== undefined ? { evidencePolicy } : {}),
+        })
+      : null;
+    const questionText = missingGuide
+      ? missingGuide.question
       : formatStageFailureQuestion(card.title, stage, decision.reason, receiptBlocked);
 
     const pending = PendingDecisionSchema.parse({
@@ -6850,8 +6784,8 @@ export class KilnOrchestrator {
           id: "opt-retry-stage",
           label: receiptBlocked
             ? `切换底座后重试「${STAGE_LABEL_ZH[stage] ?? stage}」`
-            : hasMissingEvidence
-              ? "补齐证据或改用 CLI 核验后重试「真实验收」"
+            : missingGuide
+              ? missingGuide.optionLabel
               : `重试「${STAGE_LABEL_ZH[stage] ?? stage}」阶段`,
           action: "resume",
           target_stage: stage,
@@ -6860,10 +6794,8 @@ export class KilnOrchestrator {
                 cost_note:
                   "当前底座连续未能产出合规回执，建议先前往「工作流」将该阶段切换为其他可用底座后再恢复推进",
               }
-            : hasMissingEvidence
-              ? {
-                  cost_note: `缺失或无效相对路径：${missingPaths.join("、")}（CLI 任务无需截图请设 evidence_files: []）`,
-                }
+            : missingGuide
+              ? { cost_note: missingGuide.costNote }
               : {}),
           recommended: !receiptBlocked,
         },
@@ -8561,12 +8493,15 @@ export class KilnOrchestrator {
       return;
     }
 
+    const evidencePolicy =
+      card.contract.evidence_policy ?? this.store.readSpace(card.space)?.evidence_policy;
     const acceptReport = validateVerifierEvidenceGate({
       runId: runMeta.run_id,
       contractVersion: card.contract_version,
       runStartedAtIso: runMeta.started_at,
       evidenceDir: this.store.paths.runEvidenceDir(taskId, runDirName),
       acceptEntry,
+      ...(evidencePolicy !== undefined ? { evidencePolicy } : {}),
       receipt: parsed.frontmatter,
       workspaceMutated,
       services: envSnapshot?.services ?? [],

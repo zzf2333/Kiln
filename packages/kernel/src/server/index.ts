@@ -244,6 +244,7 @@ export {
 export {
   detectImageMagic,
   normalizeDeclaredEvidenceRelPath,
+  resolveEffectiveEvidencePolicy,
   validateVerifierEvidenceGate,
   type ValidateVerifierEvidenceGateInput,
 } from "./accept-evidence.js";
