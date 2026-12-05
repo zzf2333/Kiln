@@ -29,6 +29,7 @@ import {
   hasUnconsumedPostDispatchSteer,
 } from "./orchestrator-steer-notes.js";
 import { readOptionalText } from "./pending-decisions.js";
+import { resolveVerifierPlaybookSection } from "./pickup-context.js";
 
 export {
   extractActiveSteerNotes,
@@ -275,6 +276,7 @@ export interface BuildHandoffParams {
   previousReviewSummary?: string | null;
   cumulativeDiffStat?: string | null;
   previousAcceptSummary?: string | null;
+  derivedPickupSummary?: string | null;
   acceptEnvContext?: AcceptEnvHandoffContext | null;
   implementMode?: "normal" | "dry_run_only" | "test_first_lock";
   lockedContractTests?: readonly string[];
@@ -472,6 +474,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     previousReviewSummary,
     cumulativeDiffStat,
     previousAcceptSummary,
+    derivedPickupSummary,
     acceptEnvContext,
     implementMode,
     lockedContractTests,
@@ -728,11 +731,14 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
 
   const acceptDeltaSection =
     previousAcceptSummary && previousAcceptSummary.trim().length > 0
-      ? [`## 上轮真实验收失败现场`, previousAcceptSummary.trim()].join("\n")
+      ? `## 上轮真实验收失败现场\n${previousAcceptSummary.trim()}`
       : "";
-
-  const spaceAcceptScenarios =
-    stage === "accept" ? (store.readSpace(card.space)?.accept_scenarios ?? []) : [];
+  const derivedPickupSection =
+    derivedPickupSummary && derivedPickupSummary.trim().length > 0
+      ? `## 接棒现场事实（内核实时推导）\n${derivedPickupSummary.trim()}`
+      : "";
+  const spaceCfg = store.readSpace(card.space);
+  const spaceAcceptScenarios = stage === "accept" ? (spaceCfg?.accept_scenarios ?? []) : [];
   const spaceAcceptScenariosSection =
     stage === "accept" && spaceAcceptScenarios.length > 0
       ? [
@@ -740,6 +746,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
           ...spaceAcceptScenarios.map((sc, idx) => `- 回归场景 ${idx + 1}: ${sc}`),
         ].join("\n")
       : "";
+  const verifierPlaybookSection = resolveVerifierPlaybookSection({ cwd, space: spaceCfg, stage });
 
   const acceptEnvSection =
     stage === "accept" && acceptEnvContext
@@ -781,12 +788,10 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
           : []),
       ].join("\n")
     : "";
-
   const deliverConflictSection =
     deliverConflictNote && deliverConflictNote.trim().length > 0
-      ? [`## 合并冲突按需处理指令`, deliverConflictNote.trim()].join("\n")
+      ? `## 合并冲突按需处理指令\n${deliverConflictNote.trim()}`
       : "";
-
   const postRunDecidedSection =
     latestImplementDecidedNotes.length > 0
       ? [
@@ -799,6 +804,24 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
           ),
         ].join("\n")
       : "";
+
+  const tailSections = [
+    advisorContextSection,
+    escalationDeltaSection,
+    deliverConflictSection,
+    acceptEnvSection,
+    verifierPlaybookSection,
+    spaceAcceptScenariosSection,
+    acceptDeltaSection,
+    derivedPickupSection,
+    failureDeltaSection,
+    reviewDeltaSection,
+    cumulativeDiffSection,
+    postRunDecidedSection,
+    steerSection,
+  ]
+    .filter(Boolean)
+    .flatMap((sec) => [sec, ``]);
 
   const dynamicTail = [
     `# 本轮执行指令 (${stage} · round ${round})`,
@@ -833,17 +856,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
       ...(lockedContractTests !== undefined ? { lockedContractTests } : {}),
     }),
     ``,
-    ...(advisorContextSection ? [advisorContextSection, ``] : []),
-    ...(escalationDeltaSection ? [escalationDeltaSection, ``] : []),
-    ...(deliverConflictSection ? [deliverConflictSection, ``] : []),
-    ...(acceptEnvSection ? [acceptEnvSection, ``] : []),
-    ...(spaceAcceptScenariosSection ? [spaceAcceptScenariosSection, ``] : []),
-    ...(acceptDeltaSection ? [acceptDeltaSection, ``] : []),
-    ...(failureDeltaSection ? [failureDeltaSection, ``] : []),
-    ...(reviewDeltaSection ? [reviewDeltaSection, ``] : []),
-    ...(cumulativeDiffSection ? [cumulativeDiffSection, ``] : []),
-    ...(postRunDecidedSection ? [postRunDecidedSection, ``] : []),
-    ...(steerSection ? [steerSection, ``] : []),
+    ...tailSections,
   ].join("\n");
 
   const fullMarkdown = `${stablePrefix}\n---\n\n${dynamicTail}`;

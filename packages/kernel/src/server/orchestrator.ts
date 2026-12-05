@@ -188,6 +188,7 @@ import {
   type AcceptEnvHandoffContext,
   type HandoffPayload,
 } from "./orchestrator-handoff.js";
+import { buildDerivedPickupSummary } from "./pickup-context.js";
 import {
   startAcceptEnvSession,
   type AcceptEnvLiveSnapshot,
@@ -1960,6 +1961,7 @@ export class KilnOrchestrator {
     escalatedDiffStat?: string;
     deliverConflictNote?: string;
     cumulativeDiffStat?: string | null;
+    derivedPickupSummary?: string | null;
     acceptEnvContext?: AcceptEnvHandoffContext | null;
     implementMode?: "normal" | "dry_run_only" | "test_first_lock";
     lockedContractTests?: readonly string[];
@@ -3402,6 +3404,19 @@ export class KilnOrchestrator {
           r.meta.run_id !== runId,
       );
 
+    const derivedPickupSummary =
+      plan.stage === "implement"
+        ? await buildDerivedPickupSummary({
+            store: this.store,
+            card: plan.card,
+            cwd: workspace.cwd,
+            stage: plan.stage,
+            round: plan.round,
+            priorRuns: this.listCurrentWindowRuns(plan.taskId, plan.card),
+            baseRef: workspace.inputRef,
+          })
+        : null;
+
     const handoff = this.buildHandoffPayload({
       card: plan.card,
       runId,
@@ -3412,26 +3427,21 @@ export class KilnOrchestrator {
       cwd: workspace.cwd,
       inputRef: workspace.inputRef,
       mcpEnabled: caps.mcpInjection,
-      ...(assignment.rosterRoleId !== undefined ? { rosterRoleId: assignment.rosterRoleId } : {}),
-      ...(assignment.stepLabel !== undefined ? { stepLabel: assignment.stepLabel } : {}),
-      ...(assignment.customInstructions !== undefined
-        ? { customInstructions: assignment.customInstructions }
-        : {}),
-      ...(assignment.escalatedFrom !== undefined
-        ? { escalatedFrom: assignment.escalatedFrom }
-        : {}),
-      ...(escalatedDiffStat !== undefined ? { escalatedDiffStat } : {}),
-      ...(opts?.deliverConflictNote !== undefined
-        ? { deliverConflictNote: opts.deliverConflictNote }
-        : {}),
-      ...((plan.round >= 2 || hasPriorContractReview) && cumulativeChanges?.diffStat
-        ? { cumulativeDiffStat: cumulativeChanges.diffStat }
-        : {}),
-      ...(acceptEnvContext !== null ? { acceptEnvContext } : {}),
-      ...(dispatchImplementMode !== undefined ? { implementMode: dispatchImplementMode } : {}),
-      ...(activeTestsLock !== null && activeTestsLock.test_files.length > 0
-        ? { lockedContractTests: activeTestsLock.test_files }
-        : {}),
+      rosterRoleId: assignment.rosterRoleId,
+      stepLabel: assignment.stepLabel,
+      customInstructions: assignment.customInstructions,
+      escalatedFrom: assignment.escalatedFrom,
+      escalatedDiffStat,
+      deliverConflictNote: opts?.deliverConflictNote,
+      cumulativeDiffStat:
+        plan.round >= 2 || hasPriorContractReview ? cumulativeChanges?.diffStat : undefined,
+      derivedPickupSummary,
+      acceptEnvContext,
+      implementMode: dispatchImplementMode,
+      lockedContractTests:
+        activeTestsLock && activeTestsLock.test_files.length > 0
+          ? activeTestsLock.test_files
+          : undefined,
     });
 
     const isReadOnly =

@@ -26,6 +26,7 @@ import { buildSanitizedEnv } from "../gate/command-runner.js";
 import { realpathCanonical } from "../store/fs-atomic.js";
 import { KilnStore, assertSafeSegment, resolveKilnHome } from "../store/index.js";
 import { ServerHttpError } from "./errors.js";
+import { detectSuggestedVerifierPlaybookPath } from "./pickup-context.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -47,6 +48,7 @@ export interface InspectedSpaceInfo {
   default_branch: string;
   default_accept_cmd?: string;
   suggested_accept_entry?: AcceptEntryConfig;
+  suggested_verifier_playbook_path?: string;
   copy_untracked: string[];
   clone_deps: string[];
 }
@@ -294,10 +296,10 @@ export async function inspectGitSpacePath(rawPath: string): Promise<InspectedSpa
   const defaultBranch = await detectDefaultBranch(repoPath);
   const defaultAcceptCmd = detectDefaultAcceptCmd(repoPath);
   const suggestedAcceptEntry = detectSuggestedAcceptEntry(repoPath);
-
-  const nodeModulesPath = path.join(repoPath, "node_modules");
+  const suggestedVerifierPlaybookPath = detectSuggestedVerifierPlaybookPath(repoPath);
   const hasNodeModules =
-    fs.existsSync(nodeModulesPath) && fs.statSync(nodeModulesPath).isDirectory();
+    fs.existsSync(path.join(repoPath, "node_modules")) &&
+    fs.statSync(path.join(repoPath, "node_modules")).isDirectory();
 
   return {
     repo_path: repoPath,
@@ -306,6 +308,9 @@ export async function inspectGitSpacePath(rawPath: string): Promise<InspectedSpa
     default_branch: defaultBranch,
     ...(defaultAcceptCmd !== undefined ? { default_accept_cmd: defaultAcceptCmd } : {}),
     ...(suggestedAcceptEntry !== undefined ? { suggested_accept_entry: suggestedAcceptEntry } : {}),
+    ...(suggestedVerifierPlaybookPath !== undefined
+      ? { suggested_verifier_playbook_path: suggestedVerifierPlaybookPath }
+      : {}),
     copy_untracked: [],
     clone_deps: hasNodeModules ? ["node_modules"] : [],
   };

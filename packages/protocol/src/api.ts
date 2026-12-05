@@ -62,6 +62,7 @@ export const InspectSpaceResponseSchema = z.object({
   default_branch: z.string().min(1),
   default_accept_cmd: z.string().min(1).optional(),
   suggested_accept_entry: AcceptEntryConfigSchema.optional(),
+  suggested_verifier_playbook_path: z.string().min(1).optional(),
   copy_untracked: z.array(z.string()).default([]),
   clone_deps: z.array(z.string()).default([]),
 });
@@ -102,6 +103,7 @@ export const UpsertSpaceRequestSchema = z.object({
   clone_deps: z.array(z.string().trim().min(1)).default([]),
   default_accept_cmd: z.string().trim().min(1).optional(),
   accept_entry: AcceptEntryConfigSchema.optional(),
+  verifier_playbook_path: z.string().trim().min(1).optional(),
   freeze_patterns: z.array(z.string().trim().min(1)).default([]),
   pinned: z.boolean().optional(),
   scripts: SpaceScriptsSchema.optional(),

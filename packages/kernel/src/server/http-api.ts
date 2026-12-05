@@ -1434,12 +1434,9 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
         message: `Space ID "${spaceId}" is reserved`,
       });
     }
-
-    const rawBody = await readJsonBodyStrict(c);
-    const body = UpsertSpaceRequestSchema.parse(rawBody);
+    const body = UpsertSpaceRequestSchema.parse(await readJsonBodyStrict(c));
     const inspected = await inspectGitSpacePath(body.repo_path);
     const existed = store.readSpace(spaceId) !== null;
-
     const space = SpaceConfigSchema.parse({
       schema_version: 1,
       id: spaceId,
@@ -1448,26 +1445,24 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       default_branch: body.default_branch,
       copy_untracked: body.copy_untracked,
       clone_deps: body.clone_deps,
+      freeze_patterns: body.freeze_patterns,
       ...(body.default_accept_cmd !== undefined
         ? { default_accept_cmd: body.default_accept_cmd }
         : {}),
       ...(body.accept_entry !== undefined ? { accept_entry: body.accept_entry } : {}),
+      ...(body.verifier_playbook_path !== undefined
+        ? { verifier_playbook_path: body.verifier_playbook_path }
+        : {}),
       ...(body.intake_checklist !== undefined ? { intake_checklist: body.intake_checklist } : {}),
       ...(body.accept_scenarios !== undefined ? { accept_scenarios: body.accept_scenarios } : {}),
       ...(body.default_workflow_preset !== undefined
         ? { default_workflow_preset: body.default_workflow_preset }
         : {}),
-      freeze_patterns: body.freeze_patterns,
       ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
       ...(body.scripts !== undefined ? { scripts: body.scripts } : {}),
     });
-
     store.writeSpace(space);
-    sseHub.publish({
-      type: "catalog.changed",
-      scope: "spaces",
-      at: new Date().toISOString(),
-    });
+    sseHub.publish({ type: "catalog.changed", scope: "spaces", at: new Date().toISOString() });
     return c.json({ ok: true, space }, existed ? 200 : 201);
   });
 

@@ -499,6 +499,7 @@ export const SpaceConfigSchema = z.object({
   clone_deps: z.array(z.string()).default([]),
   default_accept_cmd: z.string().min(1).optional(),
   accept_entry: AcceptEntryConfigSchema.optional(),
+  verifier_playbook_path: z.string().trim().min(1).optional(),
   freeze_patterns: z.array(z.string()).default([]),
   pinned: z.boolean().optional(),
   scripts: SpaceScriptsSchema.optional(),
