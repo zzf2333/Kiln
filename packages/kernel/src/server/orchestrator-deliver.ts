@@ -22,6 +22,10 @@ import {
   formatDeliverCommandOutputExcerpt,
   hasApprovedDeliverDecision,
 } from "./autonomy-policy.js";
+import {
+  buildMainRepoNotReadyQuestion,
+  buildWorktreeDirtyQuestion,
+} from "./deliver-merge-diagnostics.js";
 import { prepareOvernightMergeHoldDecision } from "./pr-deliver.js";
 import { MAX_REFINERY_AUTO_REWORKS, countRefineryAutoReworks } from "./merge-queue.js";
 import { runGitCommand } from "./orchestrator-git.js";
@@ -523,7 +527,12 @@ export async function executeDeliverStage(
             contract_version: card.contract_version,
             reason: "worktree_dirty_before_merge",
             category: "deliver_merge_blocked",
-            question: `工作树分支 kiln/${plan.taskId} 存在未提交改动，无法执行 ${card.contract.deliver.mode}，请先处理未提交变更后再重试合并。`,
+            question: buildWorktreeDirtyQuestion({
+              taskId: plan.taskId,
+              deliverMode: card.contract.deliver.mode,
+              worktreePath,
+              statusOut,
+            }),
             options: [
               {
                 id: "opt-reimplement",
@@ -701,15 +710,6 @@ export async function executeDeliverStage(
               return { handled: true };
             }
             if (mainStatus.length > 0 || currentMainBranch !== baseRef) {
-              const reasons: string[] = [];
-              if (mainStatus.length > 0) {
-                reasons.push(`${mergeTargetLabel}存在未提交改动`);
-              }
-              if (currentMainBranch !== baseRef) {
-                reasons.push(
-                  `${mergeTargetLabel}当前位于 "${currentMainBranch || "unknown"}" 而非 "${baseRef}"`,
-                );
-              }
               const decision = PendingDecisionSchema.parse({
                 id: `dec-${randomUUID().slice(0, 8)}`,
                 task_id: plan.taskId,
@@ -718,7 +718,15 @@ export async function executeDeliverStage(
                   ? "parent_worktree_not_ready_for_merge"
                   : "main_repo_not_ready_for_merge",
                 category: "deliver_merge_blocked",
-                question: `分支 kiln/${plan.taskId} 尚有 ${aheadInLock} 个提交未合并至 ${baseRef}，但${reasons.join("且")}，已保留 worktree 等待处理。`,
+                question: buildMainRepoNotReadyQuestion({
+                  taskId: plan.taskId,
+                  aheadCount: aheadInLock,
+                  baseRef,
+                  mergeTargetLabel,
+                  mergeTargetDir,
+                  currentBranch: currentMainBranch,
+                  mainStatus,
+                }),
                 options: [
                   {
                     id: "opt-retry-deliver",
