@@ -111,8 +111,10 @@ import {
   assertCanInvokeAdvisor,
   computeGateFailureFingerprint,
   computeReviewerFailureFingerprint,
+  computeVerifierFailureFingerprint,
   evaluateAdvisorAuthorityGuard,
   evaluateReviewerStageOutcome,
+  evaluateVerifierFailureOutcome,
   evaluateWorkerStageOutcome,
   getTaskPipelineStages,
   handleExecutionFailure,
@@ -6337,20 +6339,20 @@ export class KilnOrchestrator {
     return count;
   }
 
-  private computeConsecutiveSameReviewerFailureCount(
-    taskId: string,
-    card: TaskCard,
-    currentRunId: string,
-    currentFrontmatter: Parameters<typeof computeReviewerFailureFingerprint>[0],
-    currentBody: string,
-  ): number {
-    const currentFp = computeReviewerFailureFingerprint(currentFrontmatter, currentBody);
-    if (!currentFp) {
-      return 0;
-    }
+  private computeConsecutiveSameStageFailureCount(params: {
+    taskId: string;
+    card: TaskCard;
+    currentRunId: string;
+    targetStage: "review" | "accept";
+    skipStages: ReadonlySet<StageId>;
+    currentFp: string | null;
+  }): number {
+    const { taskId, card, currentRunId, targetStage, skipStages, currentFp } = params;
+    if (!currentFp) return 0;
     const runs = this.listCurrentSegmentRuns(taskId, card);
     const currentIdx = runs.findIndex((r) => r.meta.run_id === currentRunId);
     const slice = currentIdx >= 0 ? runs.slice(0, currentIdx + 1) : runs;
+    const currentStepIndex = currentIdx >= 0 ? runs[currentIdx]!.meta.step_index : undefined;
 
     let count = 0;
     for (let i = slice.length - 1; i >= 0; i--) {
@@ -6359,31 +6361,86 @@ export class KilnOrchestrator {
         count += 1;
         continue;
       }
-      if (r.meta.stage === "advise" || r.meta.stage === "triage") {
-        break;
-      }
-      if (r.meta.stage === "implement") {
+      if (r.meta.stage === "advise" || r.meta.stage === "triage") break;
+      if (skipStages.has(r.meta.stage)) continue;
+      if (r.meta.stage !== targetStage) break;
+      if (
+        currentStepIndex !== undefined &&
+        r.meta.step_index !== undefined &&
+        r.meta.step_index !== currentStepIndex
+      ) {
         continue;
       }
-      if (r.meta.stage === "review") {
-        const raw = readOptionalText(this.store.paths.receiptMd(taskId, r.dirName));
-        if (!raw) {
-          break;
-        }
+      const raw = readOptionalText(this.store.paths.receiptMd(taskId, r.dirName));
+      if (!raw) continue;
+      let prevFp: string | null;
+      if (targetStage === "review") {
         const parsed = parseAndValidateReceipt("reviewer", raw);
-        if (!parsed.ok) {
-          break;
-        }
-        const prevFp = computeReviewerFailureFingerprint(parsed.frontmatter, parsed.body);
-        if (prevFp === currentFp) {
-          count += 1;
+        if (
+          !parsed.ok ||
+          parsed.frontmatter.run_id !== r.meta.run_id ||
+          parsed.frontmatter.contract_version !== card.contract_version
+        ) {
           continue;
         }
-        break;
+        prevFp = computeReviewerFailureFingerprint(parsed.frontmatter, parsed.body);
+      } else {
+        const parsed = parseAndValidateReceipt("verifier", raw);
+        if (
+          !parsed.ok ||
+          parsed.frontmatter.run_id !== r.meta.run_id ||
+          parsed.frontmatter.contract_version !== card.contract_version
+        ) {
+          continue;
+        }
+        const report = readYamlOptional(
+          this.store.paths.runAcceptReportYaml(taskId, r.dirName),
+          AcceptVerificationReportSchema,
+        );
+        if (report && !report.gate_ok) continue;
+        prevFp = computeVerifierFailureFingerprint(parsed.frontmatter, parsed.body);
+      }
+      if (prevFp === currentFp) {
+        count += 1;
+        continue;
       }
       break;
     }
     return count;
+  }
+
+  private computeConsecutiveSameReviewerFailureCount(
+    taskId: string,
+    card: TaskCard,
+    currentRunId: string,
+    currentFrontmatter: Parameters<typeof computeReviewerFailureFingerprint>[0],
+    currentBody: string,
+  ): number {
+    return this.computeConsecutiveSameStageFailureCount({
+      taskId,
+      card,
+      currentRunId,
+      targetStage: "review",
+      skipStages: new Set<StageId>(["implement", "verify", "accept"]),
+      currentFp: computeReviewerFailureFingerprint(currentFrontmatter, currentBody),
+    });
+  }
+
+  private computeConsecutiveSameVerifierFailureCount(
+    taskId: string,
+    card: TaskCard,
+    currentRunId: string,
+    currentFrontmatter: Parameters<typeof computeVerifierFailureFingerprint>[0],
+    currentBody: string,
+  ): number {
+    return this.computeConsecutiveSameStageFailureCount({
+      taskId,
+      card,
+      currentRunId,
+      targetStage: "accept",
+      skipStages: new Set<StageId>(["implement", "verify", "review"]),
+      currentFp: computeVerifierFailureFingerprint(currentFrontmatter, currentBody),
+    });
   }
 
   tryRouteTechnicalDecisionToAdvisor(
@@ -6474,22 +6531,39 @@ export class KilnOrchestrator {
       }
     }
 
-    let reviewRounds = 0;
-    let inReviewCycle = false;
-    for (const r of segmentRuns) {
-      if (r.meta.stage === "implement") {
-        inReviewCycle = false;
-      } else if (r.meta.stage === "review" && r.meta.run_id !== currentRunId && r.hasReceipt) {
-        if (!inReviewCycle) {
-          reviewRounds += 1;
-          inReviewCycle = true;
-        }
-      }
-    }
-
     const currentIdx = segmentRuns.findIndex((r) => r.meta.run_id === currentRunId);
     const slice = currentIdx >= 0 ? segmentRuns.slice(0, currentIdx + 1) : segmentRuns;
     const currentStepIndex = currentIdx >= 0 ? segmentRuns[currentIdx]!.meta.step_index : undefined;
+
+    let lastImplIdx = -1;
+    for (let i = slice.length - 1; i >= 0; i--) {
+      if (slice[i]!.meta.stage === "implement") {
+        lastImplIdx = i;
+        break;
+      }
+    }
+
+    let reviewRounds = 0;
+    let inReviewCycle = false;
+    let acceptRounds = 0;
+    let inAcceptCycle = false;
+    const priorBound = lastImplIdx >= 0 ? lastImplIdx : 0;
+    for (let idx = 0; idx < priorBound; idx++) {
+      const r = slice[idx]!;
+      if (r.meta.stage === "implement") {
+        inReviewCycle = false;
+        inAcceptCycle = false;
+        continue;
+      }
+      if (r.meta.run_id === currentRunId || !r.hasReceipt) continue;
+      if (r.meta.stage === "review" && !inReviewCycle) {
+        reviewRounds += 1;
+        inReviewCycle = true;
+      } else if (r.meta.stage === "accept" && !inAcceptCycle) {
+        acceptRounds += 1;
+        inAcceptCycle = true;
+      }
+    }
 
     let sameStageStreak = 0;
     for (let i = slice.length - 1; i >= 0; i--) {
@@ -6506,6 +6580,8 @@ export class KilnOrchestrator {
     }
     const stageRetries = Math.max(0, sameStageStreak - 1);
 
+    const loopStages = new Set<StageId>(["implement", "verify", "accept", "review", "advise"]);
+    const inExecutionLoop = loopStages.has(currentStage);
     let triageAttempted = false;
     for (let i = slice.length - 1; i >= 0; i--) {
       const s = slice[i]!.meta.stage;
@@ -6513,7 +6589,7 @@ export class KilnOrchestrator {
         triageAttempted = true;
         break;
       }
-      if (s !== currentStage && s !== "advise") {
+      if (inExecutionLoop ? !loopStages.has(s) : s !== currentStage && s !== "advise") {
         break;
       }
     }
@@ -6529,6 +6605,7 @@ export class KilnOrchestrator {
       counters: {
         stageRetries,
         reviewRounds,
+        acceptRounds,
         advisorCalls,
         totalTokens,
         totalCostUsd,
@@ -8593,13 +8670,103 @@ export class KilnOrchestrator {
         this.transitionTaskToWaiting(taskId, pending, guard);
         return;
       }
-      const restartIdx = this.resolveImplementReworkStepIndex(
+      const { counters, triageAttempted } = this.computeStageCounters(
         taskId,
         card,
-        findLoopRestartStepIndex(card, "implement", card.track, runMeta.step_index ?? null),
-        card.track,
+        "accept",
+        runMeta.run_id,
       );
-      await this.advanceToNextStage(taskId, "implement", guard, restartIdx);
+      const consecutiveSameFailureCount = this.computeConsecutiveSameVerifierFailureCount(
+        taskId,
+        card,
+        runMeta.run_id,
+        parsed.frontmatter,
+        parsed.body,
+      );
+      const acceptDecision = evaluateVerifierFailureOutcome(card, parsed.frontmatter, counters, {
+        triageAttempted,
+        consecutiveSameFailureCount,
+        advisorAvailable: this.isAdvisorConfigured(),
+      });
+
+      if (acceptDecision.action === "rework_implement") {
+        const restartIdx = this.resolveImplementReworkStepIndex(
+          taskId,
+          card,
+          findLoopRestartStepIndex(card, "implement", card.track, runMeta.step_index ?? null),
+          card.track,
+        );
+        await this.advanceToNextStage(taskId, "implement", guard, restartIdx);
+        return;
+      }
+
+      if (acceptDecision.action === "invoke_advisor") {
+        assertCanInvokeAdvisor("kernel");
+        const failureFp =
+          computeVerifierFailureFingerprint(parsed.frontmatter, parsed.body) ??
+          acceptDecision.reason;
+        const isRoundsExceeded = acceptDecision.reason === "accept_rounds_exceeded";
+        this.writeAdvisorRequest(taskId, {
+          schema_version: 1,
+          contract_version: card.contract_version,
+          trigger: "stuck_same_failure",
+          source_stage: "accept",
+          source_run_id: runMeta.run_id,
+          source_role: "verifier",
+          category: isRoundsExceeded ? "design_tradeoff" : "stuck_loop",
+          reason: acceptDecision.reason,
+          question: isRoundsExceeded
+            ? `任务 "${card.title}" 真实验收已达上限轮次仍未通过（${acceptDecision.reason}），请在不更改交付目标与 scope 的前提下裁决卡点并明确收敛方向。`
+            : `任务 "${card.title}" 真实验收连续 ${consecutiveSameFailureCount} 次因同类场景失败未能通过（${acceptDecision.reason}），请在不更改目标与 scope 的前提下裁决破局方向。`,
+          options: [],
+          failure_fingerprint: failureFp,
+          consecutive_failures: consecutiveSameFailureCount,
+          created_at: new Date().toISOString(),
+        });
+        await this.advanceToNextStage(taskId, "advise", guard);
+        return;
+      }
+
+      if (acceptDecision.action === "invoke_triage") {
+        if (this.isExplicitRosterRoleEnabled("triage")) {
+          await this.advanceToNextStage(taskId, "triage", guard);
+          return;
+        }
+      }
+
+      const pending = PendingDecisionSchema.parse({
+        id: `dec-${randomUUID().slice(0, 8)}`,
+        task_id: taskId,
+        run_id: runMeta.run_id,
+        contract_version: card.contract_version,
+        reason: acceptDecision.reason,
+        category: "accept_escalation",
+        question: `任务 "${card.title}" 真实验收未通过且达到升级条件 (${acceptDecision.reason})，请拍板决定。`,
+        options: [
+          {
+            id: "opt-rework",
+            label: "退回实施继续修复",
+            action: "resume",
+            target_stage: "implement",
+            recommended: true,
+          },
+          {
+            id: "opt-retry-accept",
+            label: "留在「真实验收」重跑",
+            action: "resume",
+            target_stage: "accept",
+            recommended: false,
+          },
+          {
+            id: "opt-cancel",
+            label: "取消任务",
+            action: "cancel",
+            recommended: false,
+          },
+        ],
+        created_at: new Date().toISOString(),
+      });
+      this.transitionTaskToWaiting(taskId, pending, guard);
     }
   }
 

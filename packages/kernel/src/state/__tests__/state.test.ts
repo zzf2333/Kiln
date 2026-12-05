@@ -30,8 +30,10 @@ import {
   computeEffectivePriorities,
   computeGateFailureFingerprint,
   computeReviewerFailureFingerprint,
+  computeVerifierFailureFingerprint,
   evaluateAdvisorAuthorityGuard,
   evaluateReviewerStageOutcome,
+  evaluateVerifierFailureOutcome,
   evaluateWorkerStageOutcome,
   findQueuedDownstreamTasks,
   getTaskPipelineStages,
@@ -1913,6 +1915,100 @@ describe("TaskStateMachine integration with real KilnStore and SQLite disk rebui
       action: "wait_human",
       level: "L3",
       reason: "review_rounds_exceeded",
+    });
+  });
+
+  it("extracts verifier failure fingerprints and enforces accept loop.max_rounds + stuck_threshold", () => {
+    expect(
+      computeVerifierFailureFingerprint({
+        run_id: "r-acc-pass",
+        contract_version: 1,
+        verified_ref: "HEAD",
+        verdict: "pass",
+        passed_scenarios: 1,
+        failed_scenarios: 0,
+      }),
+    ).toBeNull();
+
+    const fp = computeVerifierFailureFingerprint({
+      run_id: "r-acc-fail",
+      contract_version: 1,
+      verified_ref: "HEAD",
+      verdict: "fail",
+      passed_scenarios: 1,
+      failed_scenarios: 2,
+      scenarios: [
+        { name: "Login Flow", status: "fail" },
+        { name: "Home Render", status: "pass" },
+        { name: "Checkout", status: "fail" },
+      ],
+    });
+    expect(fp).toBe("accept:checkout|login flow");
+
+    const wfCard = makeTaskCard({
+      id: "t-acc-eval",
+      track: "L2",
+      workflow: buildCustomWorkflow({
+        preset: "standard_dev",
+        includePlan: false,
+        includeReview: true,
+        includeAccept: true,
+        acceptMode: "verifier",
+        deliverApproval: false,
+        hostTwoPhase: false,
+        hasDeliverCmd: false,
+        maxRounds: 3,
+        stuckThreshold: 2,
+      }),
+      limits: { retries_per_stage: 2, review_rounds: 3, advisor_calls: 1, max_tokens: 5_000_000 },
+    });
+    const failedReceipt = {
+      run_id: "r-acc-1",
+      contract_version: 1,
+      verified_ref: "HEAD",
+      verdict: "fail" as const,
+      passed_scenarios: 0,
+      failed_scenarios: 1,
+    };
+
+    expect(
+      evaluateVerifierFailureOutcome(
+        wfCard,
+        failedReceipt,
+        { stageRetries: 0, reviewRounds: 0, acceptRounds: 1, advisorCalls: 0, totalTokens: 1_000 },
+        { consecutiveSameFailureCount: 1, advisorAvailable: true, triageAttempted: false },
+      ),
+    ).toMatchObject({
+      action: "rework_implement",
+      level: "L1",
+      targetStage: "implement",
+      nextAcceptRound: 2,
+    });
+
+    expect(
+      evaluateVerifierFailureOutcome(
+        wfCard,
+        failedReceipt,
+        { stageRetries: 0, reviewRounds: 0, acceptRounds: 0, advisorCalls: 0, totalTokens: 1_000 },
+        { consecutiveSameFailureCount: 2, advisorAvailable: true, triageAttempted: false },
+      ),
+    ).toMatchObject({
+      action: "invoke_advisor",
+      level: "L2",
+      reason: "stuck_same_accept_feedback",
+    });
+
+    expect(
+      evaluateVerifierFailureOutcome(
+        wfCard,
+        failedReceipt,
+        { stageRetries: 0, reviewRounds: 0, acceptRounds: 2, advisorCalls: 1, totalTokens: 1_000 },
+        { consecutiveSameFailureCount: 1, advisorAvailable: true, triageAttempted: true },
+      ),
+    ).toMatchObject({
+      action: "wait_human",
+      level: "L3",
+      reason: "accept_rounds_exceeded",
     });
   });
 });

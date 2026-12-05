@@ -24,6 +24,7 @@ import {
 } from "@kiln/protocol";
 import {
   KilnStore,
+  STAGE_ORDER,
   deriveTaskStatus,
   writeFileAtomic,
   writeYamlAtomic,
@@ -115,19 +116,6 @@ const ACTION_TO_STATUS: Readonly<Record<DecisionAction, TaskStatus>> = {
   return_external: "external",
   finish: "done",
   cancel: "cancelled",
-};
-
-const STAGE_ORDER: Readonly<Record<StageId, number>> = {
-  intake: 0,
-  plan: 1,
-  research: 2,
-  implement: 3,
-  verify: 4,
-  review: 5,
-  accept: 6,
-  triage: 7,
-  advise: 8,
-  deliver: 9,
 };
 
 function readFileOptionalUtf8(filePath: string): string {

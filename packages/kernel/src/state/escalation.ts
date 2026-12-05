@@ -9,6 +9,7 @@ import {
   type StageId,
   type TaskCard,
   type Track,
+  type VerifierReceiptFrontmatter,
   type WorkerReceiptFrontmatter,
 } from "@kiln/protocol";
 import { getTaskPipelineStages, nextTaskStageAfter } from "./transitions.js";
@@ -164,6 +165,7 @@ export function computeReviewerFailureFingerprint(
 export interface StageCounters {
   stageRetries: number;
   reviewRounds: number;
+  acceptRounds?: number;
   advisorCalls: number;
   totalTokens: number;
   totalCostUsd?: number;
@@ -214,6 +216,9 @@ export function checkCircuitBreaker(
 ): CircuitBreakerResult {
   assertNonNegativeFinite(counters.stageRetries, "counters.stageRetries");
   assertNonNegativeFinite(counters.reviewRounds, "counters.reviewRounds");
+  if (counters.acceptRounds !== undefined) {
+    assertNonNegativeFinite(counters.acceptRounds, "counters.acceptRounds");
+  }
   assertNonNegativeFinite(counters.advisorCalls, "counters.advisorCalls");
   assertNonNegativeFinite(counters.totalTokens, "counters.totalTokens");
   if (counters.totalCostUsd !== undefined) {
@@ -941,4 +946,147 @@ export function evaluateReviewerStageOutcome(
     reason: "review_rounds_exceeded",
     breaker,
   };
+}
+
+/**
+ * Computes a deterministic failure fingerprint from a verifier receipt's failed scenarios
+ * or summary body to detect stuck accept rework loops. Returns `null` when passed.
+ */
+export function computeVerifierFailureFingerprint(
+  frontmatter: VerifierReceiptFrontmatter,
+  body?: string,
+): string | null {
+  if (frontmatter.verdict === "pass" && frontmatter.failed_scenarios === 0) {
+    return null;
+  }
+
+  const signatures: string[] = [];
+  if (Array.isArray(frontmatter.scenarios)) {
+    for (const s of frontmatter.scenarios) {
+      if (s.status !== "fail") continue;
+      const token = s.name.trim().toLowerCase().slice(0, 64);
+      if (token.length > 0) {
+        signatures.push(token);
+      }
+    }
+  }
+
+  const uniqueSorted = Array.from(new Set(signatures)).sort().slice(0, 5);
+  if (uniqueSorted.length > 0) {
+    return `accept:${uniqueSorted.join("|")}`;
+  }
+
+  if (body) {
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) {
+        continue;
+      }
+      const normalized = line
+        .replace(/^[-*•]\s*/, "")
+        .toLowerCase()
+        .slice(0, 64);
+      if (normalized.length > 0) {
+        return `accept:body:${normalized}`;
+      }
+    }
+  }
+
+  return `accept:failed=${frontmatter.failed_scenarios}:console=${frontmatter.console_errors_count ?? 0}`;
+}
+
+export type VerifierFailureDecision =
+  | {
+      action: "rework_implement";
+      level: "L1";
+      targetStage: "implement";
+      nextAcceptRound: number;
+      reason: string;
+    }
+  | {
+      action: "invoke_advisor";
+      level: "L2";
+      reason: string;
+      breaker: CircuitBreakerResult;
+    }
+  | {
+      action: "invoke_triage";
+      level: "L2";
+      reason: string;
+      breaker: CircuitBreakerResult;
+    }
+  | {
+      action: "wait_human";
+      level: "L3";
+      reason: string;
+      breaker: CircuitBreakerResult;
+    };
+
+function escalateVerifierThreshold(
+  reason: string,
+  counters: StageCounters,
+  card: TaskCard,
+  breaker: CircuitBreakerResult,
+  options?: EvaluateReviewerStageOptions,
+): VerifierFailureDecision {
+  if (options?.advisorAvailable && counters.advisorCalls < card.limits.advisor_calls) {
+    return { action: "invoke_advisor", level: "L2", reason, breaker };
+  }
+  if (!options?.triageAttempted) {
+    return { action: "invoke_triage", level: "L2", reason, breaker };
+  }
+  return { action: "wait_human", level: "L3", reason, breaker };
+}
+
+/**
+ * Evaluates a failed `accept` (`verifier`) stage outcome, enforcing independent
+ * `loop.max_rounds` rework bounds and `stuck_threshold` escalation.
+ */
+export function evaluateVerifierFailureOutcome(
+  card: TaskCard,
+  _receipt: VerifierReceiptFrontmatter,
+  counters: StageCounters,
+  options?: EvaluateReviewerStageOptions,
+): VerifierFailureDecision {
+  const breaker = checkCircuitBreaker(counters, card.limits);
+
+  if (counters.totalTokens >= card.limits.max_tokens) {
+    return { action: "wait_human", level: "L3", reason: "max_tokens_exceeded", breaker };
+  }
+  if (
+    card.limits.max_cost_usd !== undefined &&
+    counters.totalCostUsd !== undefined &&
+    counters.totalCostUsd >= card.limits.max_cost_usd
+  ) {
+    return { action: "wait_human", level: "L3", reason: "max_cost_usd_exceeded", breaker };
+  }
+
+  const loopPolicy = getWorkflowLoopPolicy(card);
+  const stuckThreshold = loopPolicy?.stuckThreshold ?? 2;
+  if ((options?.consecutiveSameFailureCount ?? 0) >= stuckThreshold) {
+    return escalateVerifierThreshold(
+      "stuck_same_accept_feedback",
+      counters,
+      card,
+      breaker,
+      options,
+    );
+  }
+
+  const acceptRounds = counters.acceptRounds ?? 0;
+  const maxAcceptReworkRounds = loopPolicy
+    ? Math.max(0, loopPolicy.maxRounds - 1)
+    : card.limits.review_rounds;
+
+  if (acceptRounds < maxAcceptReworkRounds) {
+    return {
+      action: "rework_implement",
+      level: "L1",
+      targetStage: "implement",
+      nextAcceptRound: acceptRounds + 1,
+      reason: "verifier_accept_failed",
+    };
+  }
+
+  return escalateVerifierThreshold("accept_rounds_exceeded", counters, card, breaker, options);
 }

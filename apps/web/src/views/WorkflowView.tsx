@@ -695,6 +695,7 @@ export function WorkflowView() {
     loopIndex >= 0 && bpSteps[loopIndex]?.kind === "loop"
       ? (bpSteps[loopIndex] as WorkflowLoopNode)
       : null;
+  const loopHasAccept = loopNode ? loopNode.steps.some((s) => s.stage === "accept") : false;
 
   const topPreItems: Array<{ step: WorkflowAtomicNode; index: number }> = [];
   const topCoreItems: Array<{ step: WorkflowAtomicNode; index: number }> = [];
@@ -2562,11 +2563,18 @@ export function WorkflowView() {
                 </div>
               ))}
 
-              {/* Loop box (implement <-> verify <-> review) OR quick serial core */}
+              {/* Loop box (implement <-> verify <-> accept <-> review) OR quick serial core */}
               {loopNode ? (
-                <section className="wf-loop-box" aria-label="实施与审查循环">
+                <section
+                  className="wf-loop-box"
+                  aria-label={loopHasAccept ? "实施、验收与审查循环" : "实施与审查循环"}
+                >
                   <div className="wf-loop-head">
-                    <span className="wf-loop-title">实施 ↔ 门禁 ↔ 审查 · 自动纠偏闭环</span>
+                    <span className="wf-loop-title">
+                      {loopHasAccept
+                        ? "实施 ↔ 门禁 ↔ 真实验收 ↔ 独立审查 · 自动纠偏闭环"
+                        : "实施 ↔ 门禁 ↔ 审查 · 自动纠偏闭环"}
+                    </span>
                     <span className="chip">上限 {loopNode.max_rounds} 轮</span>
                   </div>
                   <div className="wf-loop-body">
@@ -2676,7 +2684,9 @@ export function WorkflowView() {
                   </div>
                   <div className="wf-loop-foot">
                     <span className="muted" style={{ fontSize: "11px" }}>
-                      审查通过后向下进入真实验收
+                      {loopHasAccept
+                        ? "验收与审查均通过后向下进入交付"
+                        : "审查通过后向下进入真实验收"}
                     </span>
                     <button
                       type="button"
@@ -2731,12 +2741,14 @@ export function WorkflowView() {
                 ))
               )}
 
-              {/* Post-loop connector into mandatory accept */}
+              {/* Post-loop connector */}
               {loopNode ? (
                 <FlowConnector
                   slot={{
                     id: "after_loop",
-                    title: "在审查闭环后插入验收前步骤",
+                    title: loopHasAccept
+                      ? "在自动纠偏闭环后插入交付前步骤"
+                      : "在审查闭环后插入验收前步骤",
                     zone: "post_loop",
                     insertTarget: { scope: "top", index: loopIndex + 1 },
                   }}

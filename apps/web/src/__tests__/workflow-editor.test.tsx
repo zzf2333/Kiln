@@ -194,8 +194,10 @@ describe("WorkflowView animated flowchart, custom slots, same-model reuse & Inta
     expect(container.querySelectorAll(".wf-loop-return-cap").length).toBe(2);
     expect(container.querySelector(".wf-advisor-bridge-svg")).not.toBeNull();
 
-    // Mandatory accept stage renders cleanly with continuous sequential numbering (01..05)
+    // Mandatory accept stage renders cleanly inside loop with updated label and sequential numbering (01..05)
     expect(container.querySelector('[data-wf-node="accept"]')).not.toBeNull();
+    expect(screen.getByText("实施 ↔ 门禁 ↔ 真实验收 ↔ 独立审查 · 自动纠偏闭环")).toBeTruthy();
+    expect(screen.getByText("验收与审查均通过后向下进入交付")).toBeTruthy();
     expect(
       Array.from(container.querySelectorAll("[data-step-num]")).map((el) =>
         el.getAttribute("data-step-num"),

@@ -68,12 +68,12 @@ export function toUsageTurnRow(
 
 export const STAGE_ORDER: Record<StageId, number> = {
   intake: 0,
-  plan: 1,
-  research: 2,
+  research: 1,
+  plan: 2,
   implement: 3,
   verify: 4,
-  review: 5,
-  accept: 6,
+  accept: 5,
+  review: 6,
   triage: 7,
   advise: 8,
   deliver: 9,
