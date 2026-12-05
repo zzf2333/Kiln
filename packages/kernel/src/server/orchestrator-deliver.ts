@@ -24,7 +24,7 @@ import {
 } from "./autonomy-policy.js";
 import { executeAtomicFastForwardMerge } from "./deliver-git-merge.js";
 import {
-  buildLocalOverlapMergeBlockedQuestion,
+  buildDeliverMergeBlockedDecision,
   buildWorktreeDirtyQuestion,
   wasDecisionOptionChosen,
 } from "./deliver-merge-diagnostics.js";
@@ -104,11 +104,38 @@ export interface DeliverExecutionContext {
   getEffectiveAutonomy?: (card: TaskCard) => AutonomyMode;
 }
 
-/**
- * Executes the deterministic `deliver` stage (host_scoped two-phase atomic apply & rollback,
- * deliver approval gates, custom deliverHandler, git_worktree merge_main / open_pr / run_cmd),
- * or dispatches a `deliverer` pre-merge preparation agent run first when configured.
- */
+function makeParentMergeUnavailableDecision(
+  taskId: string,
+  contractVersion: number,
+  question: string,
+): PendingDecision {
+  return PendingDecisionSchema.parse({
+    id: `dec-${randomUUID().slice(0, 8)}`,
+    task_id: taskId,
+    contract_version: contractVersion,
+    reason: "parent_merge_target_unavailable",
+    category: "deliver_merge_blocked",
+    question,
+    options: [
+      {
+        id: "opt-retry-deliver",
+        label: "父任务恢复后重试合入父工作树",
+        action: "resume",
+        target_stage: "deliver",
+        recommended: true,
+      },
+      {
+        id: "opt-cancel",
+        label: "取消此子卡",
+        action: "cancel",
+        recommended: false,
+      },
+    ],
+    created_at: new Date().toISOString(),
+  });
+}
+
+/** Executes the deterministic `deliver` stage or dispatches a `deliverer` agent first. */
 export async function executeDeliverStage(
   ctx: DeliverExecutionContext,
   plan: DispatchPlan,
@@ -602,30 +629,11 @@ export async function executeDeliverStage(
         }
 
         if (isSplitChildRecord && !parentTargetReady) {
-          const decision = PendingDecisionSchema.parse({
-            id: `dec-${randomUUID().slice(0, 8)}`,
-            task_id: plan.taskId,
-            contract_version: card.contract_version,
-            reason: "parent_merge_target_unavailable",
-            category: "deliver_merge_blocked",
-            question: `裂变子卡分支 kiln/${plan.taskId} 禁止越权合入主分支，但合入父工作树失败：${parentUnavailableReason}。`,
-            options: [
-              {
-                id: "opt-retry-deliver",
-                label: "父任务恢复后重试合入父工作树",
-                action: "resume",
-                target_stage: "deliver",
-                recommended: true,
-              },
-              {
-                id: "opt-cancel",
-                label: "取消此子卡",
-                action: "cancel",
-                recommended: false,
-              },
-            ],
-            created_at: new Date().toISOString(),
-          });
+          const decision = makeParentMergeUnavailableDecision(
+            plan.taskId,
+            card.contract_version,
+            `裂变子卡分支 kiln/${plan.taskId} 禁止越权合入主分支，但合入父工作树失败：${parentUnavailableReason}。`,
+          );
           ctx.transitionTaskToWaiting(plan.taskId, decision, deliverGuard);
           return;
         }
@@ -649,30 +657,11 @@ export async function executeDeliverStage(
             }
 
             if (isParentMerge && !fs.existsSync(mergeTargetDir)) {
-              const decision = PendingDecisionSchema.parse({
-                id: `dec-${randomUUID().slice(0, 8)}`,
-                task_id: plan.taskId,
-                contract_version: card.contract_version,
-                reason: "parent_merge_target_unavailable",
-                category: "deliver_merge_blocked",
-                question: `裂变子卡分支 kiln/${plan.taskId} 禁止越权合入主分支，锁内检测父工作树已不存在。`,
-                options: [
-                  {
-                    id: "opt-retry-deliver",
-                    label: "父任务恢复后重试合入父工作树",
-                    action: "resume",
-                    target_stage: "deliver",
-                    recommended: true,
-                  },
-                  {
-                    id: "opt-cancel",
-                    label: "取消此子卡",
-                    action: "cancel",
-                    recommended: false,
-                  },
-                ],
-                created_at: new Date().toISOString(),
-              });
+              const decision = makeParentMergeUnavailableDecision(
+                plan.taskId,
+                card.contract_version,
+                `裂变子卡分支 kiln/${plan.taskId} 禁止越权合入主分支，锁内检测父工作树已不存在。`,
+              );
               ctx.transitionTaskToWaiting(plan.taskId, decision, deliverGuard);
               return { handled: true };
             }
@@ -846,50 +835,29 @@ export async function executeDeliverStage(
               mergeTargetDir,
               baseRef,
               allowSelectiveStash,
+              cardTitle: card.title,
+              worktreePath,
             });
             if (atomicRes.ok) {
               return { handled: false, deliverRef: atomicRes.deliverRef };
             }
-            const blockedDecision = PendingDecisionSchema.parse({
-              id: `dec-${randomUUID().slice(0, 8)}`,
-              task_id: plan.taskId,
-              contract_version: card.contract_version,
-              reason: isParentMerge
-                ? "parent_worktree_not_ready_for_merge"
-                : "main_repo_not_ready_for_merge",
-              category: "deliver_merge_blocked",
-              question: buildLocalOverlapMergeBlockedQuestion({
-                taskId: plan.taskId,
-                aheadCount: aheadInLock,
-                baseRef,
-                mergeTargetLabel,
-                mergeTargetDir,
-                overlappingFiles: atomicRes.overlappingFiles,
-                gitErrorExcerpt: atomicRes.errorMessage,
-              }),
-              options: [
-                {
-                  id: "opt-stash-and-merge",
-                  label: "备份冲突改动到 git stash 并立即合并",
-                  action: "resume",
-                  target_stage: "deliver",
-                  recommended: true,
-                },
-                {
-                  id: "opt-retry-deliver",
-                  label: "我已手动处理，重试合并",
-                  action: "resume",
-                  target_stage: "deliver",
-                  recommended: false,
-                },
-                {
-                  id: "opt-finish",
-                  label: "跳过合并直接标记完成（保留工作树）",
-                  action: "finish",
-                  recommended: false,
-                },
-              ],
-              created_at: new Date().toISOString(),
+            if (
+              atomicRes.kind === "git_failed" &&
+              atomicRes.overlappingFiles.length === 0 &&
+              atomicRes.errorMessage.includes("has diverged")
+            ) {
+              return await handleMergeConflict(atomicRes.errorMessage);
+            }
+            const blockedDecision = buildDeliverMergeBlockedDecision({
+              taskId: plan.taskId,
+              contractVersion: card.contract_version,
+              isParentMerge,
+              aheadCount: aheadInLock,
+              baseRef,
+              mergeTargetLabel,
+              mergeTargetDir,
+              overlappingFiles: atomicRes.overlappingFiles,
+              gitErrorExcerpt: atomicRes.errorMessage,
             });
             ctx.transitionTaskToWaiting(plan.taskId, blockedDecision, deliverGuard);
             return { handled: true };
@@ -1046,12 +1014,16 @@ export async function executeDeliverStage(
     if (delivered && card.workspace_mode === "git_worktree" && worktreePath) {
       const space = ctx.store.readSpace(card.space);
       if (space?.repo_path) {
+        const shouldDeleteBranch =
+          card.contract.deliver.mode === "merge_main" ||
+          card.contract.deliver.mode === "merge_parent";
         const cleaned = await cleanupGitWorktree({
           repoPath: space.repo_path,
           worktreePath,
           taskStatus: "done",
           gatePassed: true,
           awaitingHumanReview: false,
+          ...(shouldDeleteBranch ? { deleteBranch: `kiln/${plan.taskId}` } : {}),
         }).catch(() => null);
         if (cleaned?.deleted) {
           await cleanupTaskCheckpoints(space.repo_path, plan.taskId).catch(() => {});

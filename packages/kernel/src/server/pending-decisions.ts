@@ -30,6 +30,7 @@ import {
   type UsageTurnRow,
 } from "../store/index.js";
 import type { CaffeinateController } from "./caffeinate.js";
+import { BUILTIN_MODEL_PRICING, lookupModelPrice } from "./model-pricing-catalog.js";
 
 export const LedgerProposalSchema = z.object({
   schema_version: z.literal(1).default(1),
@@ -92,9 +93,7 @@ export interface UsageSnapshot {
   warmSessionStats?: WarmSessionStats;
 }
 
-/**
- * Reads a UTF-8 file if present; returns `null` on `ENOENT` and rethrows other errors.
- */
+/** Reads UTF-8 file or returns null on ENOENT. */
 export function readOptionalText(filePath: string): string | null {
   try {
     return fs.readFileSync(filePath, "utf8");
@@ -106,9 +105,7 @@ export function readOptionalText(filePath: string): string | null {
   }
 }
 
-/**
- * Counts leaf tasks currently in `running` status (parent containers with child tasks do not occupy execution slots).
- */
+/** Counts leaf tasks currently running. */
 export function countRunningLeafTasks(store: KilnStore): number {
   const rows = store.listTasks();
   const parentIds = new Set<string>();
@@ -120,9 +117,7 @@ export function countRunningLeafTasks(store: KilnStore): number {
   return rows.filter((row) => row.status === "running" && !parentIds.has(row.id)).length;
 }
 
-/**
- * Resolves task card limits from explicit overrides, configured `limits.yaml`, or Kiln defaults.
- */
+/** Resolves card limits from override, config, or defaults. */
 export function resolveCardLimits(store: KilnStore, override?: CardLimits): CardLimits {
   if (override !== undefined) {
     return override;
@@ -233,7 +228,9 @@ export function computeUsageSnapshot(
   for (const turn of turns) {
     const cacheWrite = turn.cache_write_tokens ?? 0;
     const reasoning = turn.reasoning_tokens ?? 0;
-    const modelPrice = pricing?.models[turn.model];
+    const modelPrice =
+      (pricing ? lookupModelPrice(turn.model, pricing.models) : null) ??
+      lookupModelPrice(turn.model, BUILTIN_MODEL_PRICING);
 
     let turnCost = 0;
     let turnSaved = 0;
@@ -859,9 +856,7 @@ export function supersedePendingDecisionForRework(
   };
 }
 
-/**
- * Helper to read a task card safely, returning `null` if the task does not exist on disk.
- */
+/** Reads a task card safely, returning `null` on ENOENT. */
 export function readTaskCardOptional(store: KilnStore, taskId: string): TaskCard | null {
   try {
     return store.readTaskCard(taskId);

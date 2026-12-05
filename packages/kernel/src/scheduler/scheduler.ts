@@ -581,10 +581,7 @@ export class KilnScheduler {
     return this.rateLimitTracker.getCooldownUntil(key, nowMs) !== null;
   }
 
-  /**
-   * Coalescing wakeup entry point: if a tick is already in flight, marks `dirty` so one
-   * follow-up pass drains newly arrived work without concurrent re-entrancy races.
-   */
+  /** Coalescing wakeup entry point. */
   wake(): Promise<SchedulerTickResult> {
     if (this.stopped) {
       return Promise.resolve(emptyTickResult());
@@ -796,7 +793,7 @@ export class KilnScheduler {
         try {
           stageHint = computeNextStageAndRound(snap.card, snap.derived, snap.events).stage;
         } catch {
-          // Invalid track/blueprint errors are handled inside candidate validation below.
+          // Invalid errors handled below.
         }
         const tier = this.getCacheAffinity(
           {
@@ -1022,9 +1019,9 @@ export class KilnScheduler {
             }
 
             const planPeer = findLatestStageAgentModel(this.store, taskId, "plan");
-            if (planPeer) {
-              avoidPeers.push({ stage: "plan", ...planPeer });
-            }
+            if (planPeer) avoidPeers.push({ stage: "plan", ...planPeer });
+            const acceptPeer = findLatestStageAgentModel(this.store, taskId, "accept");
+            if (acceptPeer) avoidPeers.push({ stage: "accept", ...acceptPeer });
           }
 
           roleAssignment = resolveRosterStageAssignment(rosterConfig, stage, role, {

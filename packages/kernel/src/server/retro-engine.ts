@@ -3,7 +3,6 @@ import fs from "node:fs";
 import {
   AcceptVerificationReportSchema,
   GateReportSchema,
-  RetroAttributionSchema,
   RunMetaSchema,
   TaskRetroReportSchema,
   isGateReportPassed,
@@ -23,51 +22,11 @@ import {
 } from "../store/index.js";
 import type { BackendRegistry } from "../backend/registry.js";
 import { resolveRosterStageAssignment } from "../scheduler/role-resolver.js";
-import {
-  assertProposalNotCheating,
-  upsertImprovementProposals,
-  type CandidateProposalInput,
-} from "./improvements.js";
+import { upsertImprovementProposals, type CandidateProposalInput } from "./improvements.js";
 import { computeUsageSnapshot, readOptionalText } from "./pending-decisions.js";
+import { parseRetroJsonBlock, renderRetroMarkdown } from "./retro-format.js";
 
-function renderRetroMarkdown(report: TaskRetroReport): string {
-  const m = report.metrics;
-  const lines = [
-    `# 任务复盘报告 · ${report.task_id}`,
-    ``,
-    `- **终态**: ${report.terminal_status} (${report.mode === "ai_enriched" ? "0-Token 扫描 + AI 深度归因" : "0-Token 事实提取"})`,
-    `- **高信号判定**: ${report.high_signal ? `是 (${report.signals.join(", ")})` : "否（顺滑通过）"}`,
-    `- **关键指标**: 执行轮次=${m.total_runs} · 返工=${m.rework_rounds} · 门禁重试=${m.retries_count} · 审查打回=${m.review_rejections} · 验收失败=${m.accept_failures} · 升档=${m.escalations_count} · 派发阻断=${m.dispatch_failures ?? 0} · 人工拍板=${m.human_decisions ?? 0} · Steer=${m.steer_count} · 缓存命中=${(m.cache_hit_rate * 100).toFixed(1)}% · 费用=$${m.total_cost_usd.toFixed(4)}`,
-    ``,
-    `## 核心结论`,
-    report.summary,
-    ``,
-  ];
-
-  if (report.attributions.length > 0) {
-    lines.push(`## 5 维根因归因`);
-    for (const attr of report.attributions) {
-      lines.push(
-        `- **[${attr.category}]** (最早可在 \`${attr.earliest_preventable_stage}\` 拦截)：${attr.summary} — 证据：${attr.evidence}`,
-      );
-    }
-    lines.push(``);
-  }
-
-  if (report.proposal_ids.length > 0) {
-    lines.push(`## 关联改进提案 (${report.proposal_ids.length})`);
-    lines.push(`- 已入提案收件箱等待审批：${report.proposal_ids.join(", ")}`);
-    lines.push(``);
-  }
-
-  return lines.join("\n");
-}
-
-/**
- * Performs 0-Token deterministic post-task fact extraction across all persisted
- * runs, gates, acceptance reports, steering events, and usage turns.
- * Writes `RETRO.yaml` + `RETRO.md` atomically and enqueues high-signal improvement proposals.
- */
+/** Deterministic 0-Token post-task retro extraction across runs, gates, accepts & usage. */
 export function extractDeterministicTaskRetro(store: KilnStore, taskId: string): TaskRetroReport {
   const card = store.readTaskCard(taskId);
   const events = store.readStateEvents(taskId);
@@ -91,6 +50,7 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
   let escalationsCount = 0;
   const outOfScopeCounts = new Map<string, number>();
   const failedAcceptNotes: string[] = [];
+  const failedAcceptScenarioTitles: string[] = [];
 
   for (const dir of runDirs) {
     const meta = readYamlOptional(store.paths.runYaml(taskId, dir), RunMetaSchema);
@@ -122,13 +82,35 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
       );
       if (rep && (!rep.gate_ok || rep.verdict !== "pass")) {
         acceptFailures += 1;
+        let pushedFailTitle = false;
         for (const sc of rep.scenarios) {
           if (sc.status === "fail") {
-            failedAcceptNotes.push(`${sc.name}${sc.note ? `: ${sc.note}` : ""}`);
+            failedAcceptNotes.push(`${sc.name}${sc.note ? `: ${sc.note}` : ""}`.slice(0, 160));
+            const clean = sc.name
+              .replace(/[\r\n]+/g, " ")
+              .split(":")[0]!
+              .trim()
+              .slice(0, 80);
+            if (clean) {
+              pushedFailTitle = true;
+              if (!failedAcceptScenarioTitles.includes(clean)) {
+                failedAcceptScenarioTitles.push(clean);
+              }
+            }
           }
         }
         for (const err of rep.rejection_reasons) {
-          failedAcceptNotes.push(err);
+          failedAcceptNotes.push(err.slice(0, 160));
+          if (!pushedFailTitle) {
+            const cleanErr = err
+              .replace(/[\r\n]+/g, " ")
+              .trim()
+              .slice(0, 80);
+            if (cleanErr && !failedAcceptScenarioTitles.includes(cleanErr)) {
+              failedAcceptScenarioTitles.push(cleanErr);
+              pushedFailTitle = true;
+            }
+          }
         }
       }
     }
@@ -245,17 +227,18 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
       summary: `真实验收阶段拦截了 ${acceptFailures} 次缺陷或假验收（${detail}）。`,
       evidence: detail,
     });
-    if (card.space !== "local" && failedAcceptNotes.length > 0) {
+    if (card.space !== "local" && failedAcceptScenarioTitles.length > 0) {
+      const scenarioTitle = failedAcceptScenarioTitles[0]!;
       candidateProposals.push({
         source: "retro",
         target_kind: "space_accept_scenario",
         space: card.space,
-        title: `常驻验收场景：回归核查 ${failedAcceptNotes[0]!.slice(0, 60)}`,
-        rationale: `任务 ${card.id} 在真实验收阶段暴露出问题「${detail}」，建议固化为空间常驻验收场景以防回归。`,
+        title: `常驻验收场景：${scenarioTitle.slice(0, 60)}`,
+        rationale: `任务 ${card.id} 真实验收「${scenarioTitle}」失败，建议固化为常驻场景以防回归。`,
         expected_impact: "后续所有变更自动复测该真实场景，避免同类线上问题复发",
         evidence_task_ids: [card.id],
         payload: {
-          scenarios: [failedAcceptNotes[0]!],
+          scenarios: [scenarioTitle],
         },
       });
     }
@@ -332,76 +315,7 @@ export function extractDeterministicTaskRetro(store: KilnStore, taskId: string):
   return report;
 }
 
-function parseRetroJsonBlock(replyText: string): {
-  summary?: string;
-  attributions?: RetroAttribution[];
-  proposals?: CandidateProposalInput[];
-} | null {
-  const match = /```kiln-retro-json\s*([\s\S]*?)```/i.exec(replyText);
-  if (!match || !match[1]) {
-    return null;
-  }
-  try {
-    const raw = JSON.parse(match[1]) as {
-      summary?: unknown;
-      attributions?: unknown[];
-      proposals?: unknown[];
-    };
-    const attributions: RetroAttribution[] = [];
-    if (Array.isArray(raw.attributions)) {
-      for (const item of raw.attributions) {
-        const parsed = RetroAttributionSchema.safeParse(item);
-        if (parsed.success) attributions.push(parsed.data);
-      }
-    }
-    const proposals: CandidateProposalInput[] = [];
-    if (Array.isArray(raw.proposals)) {
-      for (const item of raw.proposals) {
-        if (!item || typeof item !== "object") continue;
-        const p = item as Record<string, unknown>;
-        if (typeof p.target_kind !== "string" || typeof p.title !== "string") continue;
-        const cand: CandidateProposalInput = {
-          source: "retro",
-          target_kind: p.target_kind as CandidateProposalInput["target_kind"],
-          ...(typeof p.space === "string" ? { space: p.space } : {}),
-          ...(typeof p.roster_role === "string" ? { roster_role: p.roster_role } : {}),
-          title: p.title,
-          rationale: typeof p.rationale === "string" ? p.rationale : p.title,
-          expected_impact:
-            typeof p.expected_impact === "string" ? p.expected_impact : "降低未来返工与成本",
-          evidence_task_ids: Array.isArray(p.evidence_task_ids)
-            ? p.evidence_task_ids.map(String)
-            : [],
-          payload:
-            p.payload && typeof p.payload === "object"
-              ? (p.payload as Record<string, unknown>)
-              : {},
-        };
-        try {
-          assertProposalNotCheating(cand);
-          proposals.push(cand);
-        } catch {
-          // Skip cheating proposals fail-closed
-        }
-      }
-    }
-    return {
-      ...(typeof raw.summary === "string" && raw.summary.trim().length > 0
-        ? { summary: raw.summary.trim() }
-        : {}),
-      ...(attributions.length > 0 ? { attributions } : {}),
-      ...(proposals.length > 0 ? { proposals } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Runs a strictly read-only, fresh-context AI post-mortem via the derived `retro`
- * slot (inheriting `advisor -> pm` when not overridden). Enriches `RETRO.yaml` + `RETRO.md`
- * and submits deduped proposals without mutating source trees or `state_events.ndjson`.
- */
+/** Read-only AI post-mortem via derived `retro` slot; enriches RETRO reports without mutating code. */
 export async function runAiTaskRetro(input: {
   store: KilnStore;
   backendRegistry: BackendRegistry;
@@ -489,12 +403,22 @@ export async function runAiTaskRetro(input: {
 
   let extraProposals: ImprovementProposal[] = [];
   if (parsedBlock?.proposals && parsedBlock.proposals.length > 0) {
-    const normalized = parsedBlock.proposals.map((p) => ({
-      ...p,
-      space: p.space ?? card.space,
-      evidence_task_ids: p.evidence_task_ids.length > 0 ? p.evidence_task_ids : [card.id],
-    }));
-    extraProposals = upsertImprovementProposals(store, normalized);
+    const normalized = parsedBlock.proposals
+      .filter((p) => !p.target_kind.startsWith("space_") || card.space !== "local")
+      .map((p) => ({
+        ...p,
+        ...(p.target_kind.startsWith("space_") || p.space !== undefined
+          ? { space: card.space }
+          : {}),
+        evidence_task_ids: p.evidence_task_ids.length > 0 ? p.evidence_task_ids : [card.id],
+      }));
+    if (normalized.length > 0) {
+      try {
+        extraProposals = upsertImprovementProposals(store, normalized);
+      } catch {
+        extraProposals = [];
+      }
+    }
   }
 
   const enriched = TaskRetroReportSchema.parse({

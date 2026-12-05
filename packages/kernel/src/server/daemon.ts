@@ -156,12 +156,7 @@ function normalizeTokenSecret(secret?: string | Buffer): Buffer {
   return buf;
 }
 
-/**
- * Main Kiln local-first daemon hosting:
- * - HTTP REST + SSE server bound to `127.0.0.1` (`4310` by default)
- * - Unix Domain Socket MCP RPC server (`kilnd.sock`, mode `0600`)
- * - Disk-backed `PendingDecisionStore`, `SseHub`, and dynamic macOS `CaffeinateController`
- */
+/** Main Kiln daemon hosting HTTP/SSE, UDS MCP RPC, decisions & caffeinate. */
 export class KilndServer {
   readonly store: KilnStore;
   readonly stateMachine: TaskStateMachine;
@@ -391,6 +386,7 @@ export class KilndServer {
       onTaskSteered: (taskId, input) => this.orchestrator.steerTask(taskId, input),
       onTaskCancelled: async (taskId) => {
         await this.orchestrator.abortActiveRun(taskId);
+        await this.orchestrator.cleanupCancelledTaskWorktree(taskId).catch(() => {});
         this.orchestrator.handleTaskTerminatedRetro(taskId);
         void this.orchestrator.wake();
       },

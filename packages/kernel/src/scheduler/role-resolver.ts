@@ -261,8 +261,42 @@ export function resolveRosterStageAssignment(
   }
 
   const heterogeneousEnabled = rosterConfig.heterogeneous_review ?? true;
+  const resolvePeerForStage = (
+    peerStage: StageId,
+  ): { stage: StageId; agent: string; model: string } | null => {
+    const fromOpts = options?.avoidPeers?.find((p) => p.stage === peerStage);
+    if (fromOpts) return fromOpts;
+    if (peerStage === "implement" && options?.avoidAgentModel) {
+      return {
+        stage: "implement",
+        agent: options.avoidAgentModel.agent,
+        model: options.avoidAgentModel.model,
+      };
+    }
+    const peerKey = DEFAULT_ROSTER_KEY_BY_STAGE[peerStage];
+    let peerEntry = rosterConfig.roster[peerKey];
+    if ((!peerEntry || !peerEntry.enabled) && DERIVED_ROSTER_INHERITANCE[peerKey]) {
+      for (const ancId of DERIVED_ROSTER_INHERITANCE[peerKey]!) {
+        const anc = rosterConfig.roster[ancId];
+        if (anc?.enabled && anc.mode === "agent" && anc.primary) {
+          peerEntry = anc;
+          break;
+        }
+      }
+    }
+    if (peerEntry?.enabled && peerEntry.primary) {
+      return {
+        stage: peerStage,
+        agent: peerEntry.primary.provider,
+        model: peerEntry.primary.model,
+      };
+    }
+    return null;
+  };
+
   let filteredCandidates = allCandidates;
   let heterogeneityLevel: "dual" | "single" | "none" | undefined;
+  const hardAvoidStages: StageId[] = [];
   if (
     !overrideBinding &&
     heterogeneousEnabled &&
@@ -274,37 +308,9 @@ export function resolveRosterStageAssignment(
     const peers: Array<{ stage: StageId; agent: string; model: string }> = [];
     for (const peerStage of avoidStages) {
       if (peerStage === stage) continue;
-      const fromOpts = options?.avoidPeers?.find((p) => p.stage === peerStage);
-      if (fromOpts) {
-        peers.push(fromOpts);
-        continue;
-      }
-      if (peerStage === "implement" && options?.avoidAgentModel) {
-        peers.push({
-          stage: "implement",
-          agent: options.avoidAgentModel.agent,
-          model: options.avoidAgentModel.model,
-        });
-        continue;
-      }
-      const peerKey = DEFAULT_ROSTER_KEY_BY_STAGE[peerStage];
-      let peerEntry = rosterConfig.roster[peerKey];
-      if ((!peerEntry || !peerEntry.enabled) && DERIVED_ROSTER_INHERITANCE[peerKey]) {
-        for (const ancId of DERIVED_ROSTER_INHERITANCE[peerKey]!) {
-          const anc = rosterConfig.roster[ancId];
-          if (anc?.enabled && anc.mode === "agent" && anc.primary) {
-            peerEntry = anc;
-            break;
-          }
-        }
-      }
-      if (peerEntry?.enabled && peerEntry.primary) {
-        peers.push({
-          stage: peerStage,
-          agent: peerEntry.primary.provider,
-          model: peerEntry.primary.model,
-        });
-      }
+      hardAvoidStages.push(peerStage);
+      const resolved = resolvePeerForStage(peerStage);
+      if (resolved) peers.push(resolved);
     }
 
     if (peers.length > 0) {
@@ -346,6 +352,33 @@ export function resolveRosterStageAssignment(
     }
   } else if (role === "reviewer") {
     heterogeneityLevel = "none";
+  }
+
+  // Reorder candidates so soft-avoided peers (accept under heterogeneous_review, and all peers when
+  // disabled) rank ahead without dropping hard-safe fallbacks needed for 429 cooldown recovery.
+  if (!overrideBinding && role === "reviewer" && filteredCandidates.length > 1) {
+    const softStages: StageId[] = heterogeneousEnabled
+      ? (["accept"] as const).filter((s) => !hardAvoidStages.includes(s))
+      : ["implement", "plan", "accept"];
+    const softPeers = softStages
+      .map((s) => resolvePeerForStage(s))
+      .filter((p): p is { stage: StageId; agent: string; model: string } => p !== null);
+    if (softPeers.length > 0) {
+      const softPass = filterCandidatesAvoidingPeers(filteredCandidates, softPeers);
+      const preferred =
+        softPass.length > 0
+          ? softPass
+          : !heterogeneousEnabled && softPeers.length > 1
+            ? filterCandidatesAvoidingPeers(filteredCandidates, [softPeers[0]!])
+            : [];
+      if (preferred.length > 0) {
+        const preferredSet = new Set(preferred);
+        filteredCandidates = [
+          ...preferred,
+          ...filteredCandidates.filter((cand) => !preferredSet.has(cand)),
+        ];
+      }
+    }
   }
 
   const preferUnthrottled = rosterConfig.pm_orchestration?.prefer_unthrottled ?? true;

@@ -164,6 +164,7 @@ import {
   type DeliverHandler,
   type DeliverOutcome,
 } from "./orchestrator-deliver.js";
+import { cleanupCancelledTaskWorktree } from "./deliver-git-merge.js";
 import {
   STAGE_LABEL_ZH,
   buildAssistantTurnTexts,
@@ -866,13 +867,15 @@ export class KilnOrchestrator {
     }
   }
 
-  /**
-   * Sweeps all active running turns under the Witness heartbeat policy:
-   * - At `1x stall_timeout_sec` without new events, probes session liveness (5s timeout).
-   * - If dead/closed, aborts immediately; if alive and unwarned, emits a single `soft_warning`.
-   * - At `2x stall_timeout_sec`, force-aborts even if alive and drives bounded recovery
-   *   (`retry_stage` -> `invoke_advisor` (`run_stalled`) -> `escalate_failure`).
-   */
+  async cleanupCancelledTaskWorktree(taskId: string): Promise<void> {
+    await cleanupCancelledTaskWorktree({
+      store: this.store,
+      worktreePath: this.getGitWorktreeDir(assertSafeSegment(taskId, "taskId")),
+      taskId,
+    });
+  }
+
+  /** Witness heartbeat sweep for stalled runs. */
   async checkStalledRunsNow(): Promise<void> {
     if (this.stopped || this.stallSweepInFlight) {
       return;

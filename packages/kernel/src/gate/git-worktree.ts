@@ -41,6 +41,7 @@ export interface CleanupGitWorktreeInput {
   taskStatus: TaskStatus;
   gatePassed: boolean;
   awaitingHumanReview: boolean;
+  deleteBranch?: string;
 }
 
 export type CleanupRetainedReason =
@@ -56,6 +57,7 @@ export type CleanupGitWorktreeResult =
       retainedReason: null;
       worktreePath: string;
       dirtyPaths: string[];
+      branchDeleted?: boolean;
     }
   | {
       deleted: false;
@@ -462,10 +464,20 @@ export async function cleanupGitWorktree(
   const canonicalRepo = realpathCanonical(input.repoPath);
   await runGit(["-C", canonicalRepo, "worktree", "remove", canonicalWorktree]);
 
+  let branchDeleted: boolean | undefined;
+  const branchToDelete = input.deleteBranch?.trim();
+  if (branchToDelete) {
+    const safeBranch = assertSafeRef(branchToDelete, "deleteBranch");
+    branchDeleted = await runGit(["-C", canonicalRepo, "branch", "-D", safeBranch])
+      .then(() => true)
+      .catch(() => false);
+  }
+
   return {
     deleted: true,
     retainedReason: null,
     worktreePath: canonicalWorktree,
     dirtyPaths: [],
+    ...(branchDeleted !== undefined ? { branchDeleted } : {}),
   };
 }

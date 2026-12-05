@@ -76,10 +76,7 @@ export type CandidateProposalInput = Omit<
 const FORBIDDEN_CHEATING_RE =
   /(disable_verify|skip_verify|bypass_gate|weaken_accept|disable_scope|ignore_scope|observe_http\s*[:=]\s*false|heterogeneous_review\s*[:=]\s*false|allow_full_access_fallback\s*[:=]\s*true|accept_cmd\s*[:=]\s*["']?true)/i;
 
-/**
- * Selects bounded active ledger rules for Layer 1 HANDOFF & PM prompts,
- * filtering archived rules and ranking by hit_count desc then newest first.
- */
+/** Selects bounded active ledger rules for Layer 1 HANDOFF & PM prompts. */
 export function selectActiveLedgerEntriesForHandoff(
   entries: readonly LedgerEntry[],
   maxCount = MAX_ACTIVE_LEDGER_INJECT,
@@ -94,10 +91,7 @@ export function selectActiveLedgerEntriesForHandoff(
     .slice(0, maxCount);
 }
 
-/**
- * Rejects any self-optimization proposal that weakens deterministic verification,
- * scope containment, or heterogeneous review (`REVIEW.md` & Track 4 anti-cheating rule).
- */
+/** Rejects self-optimization proposals that weaken verification, scope, or review. */
 export function assertProposalNotCheating(
   proposal: Pick<CandidateProposalInput, "target_kind" | "title" | "rationale" | "payload">,
 ): void {
@@ -107,8 +101,8 @@ export function assertProposalNotCheating(
       `Rejected unsafe optimization proposal "${proposal.title}": disabling or weakening verification gates is forbidden`,
     );
   }
+  const patch = proposal.payload as Record<string, unknown>;
   if (proposal.target_kind === "roster_policy") {
-    const patch = proposal.payload as Record<string, unknown>;
     const pmPatch =
       patch.pm_orchestration_patch && typeof patch.pm_orchestration_patch === "object"
         ? (patch.pm_orchestration_patch as Record<string, unknown>)
@@ -119,6 +113,15 @@ export function assertProposalNotCheating(
     if (patch.allow_full_access_fallback === true || pmPatch?.allow_full_access_fallback === true) {
       throw new Error("Rejected proposal: enabling allow_full_access_fallback is forbidden");
     }
+    if (patch.require_review_for_core === false || pmPatch?.require_review_for_core === false) {
+      throw new Error("Rejected proposal: disabling require_review_for_core is forbidden");
+    }
+  }
+  if (
+    proposal.target_kind === "space_default_workflow" &&
+    patch.default_workflow_preset === "quick"
+  ) {
+    throw new Error("Rejected proposal: downgrading default workflow preset to quick is forbidden");
   }
 }
 
@@ -153,10 +156,7 @@ function proposalDedupeKey(p: {
   );
 }
 
-/**
- * Inserts candidate improvement proposals while deduplicating pending proposals
- * on `(target_kind, space, roster_role, title)` so repeated scans remain idempotent.
- */
+/** Inserts pending proposals while deduping on `(target_kind, space, roster_role, title)`. */
 export function upsertImprovementProposals(
   store: KilnStore,
   candidates: readonly CandidateProposalInput[],
@@ -237,10 +237,7 @@ function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
   return union === 0 ? 0 : inter / union;
 }
 
-/**
- * Scans all space ledgers for near-duplicate active rules (`space_ledger_merge`)
- * and cold zero-hit rules overflowing `MAX_ACTIVE_LEDGER_INJECT` (`space_ledger_archive`).
- */
+/** Scans space ledgers for near-duplicate mergeable rules and overflowing cold rules. */
 export function analyzeLedgerHygiene(store: KilnStore): CandidateProposalInput[] {
   const out: CandidateProposalInput[] = [];
   if (!fs.existsSync(store.paths.ledgerDir)) {
@@ -719,11 +716,7 @@ export function listPolicyHistoryWithEvaluation(store: KilnStore): PolicyChangeE
     .reverse();
 }
 
-/**
- * Approves a pending improvement proposal: validates anti-cheating guardrails,
- * snapshots target state & before-metrics, atomically mutates the target YAML,
- * and records an immutable policy change entry for Before/After comparison & rollback.
- */
+/** Approves a pending proposal, snapshots before-metrics, updates target YAML & logs change. */
 export function approveImprovementProposal(
   store: KilnStore,
   proposalId: string,

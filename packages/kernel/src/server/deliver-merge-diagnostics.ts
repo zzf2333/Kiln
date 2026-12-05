@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { PendingDecisionSchema, type PendingDecision } from "@kiln/protocol";
+
 /** Summarizes `git status --porcelain` entries for human-facing merge block cards. */
 export function formatGitDirtySummary(statusOut: string, maxItems = 5): string {
   const entries = statusOut
@@ -147,9 +150,75 @@ export function buildLocalOverlapMergeBlockedQuestion(input: {
       : files.length <= 5
         ? files.join("、")
         : `${files.slice(0, 5).join("、")} 等共 ${files.length} 个文件`;
+  if (files.length === 0) {
+    return (
+      `分支 kiln/${input.taskId} 尚有 ${input.aheadCount} 个提交待合入 ${input.baseRef}，` +
+      `因${input.mergeTargetLabel}（${input.mergeTargetDir}）合入前置检查未通过而暂缓：${fileSummary}。` +
+      `请在目标目录处理后点击「我已手动处理，重试合并」。`
+    );
+  }
   return (
     `分支 kiln/${input.taskId} 尚有 ${input.aheadCount} 个提交待合入 ${input.baseRef}，` +
     `仅因${input.mergeTargetLabel}（${input.mergeTargetDir}）中同文件本地改动与本次交付重叠而暂缓：${fileSummary}。` +
     `可直接点击「备份冲突改动到 git stash 并立即合并」（仅暂存上述重叠文件，不影响其余无关改动）。`
   );
+}
+
+export function buildDeliverMergeBlockedDecision(input: {
+  taskId: string;
+  contractVersion: number;
+  isParentMerge: boolean;
+  aheadCount: number;
+  baseRef: string;
+  mergeTargetLabel: string;
+  mergeTargetDir: string;
+  overlappingFiles: readonly string[];
+  gitErrorExcerpt?: string;
+}): PendingDecision {
+  const hasOverlap = input.overlappingFiles.length > 0;
+  return PendingDecisionSchema.parse({
+    id: `dec-${randomUUID().slice(0, 8)}`,
+    task_id: input.taskId,
+    contract_version: input.contractVersion,
+    reason: input.isParentMerge
+      ? "parent_worktree_not_ready_for_merge"
+      : "main_repo_not_ready_for_merge",
+    category: "deliver_merge_blocked",
+    question: buildLocalOverlapMergeBlockedQuestion({
+      taskId: input.taskId,
+      aheadCount: input.aheadCount,
+      baseRef: input.baseRef,
+      mergeTargetLabel: input.mergeTargetLabel,
+      mergeTargetDir: input.mergeTargetDir,
+      overlappingFiles: input.overlappingFiles,
+      ...(input.gitErrorExcerpt !== undefined ? { gitErrorExcerpt: input.gitErrorExcerpt } : {}),
+    }),
+    options: [
+      ...(hasOverlap
+        ? [
+            {
+              id: "opt-stash-and-merge",
+              label: "备份冲突改动到 git stash 并立即合并",
+              action: "resume" as const,
+              target_stage: "deliver" as const,
+              recommended: true,
+            },
+          ]
+        : []),
+      {
+        id: "opt-retry-deliver",
+        label: "我已手动处理，重试合并",
+        action: "resume",
+        target_stage: "deliver",
+        recommended: !hasOverlap,
+      },
+      {
+        id: "opt-finish",
+        label: "跳过合并直接标记完成（保留工作树）",
+        action: "finish",
+        recommended: false,
+      },
+    ],
+    created_at: new Date().toISOString(),
+  });
 }
