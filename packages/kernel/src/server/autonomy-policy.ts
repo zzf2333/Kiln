@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   GateReportSchema,
   PendingDecisionSchema,
+  classifyDecisionSovereignty,
   parseFrontmatterMarkdown,
   type AutonomyMode,
   type PendingDecision,
@@ -422,7 +423,8 @@ export function canOvernightAutoAdoptDecision(params: {
   const cat = decision.category ?? "";
   if (
     OVERNIGHT_FORBIDDEN_CATEGORIES.has(cat) ||
-    OVERNIGHT_FORBIDDEN_CATEGORIES.has(decision.reason)
+    OVERNIGHT_FORBIDDEN_CATEGORIES.has(decision.reason) ||
+    classifyDecisionSovereignty({ category: cat, reason: decision.reason }).owner === "human"
   ) {
     return { eligible: false, reason: "forbidden_category" };
   }

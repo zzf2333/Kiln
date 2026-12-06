@@ -9,6 +9,7 @@ import {
   ensureWorkflowAcceptStep,
   flattenWorkflowSteps,
   normalizeWorkflowBlueprintSafety,
+  resolveInheritedStageBindingSource,
   type ReasoningEffort,
   type WorkflowAgentNode,
   type WorkflowAtomicNode,
@@ -51,6 +52,7 @@ import {
   isFullAccessOnlyAgent,
   mapStageToBindingKey,
   modelsForProvider,
+  withStageBindingUpdated,
   type SelectedTarget,
   type SlotSpec,
   type SlotZone,
@@ -208,10 +210,9 @@ export function WorkflowView() {
 
   const pickDefaultBinding = (preferredProvider?: string): WorkflowNodeBinding => {
     const pid = preferredProvider || defaultProviderId;
-    const models = modelsForProvider(pid, agents, customModelsByProvider);
     return {
       provider: pid,
-      model: models[0] ?? "default",
+      model: modelsForProvider(pid, agents, customModelsByProvider)[0] ?? "default",
       effort: "medium",
     };
   };
@@ -243,45 +244,23 @@ export function WorkflowView() {
     }));
   };
 
-  const resolveInheritedSource = (key: WorkflowBindingKey): WorkflowBindingKey | null => {
-    const chain =
-      DERIVED_ROSTER_INHERITANCE[key === "intake" ? "pm" : key === "implement" ? "main_dev" : key];
-    if (key === "plan" || key === "research" || key === "triage" || key === "resolver") {
-      if (draft.stage_bindings.advisor) return "advisor";
-    }
-    if (key === "retro") {
-      if (draft.stage_bindings.advisor) return "advisor";
-      if (draft.stage_bindings.review) return "review";
-    }
-    if (chain) {
-      for (const anc of chain) {
-        const mapped: WorkflowBindingKey =
-          anc === "main_dev"
-            ? "implement"
-            : anc === "reviewer"
-              ? "review"
-              : (anc as WorkflowBindingKey);
-        if (draft.stage_bindings[mapped]) return mapped;
-      }
-    }
-    return null;
-  };
+  const resolveInheritedSource = (key: WorkflowBindingKey): WorkflowBindingKey | null =>
+    resolveInheritedStageBindingSource(
+      key,
+      draft.stage_bindings,
+      DERIVED_ROSTER_INHERITANCE,
+      draft.disabled_stages,
+    );
 
   const getEffectiveStageBinding = (
     key: WorkflowBindingKey,
-  ): {
-    binding: WorkflowNodeBinding | undefined;
-    inheritedFrom: WorkflowBindingKey | null;
-  } => {
+  ): { binding: WorkflowNodeBinding | undefined; inheritedFrom: WorkflowBindingKey | null } => {
     const direct = draft.stage_bindings[key];
-    if (direct) {
-      return { binding: direct, inheritedFrom: null };
-    }
+    if (direct) return { binding: direct, inheritedFrom: null };
     const anc = resolveInheritedSource(key);
-    if (anc && draft.stage_bindings[anc]) {
-      return { binding: draft.stage_bindings[anc], inheritedFrom: anc };
-    }
-    return { binding: undefined, inheritedFrom: null };
+    return anc && draft.stage_bindings[anc]
+      ? { binding: draft.stage_bindings[anc], inheritedFrom: anc }
+      : { binding: undefined, inheritedFrom: null };
   };
 
   const resolveReviewCollision = (): {
@@ -1219,13 +1198,7 @@ export function WorkflowView() {
         effort: activeBinding?.effort ?? currentEffort,
         ...patch,
       };
-      mutateDraft((prev) => ({
-        ...prev,
-        stage_bindings: {
-          ...prev.stage_bindings,
-          [key]: nextBinding,
-        },
-      }));
+      mutateDraft((prev) => withStageBindingUpdated(prev, key, nextBinding));
     };
 
     const fallbacks = draft.stage_fallbacks[key] ?? [];

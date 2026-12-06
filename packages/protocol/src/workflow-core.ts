@@ -221,13 +221,16 @@ export interface WorkflowTemplate {
   blueprint: WorkflowBlueprint;
 }
 
+type WorkflowStageMap<T> = Partial<Record<WorkflowBindingKey, T>>;
+
 export interface WorkflowsConfig {
   schema_version: 1;
   default_template_id: string;
   heterogeneous_review: boolean;
-  stage_bindings: Partial<Record<WorkflowBindingKey, WorkflowNodeBinding>>;
-  stage_fallbacks: Partial<Record<WorkflowBindingKey, WorkflowNodeBinding[]>>;
-  allow_full_access_fallback: Partial<Record<WorkflowBindingKey, boolean>>;
+  stage_bindings: WorkflowStageMap<WorkflowNodeBinding>;
+  stage_fallbacks: WorkflowStageMap<WorkflowNodeBinding[]>;
+  allow_full_access_fallback: WorkflowStageMap<boolean>;
+  disabled_stages?: WorkflowStageMap<boolean>;
   verifier_capabilities: VerifierCapability[];
   deliver_mode: "kernel" | "on_conflict" | "agent";
   deliver_binding?: WorkflowNodeBinding;
@@ -444,9 +447,7 @@ export function buildCustomWorkflow(options: ComposableWorkflowOptions): Workflo
   };
 }
 
-/**
- * Generates one of the four curated preset blueprints (`quick`, `host_op`, `standard_dev`, `full_delivery`).
- */
+/** Builds one of the four curated workflow preset blueprints. */
 export function buildWorkflowPreset(
   preset: Exclude<WorkflowPreset, "custom">,
   options: WorkflowPresetOptions = {},
@@ -513,7 +514,7 @@ export function buildWorkflowPreset(
         includeReview: true,
         includeAccept: true,
         acceptMode: "verifier",
-        deliverApproval: options.deliverApproval ?? true,
+        deliverApproval: options.deliverApproval ?? false,
         hostTwoPhase: false,
         hasDeliverCmd: options.hasDeliverCmd ?? false,
         maxRounds: options.maxRounds ?? 3,
@@ -529,13 +530,8 @@ export function buildWorkflowPreset(
 export function flattenWorkflowSteps(blueprint: WorkflowBlueprint): WorkflowAtomicNode[] {
   const flat: WorkflowAtomicNode[] = [];
   for (const step of blueprint.steps) {
-    if (step.kind === "loop") {
-      for (const inner of step.steps) {
-        flat.push(inner);
-      }
-    } else {
-      flat.push(step);
-    }
+    if (step.kind === "loop") flat.push(...step.steps);
+    else flat.push(step);
   }
   return flat;
 }

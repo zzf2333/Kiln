@@ -13,4 +13,5 @@ export * from "./express.js";
 export * from "./mcp.js";
 export * from "./pricing.js";
 export * from "./receipts.js";
+export * from "./sovereignty.js";
 export * from "./workflow.js";

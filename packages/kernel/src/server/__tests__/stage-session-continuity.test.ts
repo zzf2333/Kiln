@@ -41,6 +41,15 @@ async function waitUntil(
   throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
 }
 
+const noopDeliver = {
+  kind: "command",
+  stage: "deliver",
+  apply_staged: false,
+  run_deliver_cmd: false,
+  verify_sha256: false,
+  final_accept_gate: false,
+} as const;
+
 function makeContinuityBackend(): FakeBackend {
   const caps = {
     interactiveChat: true,
@@ -1539,14 +1548,7 @@ describe("Per-(task, stage) persistent session continuity (L1 warm + L2 disk + s
                 { kind: "agent", stage: "review", role: "reviewer", fresh_context: false },
               ],
             },
-            {
-              kind: "command",
-              stage: "deliver",
-              apply_staged: false,
-              run_deliver_cmd: false,
-              verify_sha256: false,
-              final_accept_gate: false,
-            },
+            noopDeliver,
           ],
         },
         contract_version: 1,
@@ -2722,14 +2724,7 @@ describe("Per-(task, stage) persistent session continuity (L1 warm + L2 disk + s
           steps: [
             { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
             { kind: "gate", stage: "verify", check: "full" },
-            {
-              kind: "command",
-              stage: "deliver",
-              apply_staged: false,
-              run_deliver_cmd: false,
-              verify_sha256: false,
-              final_accept_gate: false,
-            },
+            noopDeliver,
           ],
         },
         contract_version: 1,
@@ -2811,6 +2806,18 @@ describe("Per-(task, stage) persistent session continuity (L1 warm + L2 disk + s
         listRunDirs(srv1.store, "t-s7-ro-mut").filter((d) => d.endsWith("-review")).length === 2,
     );
 
+    const postDecide = async (srv: KilndServer, id: string, opt: string, why: string) => {
+      const dec = srv.pendingDecisions.get(id)!;
+      const res = await srv.app.request(
+        new Request(`http://127.0.0.1/api/tasks/${id}/decide`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision_id: dec.id, option_id: opt, rationale: why }),
+        }),
+      );
+      expect(res.status).toBe(200);
+    };
+
     srv1.stateMachine.createTask(
       {
         schema_version: 1,
@@ -2836,14 +2843,7 @@ describe("Per-(task, stage) persistent session continuity (L1 warm + L2 disk + s
                 { kind: "agent", stage: "review", role: "reviewer", fresh_context: false },
               ],
             },
-            {
-              kind: "command",
-              stage: "deliver",
-              apply_staged: false,
-              run_deliver_cmd: false,
-              verify_sha256: false,
-              final_accept_gate: false,
-            },
+            noopDeliver,
           ],
         },
         contract_version: 1,
@@ -2864,6 +2864,11 @@ describe("Per-(task, stage) persistent session continuity (L1 warm + L2 disk + s
       "# S7-RO-MUT",
     );
 
+    await waitUntil(
+      () => srv1.pendingDecisions.get("t-s7-ro-mut")?.reason === "read_only_workspace_mutation",
+      "t-s7-ro-mut halted on read_only_workspace_mutation",
+    );
+    await postDecide(srv1, "t-s7-ro-mut", "opt-retry-review", "核查后冷启重审");
     await waitUntil(
       () =>
         listRunDirs(srv1.store, "t-s7-ro-mut").includes("003-review") &&
@@ -2985,14 +2990,7 @@ describe("Per-(task, stage) persistent session continuity (L1 warm + L2 disk + s
             { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
             { kind: "gate", stage: "verify", check: "full" },
             { kind: "approval", stage: "accept", show: ["report"] },
-            {
-              kind: "command",
-              stage: "deliver",
-              apply_staged: false,
-              run_deliver_cmd: false,
-              verify_sha256: false,
-              final_accept_gate: false,
-            },
+            noopDeliver,
           ],
         },
         contract_version: 1,
@@ -3018,19 +3016,7 @@ describe("Per-(task, stage) persistent session continuity (L1 warm + L2 disk + s
       () => srvDec1.store.getTaskIndex("t-s7-dec-l2")?.status === "waiting",
       "t-s7-dec-l2 waiting after round 1",
     );
-    const dec1 = srvDec1.pendingDecisions.get("t-s7-dec-l2")!;
-    const decRes1 = await srvDec1.app.request(
-      new Request("http://127.0.0.1/api/tasks/t-s7-dec-l2/decide", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          decision_id: dec1.id,
-          option_id: "opt-rework",
-          rationale: "第一轮退回保留 L1",
-        }),
-      }),
-    );
-    expect(decRes1.status).toBe(200);
+    await postDecide(srvDec1, "t-s7-dec-l2", "opt-rework", "第一轮退回保留 L1");
     await waitUntil(
       () =>
         srvDec1.store.getTaskIndex("t-s7-dec-l2")?.status === "waiting" &&

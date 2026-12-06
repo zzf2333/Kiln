@@ -101,6 +101,13 @@ export interface ParallelVerifyResolveHost {
   ) => number;
   isExplicitRosterRoleEnabled: (roleKey: "triage" | "reviewer") => boolean;
   isAdvisorConfigured: () => boolean;
+  canInvokeAdvisorForTask: (
+    taskId: string,
+    card: TaskCard,
+    currentStage: StageId,
+    currentRunId: string,
+  ) => boolean;
+  hasPriorReviewerAdviseInCycle: (taskId: string, card: TaskCard, currentRunId: string) => boolean;
   resolveImplementReworkStepIndex: (
     taskId: string,
     card: TaskCard,

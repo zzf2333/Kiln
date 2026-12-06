@@ -1,13 +1,19 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ParallelVerifyPair, RunEvent, RunMeta } from "@kiln/protocol";
 import {
   AcceptVerificationReportSchema,
-  PendingDecisionSchema,
   parseAndValidateReceipt,
   type AcceptVerificationReport,
 } from "@kiln/protocol";
+import {
+  buildAcceptCmdAdvisorRequest,
+  buildAcceptCmdErrorDecision,
+  buildExhaustedWorkerOrReviewerAdvisorRequest,
+  buildParallelStageEscalationDecision,
+  isAdHocVerifierCommandErrorAdvisorEligible,
+  isStageFailureAdvisorEligible,
+} from "./advisor-sovereignty.js";
 import { archiveVerifierProbes } from "../gate/index.js";
 import type { DispatchPlan } from "../scheduler/index.js";
 import {
@@ -257,6 +263,27 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
       runCwd: blackboxCwd,
     });
     if (cmdErr !== null) {
+      if (
+        isAdHocVerifierCommandErrorAdvisorEligible(
+          cmdErr.command,
+          latestCard.contract.accept_cmd,
+        ) &&
+        host.canInvokeAdvisorForTask(taskId, latestCard, "accept", acceptRunId)
+      ) {
+        assertCanInvokeAdvisor("kernel");
+        host.writeAdvisorRequest(
+          taskId,
+          buildAcceptCmdAdvisorRequest({
+            card: latestCard,
+            runId: acceptRunId,
+            command: cmdErr.command,
+            exitCode: cmdErr.exit_code ?? null,
+            detail: cmdErr.detail,
+          }),
+        );
+        await host.advanceToNextStage(taskId, "advise", guard);
+        return;
+      }
       const blockedReport = AcceptVerificationReportSchema.parse({
         ...acceptReport,
         verdict: "blocked",
@@ -271,34 +298,18 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
         blockedReport,
         AcceptVerificationReportSchema,
       );
-      const pending = PendingDecisionSchema.parse({
-        id: `dec-${randomUUID().slice(0, 8)}`,
-        task_id: taskId,
-        run_id: acceptRunId,
-        contract_version: latestCard.contract_version,
-        reason: "accept_command_execution_error",
-        category: "accept_command_error",
-        question: `真实验收阶段命令执行报错（\`${cmdErr.command}\`, exit=${String(cmdErr.exit_code ?? "unknown")}）：${cmdErr.detail}`,
-        options: [
-          {
-            id: "opt-retry-accept",
-            label: "留在「真实验收」重跑",
-            action: "resume",
-            target_stage: "accept",
-            recommended: true,
-          },
-          {
-            id: "opt-rework-impl",
-            label: "退回实施修改代码",
-            action: "resume",
-            target_stage: "implement",
-            recommended: false,
-          },
-          { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
-        ],
-        created_at: new Date().toISOString(),
-      });
-      host.transitionTaskToWaiting(taskId, pending, guard);
+      host.transitionTaskToWaiting(
+        taskId,
+        buildAcceptCmdErrorDecision({
+          taskId,
+          runId: acceptRunId,
+          contractVersion: latestCard.contract_version,
+          command: cmdErr.command,
+          exitCode: cmdErr.exit_code ?? null,
+          detail: cmdErr.detail,
+        }),
+        guard,
+      );
       return;
     }
     if (
@@ -432,34 +443,18 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
       return;
     }
     if (acceptDecision.action === "wait_human" || acceptDecision.action === "invoke_triage") {
-      const pending = PendingDecisionSchema.parse({
-        id: `dec-${randomUUID().slice(0, 8)}`,
-        task_id: taskId,
-        run_id: acceptRunId,
-        contract_version: latestCard.contract_version,
-        reason: acceptDecision.reason,
-        category: "accept_escalation",
-        question: `任务 "${latestCard.title}" 真实验收未通过且达到升级条件 (${acceptDecision.reason})，请拍板决定。`,
-        options: [
-          {
-            id: "opt-rework",
-            label: "退回实施继续修复",
-            action: "resume",
-            target_stage: "implement",
-            recommended: true,
-          },
-          {
-            id: "opt-retry-accept",
-            label: "重跑真实验收",
-            action: "resume",
-            target_stage: "accept",
-            recommended: false,
-          },
-          { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
-        ],
-        created_at: new Date().toISOString(),
-      });
-      host.transitionTaskToWaiting(taskId, pending, guard);
+      host.transitionTaskToWaiting(
+        taskId,
+        buildParallelStageEscalationDecision({
+          taskId,
+          runId: acceptRunId,
+          contractVersion: latestCard.contract_version,
+          reason: acceptDecision.reason,
+          stage: "accept",
+          title: latestCard.title,
+        }),
+        guard,
+      );
       return;
     }
   }
@@ -469,7 +464,7 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
     return;
   }
 
-  if (!reviewPassed && reviewDecision.action === "invoke_advisor") {
+  if (acceptPassed && !reviewPassed && reviewDecision.action === "invoke_advisor") {
     assertCanInvokeAdvisor("kernel");
     const fp = parsedReview.ok
       ? (computeReviewerFailureFingerprint(parsedReview.frontmatter, parsedReview.body) ??
@@ -505,30 +500,50 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
   }
 
   if (
+    acceptPassed &&
+    !reviewPassed &&
+    !parsedReview.ok &&
+    (reviewDecision.action === "wait_human" || reviewDecision.action === "invoke_triage") &&
+    isStageFailureAdvisorEligible({
+      stage: "review",
+      reason: reviewDecision.reason,
+      receiptBlocked: /Missing .*RECEIPT\.md/i.test(reviewDecision.reason),
+      hasMissingEvidence: false,
+    }) &&
+    host.canInvokeAdvisorForTask(taskId, latestCard, "review", reviewRunId) &&
+    !host.hasPriorReviewerAdviseInCycle(taskId, latestCard, reviewRunId)
+  ) {
+    assertCanInvokeAdvisor("kernel");
+    host.writeAdvisorRequest(
+      taskId,
+      buildExhaustedWorkerOrReviewerAdvisorRequest({
+        card: latestCard,
+        stage: "review",
+        runId: reviewRunId,
+        role: "reviewer",
+        reason: reviewDecision.reason,
+      }),
+    );
+    await host.advanceToNextStage(taskId, "advise", guard);
+    return;
+  }
+
+  if (
     !reviewPassed &&
     (reviewDecision.action === "wait_human" || reviewDecision.action === "invoke_triage")
   ) {
-    const pending = PendingDecisionSchema.parse({
-      id: `dec-${randomUUID().slice(0, 8)}`,
-      task_id: taskId,
-      run_id: acceptRunId,
-      contract_version: latestCard.contract_version,
-      reason: reviewDecision.reason,
-      category: "review_escalation",
-      question: `任务 "${latestCard.title}" 独立审查未通过且达到升级条件 (${reviewDecision.reason})，请拍板决定。`,
-      options: [
-        {
-          id: "opt-rework",
-          label: "退回实施继续修复",
-          action: "resume",
-          target_stage: "implement",
-          recommended: true,
-        },
-        { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
-      ],
-      created_at: new Date().toISOString(),
-    });
-    host.transitionTaskToWaiting(taskId, pending, guard);
+    host.transitionTaskToWaiting(
+      taskId,
+      buildParallelStageEscalationDecision({
+        taskId,
+        runId: acceptRunId,
+        contractVersion: latestCard.contract_version,
+        reason: reviewDecision.reason,
+        stage: "review",
+        title: latestCard.title,
+      }),
+      guard,
+    );
     return;
   }
 

@@ -102,7 +102,7 @@ export const LimitsConfigSchema = z.object({
   max_waiting_wip: z.number().int().min(1).default(5),
   retries_per_stage: z.number().int().min(0).default(2),
   review_rounds: z.number().int().min(0).default(2),
-  advisor_calls: z.number().int().min(0).default(1),
+  advisor_calls: z.number().int().min(0).default(3),
   max_card_tokens: z.number().int().min(1).default(DEFAULT_MAX_CARD_TOKENS),
   warm_cache_ttl_sec: z.number().int().min(30).max(3600).optional(),
   auto_retro_high_signal: z.boolean().optional(),
@@ -526,50 +526,26 @@ export const WorkflowTemplateSchema = z
   })
   .strict();
 
-const StageBindingsMapSchema = z
-  .object({
-    intake: WorkflowNodeBindingSchema.optional(),
-    research: WorkflowNodeBindingSchema.optional(),
-    plan: WorkflowNodeBindingSchema.optional(),
-    implement: WorkflowNodeBindingSchema.optional(),
-    review: WorkflowNodeBindingSchema.optional(),
-    accept: WorkflowNodeBindingSchema.optional(),
-    advisor: WorkflowNodeBindingSchema.optional(),
-    resolver: WorkflowNodeBindingSchema.optional(),
-    triage: WorkflowNodeBindingSchema.optional(),
-    retro: WorkflowNodeBindingSchema.optional(),
-  })
-  .strict();
+function makeStageMapSchema<S extends z.ZodTypeAny>(s: S) {
+  return z
+    .object({
+      intake: s.optional(),
+      research: s.optional(),
+      plan: s.optional(),
+      implement: s.optional(),
+      review: s.optional(),
+      accept: s.optional(),
+      advisor: s.optional(),
+      resolver: s.optional(),
+      triage: s.optional(),
+      retro: s.optional(),
+    })
+    .strict();
+}
 
-const StageFallbacksMapSchema = z
-  .object({
-    intake: z.array(WorkflowNodeBindingSchema).optional(),
-    research: z.array(WorkflowNodeBindingSchema).optional(),
-    plan: z.array(WorkflowNodeBindingSchema).optional(),
-    implement: z.array(WorkflowNodeBindingSchema).optional(),
-    review: z.array(WorkflowNodeBindingSchema).optional(),
-    accept: z.array(WorkflowNodeBindingSchema).optional(),
-    advisor: z.array(WorkflowNodeBindingSchema).optional(),
-    resolver: z.array(WorkflowNodeBindingSchema).optional(),
-    triage: z.array(WorkflowNodeBindingSchema).optional(),
-    retro: z.array(WorkflowNodeBindingSchema).optional(),
-  })
-  .strict();
-
-const StageBooleanMapSchema = z
-  .object({
-    intake: z.boolean().optional(),
-    research: z.boolean().optional(),
-    plan: z.boolean().optional(),
-    implement: z.boolean().optional(),
-    review: z.boolean().optional(),
-    accept: z.boolean().optional(),
-    advisor: z.boolean().optional(),
-    resolver: z.boolean().optional(),
-    triage: z.boolean().optional(),
-    retro: z.boolean().optional(),
-  })
-  .strict();
+const StageBindingsMapSchema = makeStageMapSchema(WorkflowNodeBindingSchema);
+const StageFallbacksMapSchema = makeStageMapSchema(z.array(WorkflowNodeBindingSchema));
+const StageBooleanMapSchema = makeStageMapSchema(z.boolean());
 
 export const WorkflowsConfigSchema = z
   .object({
@@ -579,6 +555,7 @@ export const WorkflowsConfigSchema = z
     stage_bindings: StageBindingsMapSchema.default({}),
     stage_fallbacks: StageFallbacksMapSchema.default({}),
     allow_full_access_fallback: StageBooleanMapSchema.default({}),
+    disabled_stages: StageBooleanMapSchema.optional(),
     verifier_capabilities: z.array(z.enum(VERIFIER_CAPABILITIES)).min(1).default(["cli"]),
     deliver_mode: z.enum(["kernel", "on_conflict", "agent"]).default("kernel"),
     deliver_binding: WorkflowNodeBindingSchema.optional(),
@@ -631,9 +608,7 @@ function cloneNodeBinding(binding: WorkflowNodeBinding): WorkflowNodeBinding {
   };
 }
 
-/**
- * Builds `WorkflowsConfig` defaults or migrates seamlessly from an existing `RosterConfig`.
- */
+/** Builds `WorkflowsConfig` defaults or migrates from `RosterConfig`. */
 export function createDefaultWorkflowsConfig(roster?: RosterConfig | null): WorkflowsConfig {
   const templates = createDefaultWorkflowTemplates();
   if (!roster) {
@@ -698,10 +673,7 @@ export function createDefaultWorkflowsConfig(roster?: RosterConfig | null): Work
   });
 }
 
-/**
- * Projects single-source `WorkflowsConfig` back into `RosterConfig` (preserving any custom specialist
- * entries and `pm_orchestration` policy) so scheduler and PM remain in lockstep.
- */
+/** Projects single-source `WorkflowsConfig` back into `RosterConfig`. */
 export function projectWorkflowsConfigToRoster(
   workflows: WorkflowsConfig,
   existingRoster?: RosterConfig | null,
@@ -736,18 +708,38 @@ export function projectWorkflowsConfigToRoster(
   const hasResearchStageInTemplates = workflows.templates.some((tpl) =>
     flattenWorkflowSteps(tpl.blueprint).some((n) => n.kind === "agent" && n.stage === "research"),
   );
+  const advisorFallbackChain = [
+    workflows.stage_bindings.plan,
+    workflows.stage_bindings.review,
+    workflows.stage_bindings.intake,
+    workflows.stage_bindings.implement,
+  ].filter((b): b is WorkflowNodeBinding => Boolean(b));
 
   for (const key of WORKFLOW_BINDING_KEYS) {
     const rosterId = WORKFLOW_BINDING_KEY_TO_ROSTER_ID[key];
     const base = nextRoster[rosterId] ?? defaults[rosterId];
-    const binding =
-      key === "research" && !workflows.stage_bindings.research && hasResearchStageInTemplates
-        ? (workflows.stage_bindings.advisor ??
-          workflows.stage_bindings.intake ??
-          workflows.stage_bindings.review ??
-          workflows.stage_bindings.implement)
-        : workflows.stage_bindings[key];
-    const fallbacks = (workflows.stage_fallbacks[key] ?? []).map(cloneNodeBinding);
+    const advisorDisabled = key === "advisor" && workflows.disabled_stages?.advisor === true;
+    const binding = advisorDisabled
+      ? undefined
+      : key === "advisor" && !workflows.stage_bindings.advisor
+        ? advisorFallbackChain[0]
+        : key === "research" && !workflows.stage_bindings.research && hasResearchStageInTemplates
+          ? (workflows.stage_bindings.advisor ?? advisorFallbackChain[0])
+          : workflows.stage_bindings[key];
+    const fallbacks = advisorDisabled
+      ? []
+      : (workflows.stage_fallbacks[key] ?? []).map(cloneNodeBinding);
+    if (key === "advisor" && !advisorDisabled && fallbacks.length === 0 && binding) {
+      const seen = new Set<string>([`${binding.provider}::${binding.model}`]);
+      for (const cand of advisorFallbackChain) {
+        const k = `${cand.provider}::${cand.model}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          fallbacks.push(cloneNodeBinding(cand));
+          if (fallbacks.length >= 2) break;
+        }
+      }
+    }
     const allowFullAccess = workflows.allow_full_access_fallback[key] ?? false;
 
     const updated: RosterEntry = {

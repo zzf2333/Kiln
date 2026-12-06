@@ -227,6 +227,22 @@ verdict: maybe
     });
     expect(req.options).toEqual([]);
 
+    const acceptTargetMd = serializeFrontmatterMarkdown(
+      {
+        run_id: "r-adv-3",
+        contract_version: 2,
+        outcome: "resolved",
+        chosen_approach: "Accept after command repair",
+        target_stage: "accept",
+      },
+      "## 技术取舍\n重跑验收\n\n## 授权裁决\n回到真实验收阶段\n",
+    );
+    const parsedAcceptTarget = parseAndValidateReceipt("advisor", acceptTargetMd);
+    expect(parsedAcceptTarget.ok).toBe(true);
+    if (parsedAcceptTarget.ok) {
+      expect(parsedAcceptTarget.frontmatter.target_stage).toBe("accept");
+    }
+
     for (const cat of ADVISOR_ELIGIBLE_DECISION_CATEGORIES) {
       expect(isAdvisorEligibleDecisionCategory(cat)).toBe(true);
       expect(isAdvisorEligibleDecisionCategory(`  ${cat.toUpperCase()} `)).toBe(true);
@@ -234,6 +250,10 @@ verdict: maybe
     expect(isAdvisorEligibleDecisionCategory("scope_clarification")).toBe(false);
     expect(isAdvisorEligibleDecisionCategory("frozen_test_escalation")).toBe(false);
     expect(isAdvisorEligibleDecisionCategory("external_action")).toBe(false);
-    expect(isAdvisorEligibleDecisionCategory("unknown_custom_reason")).toBe(false);
+    expect(isAdvisorEligibleDecisionCategory("budget_exceeded")).toBe(false);
+    expect(isAdvisorEligibleDecisionCategory("advisor_workspace_mutation")).toBe(false);
+    expect(isAdvisorEligibleDecisionCategory("advisor_need_decision")).toBe(false);
+    expect(isAdvisorEligibleDecisionCategory("worker_decision")).toBe(true);
+    expect(isAdvisorEligibleDecisionCategory("unknown_custom_reason")).toBe(true);
   });
 });

@@ -18,7 +18,6 @@ import {
   flattenWorkflowSteps,
   getVerifyGateCheckMode,
   getWorkflowFlatSteps,
-  isAdvisorEligibleDecisionCategory,
   isGateReportPassed,
   isReadOnlyRosterPermission,
   isWriteCapableRosterPermission,
@@ -231,6 +230,31 @@ import {
   WarmSessionPool,
   buildStageSessionSlotKey,
 } from "./orchestrator-warm-pool.js";
+import {
+  buildAcceptCmdAdvisorRequest,
+  buildAcceptCmdErrorDecision,
+  buildAcceptEnvStartupAdvisorRequest,
+  buildAcceptEnvStartupFailedDecision,
+  buildAdvisorGuardrailDecision,
+  buildAdvisorInvalidTargetStageDecision,
+  buildAdvisorNeedDecision,
+  buildExhaustedWorkerOrReviewerAdvisorRequest,
+  buildRedTestLockFailedDecision,
+  buildReviewerWorkspaceMutationDecision,
+  buildStageFailureAdvisorRequest,
+  buildStandaloneReviewEscalationDecision,
+  canRouteAgentQuestionToAdvisor,
+  hasCurrentCycleAcceptPassed,
+  hasPriorReviewerAdviseInCycle,
+  hasPriorWorkerFailureAdviseInCycle,
+  isAdHocVerifierCommandErrorAdvisorEligible,
+  isAdvisorTargetStageAllowed,
+  isParallelSiblingInSlice,
+  isStageFailureAdvisorEligible,
+  resolveAdvisorDefaultTargetStage,
+  resolveAdvisorTargetStepIndex,
+  tryBuildExhaustedWorkerAdvisorRequest,
+} from "./advisor-sovereignty.js";
 import { reconcileOrchestratorOnStart } from "./orchestrator-reconcile.js";
 import {
   PendingDecisionStore,
@@ -3181,39 +3205,31 @@ export class KilnOrchestrator {
             contractVersion: plan.contractVersion,
           };
           if (startupFailCount >= Math.max(1, plan.card.limits.retries_per_stage)) {
-            const decision = PendingDecisionSchema.parse({
-              id: `dec-${randomUUID().slice(0, 8)}`,
-              task_id: plan.taskId,
-              run_id: runId,
-              contract_version: plan.contractVersion,
-              reason: "accept_env_startup_failed",
-              category: "accept_env_startup_failed",
-              question: `被测环境连续 ${startupFailCount} 次拉起失败（${startRes.prepareError ?? startRes.errorMessage ?? "请检查启动命令或端口配置"}），请选择退回实施修复或调整空间配置后重试：`,
-              options: [
-                {
-                  id: "opt-back-implement",
-                  label: "退回实施根据启动日志修复",
-                  action: "resume",
-                  target_stage: "implement",
-                  recommended: true,
-                },
-                {
-                  id: "opt-retry-accept",
-                  label: "已调整配置，重新拉起验收",
-                  action: "resume",
-                  target_stage: "accept",
-                  recommended: false,
-                },
-                {
-                  id: "opt-cancel",
-                  label: "取消任务",
-                  action: "cancel",
-                  recommended: false,
-                },
-              ],
-              created_at: new Date().toISOString(),
-            });
-            this.transitionTaskToWaiting(plan.taskId, decision, guard);
+            const detail =
+              startRes.prepareError ?? startRes.errorMessage ?? "请检查启动命令或端口配置";
+            if (
+              startupFailCount === Math.max(1, plan.card.limits.retries_per_stage) &&
+              this.canInvokeAdvisorForTask(plan.taskId, plan.card, "accept", runId)
+            ) {
+              assertCanInvokeAdvisor("kernel");
+              this.writeAdvisorRequest(
+                plan.taskId,
+                buildAcceptEnvStartupAdvisorRequest(plan.card, runId, startupFailCount, detail),
+              );
+              await this.advanceToNextStage(plan.taskId, "advise", guard);
+              return;
+            }
+            this.transitionTaskToWaiting(
+              plan.taskId,
+              buildAcceptEnvStartupFailedDecision({
+                taskId: plan.taskId,
+                runId,
+                contractVersion: plan.contractVersion,
+                startupFailCount,
+                detail,
+              }),
+              guard,
+            );
             return;
           }
           const restartIdx = this.resolveImplementReworkStepIndex(
@@ -3990,6 +4006,12 @@ export class KilnOrchestrator {
         this.computeConsecutiveSameReviewerFailureCount(t, c, r, fm, b),
       isExplicitRosterRoleEnabled: (rk) => this.isExplicitRosterRoleEnabled(rk),
       isAdvisorConfigured: () => this.isAdvisorConfigured(),
+      canInvokeAdvisorForTask: (tid, c, st, rid) => this.canInvokeAdvisorForTask(tid, c, st, rid),
+      hasPriorReviewerAdviseInCycle: (tid, c, rid) =>
+        hasPriorReviewerAdviseInCycle({
+          segmentRuns: this.listCurrentSegmentRuns(tid, c),
+          currentRunId: rid,
+        }),
       resolveImplementReworkStepIndex: (t, c, d, tr) =>
         this.resolveImplementReworkStepIndex(t, c, d, tr),
       advanceToNextStage: (t, s, e, si) => this.advanceToNextStage(t, s, e, si),
@@ -4377,7 +4399,7 @@ export class KilnOrchestrator {
             : [
                 `- 请将 \`advisor\` 回执直接写入独立路径：\`${candReceiptPath}\`（勿写主 \`RECEIPT.md\`），并将 frontmatter 中的 \`run_id\` 设为 \`${auxRunId}\`。`,
               ]),
-          `- 如需人工拍板分歧，请直接通过 \`advisor\` 回执提交 \`outcome: need_decision\`（勿调用 \`wb_ask_decision\`）；严禁修改工作区文件。`,
+          `- 纯技术与架构取舍须直接收敛提交 \`outcome: resolved\`；仅确认必改目标、扩 scope 或高危外部红线时才提 \`outcome: need_decision\`（勿调用 \`wb_ask_decision\`）；严禁修改工作区。`,
         ].join("\n");
 
         const attachments = resolveRunAttachmentInputs(this.store, {
@@ -6291,6 +6313,21 @@ export class KilnOrchestrator {
     );
   }
 
+  private hasPriorWorkerFailAdvise(taskId: string, card: TaskCard, runId: string): boolean {
+    const segRuns = this.listCurrentSegmentRuns(taskId, card);
+    return hasPriorWorkerFailureAdviseInCycle({
+      segmentRuns: segRuns,
+      currentRunId: runId,
+      hasFailedGateReport: (rid) => {
+        const dir = segRuns.find((r) => r.meta.run_id === rid)?.dirName;
+        const g = dir
+          ? readYamlOptional(this.store.paths.gateYaml(taskId, dir), GateReportSchema)
+          : null;
+        return Boolean(g && !isGateReportPassed(g));
+      },
+    });
+  }
+
   private canInvokeAdvisorForTask(
     taskId: string,
     card: TaskCard,
@@ -6384,10 +6421,7 @@ export class KilnOrchestrator {
     if (this.stopped) {
       return { routedToAdvisor: false };
     }
-    if (
-      (input.role !== "worker" && input.role !== "reviewer") ||
-      !isAdvisorEligibleDecisionCategory(input.category)
-    ) {
+    if (!canRouteAgentQuestionToAdvisor(input.role, input.category, input.reason)) {
       return { routedToAdvisor: false };
     }
     const card = readYamlOptional(this.store.paths.cardYaml(input.taskId), TaskCardSchema);
@@ -6509,6 +6543,8 @@ export class KilnOrchestrator {
         item.meta.step_index === currentStepIndex;
       if (item.meta.stage === currentStage && sameStep) {
         sameStageStreak += 1;
+      } else if (isParallelSiblingInSlice(slice, i, currentStage)) {
+        continue;
       } else {
         break;
       }
@@ -6530,8 +6566,6 @@ export class KilnOrchestrator {
     }
 
     const taskTotals = this.store.getTaskTotalTokens(taskId);
-    // Exclude cache-read input tokens from the circuit-breaker budget so repeated multi-turn
-    // prompt-cache hits do not falsely trip max_tokens_exceeded.
     const totalTokens =
       Math.max(0, taskTotals.input_tokens - taskTotals.cached_input_tokens) +
       taskTotals.output_tokens;
@@ -6788,6 +6822,31 @@ export class KilnOrchestrator {
       ? missingGuide.question
       : formatStageFailureQuestion(card.title, stage, decision.reason, receiptBlocked);
 
+    if (
+      isStageFailureAdvisorEligible({
+        stage,
+        reason: decision.reason,
+        receiptBlocked,
+        hasMissingEvidence,
+      }) &&
+      this.canInvokeAdvisorForTask(taskId, card, stage, runMeta.run_id)
+    ) {
+      assertCanInvokeAdvisor("kernel");
+      this.writeAdvisorRequest(
+        taskId,
+        buildStageFailureAdvisorRequest({
+          card,
+          stage,
+          runId: runMeta.run_id,
+          role: runMeta.role,
+          reason: decision.reason,
+          question: questionText,
+        }),
+      );
+      await this.advanceToNextStage(taskId, "advise", guard);
+      return;
+    }
+
     const pending = PendingDecisionSchema.parse({
       id: `dec-${randomUUID().slice(0, 8)}`,
       task_id: taskId,
@@ -6910,7 +6969,7 @@ export class KilnOrchestrator {
         parsedReceipt.body,
       );
       if (
-        isAdvisorEligibleDecisionCategory(pending.category) &&
+        canRouteAgentQuestionToAdvisor("worker", pending.category, pending.reason) &&
         this.canInvokeAdvisorForTask(taskId, card, effectiveStage, runMeta.run_id)
       ) {
         assertCanInvokeAdvisor("kernel");
@@ -6934,8 +6993,6 @@ export class KilnOrchestrator {
       return;
     }
 
-    // For host_scoped tasks, always validate & refresh Phase-1 staging and host_path_locks
-    // before verification gate so rework/contract-update rounds cannot bypass with stale manifests.
     let explicitHostChangedPaths: string[] | undefined;
     if (card.workspace_mode === "host_scoped" && parsedReceipt.ok) {
       const manifestPath = this.store.paths.backupManifest(taskId);
@@ -7052,9 +7109,6 @@ export class KilnOrchestrator {
       return;
     }
 
-    // Multi-specialist consecutive implement steps: validate receipt, scope & frozen baseline,
-    // commit intermediate changes, and hand off directly to the next implement specialist before
-    // running full accept_cmd verification at the end of the implement sequence.
     const preNextStep =
       effectiveStage === "implement"
         ? nextWorkflowStepAfter(card, runMeta.step_index ?? null, "implement", card.track)
@@ -7446,6 +7500,32 @@ export class KilnOrchestrator {
       }
     }
 
+    const exhaustedWorkerAdv = this.canInvokeAdvisorForTask(
+      taskId,
+      latestCard,
+      effectiveStage,
+      runMeta.run_id,
+    )
+      ? tryBuildExhaustedWorkerAdvisorRequest({
+          card: latestCard,
+          stage: effectiveStage,
+          runId: runMeta.run_id,
+          reason: stageDecision.reason,
+          escalateToL2: stageDecision.escalateToL2,
+          gatePassed: stageDecision.gatePassed,
+          consecutiveSameFailureCount,
+          receiptInvalid: !parsedReceipt.ok,
+          alreadyAdvisedOnFailureStreak:
+            !parsedReceipt.ok && this.hasPriorWorkerFailAdvise(taskId, latestCard, runMeta.run_id),
+        })
+      : null;
+    if (exhaustedWorkerAdv) {
+      assertCanInvokeAdvisor("kernel");
+      this.writeAdvisorRequest(taskId, exhaustedWorkerAdv);
+      await this.advanceToNextStage(taskId, "advise", guard);
+      return;
+    }
+
     const gatePassedTokenCap =
       stageDecision.gatePassed && stageDecision.reason === "max_tokens_exceeded";
     const afterCurrentStep = nextWorkflowStepAfter(
@@ -7751,33 +7831,45 @@ export class KilnOrchestrator {
           return;
         }
       }
-      const pending = PendingDecisionSchema.parse({
-        id: `dec-${randomUUID().slice(0, 8)}`,
-        task_id: taskId,
-        run_id: runMeta.run_id,
-        contract_version: latestCard.contract_version,
-        reason: stageDecision.reason,
-        category: stageDecision.escalateToL2 ? "frozen_test_escalation" : "gate_failure_escalation",
-        question: `红绿建测出卷节点未通过 0-Token 安检：${detailNote}`,
-        options: [
-          {
-            id: "opt-retry-implement",
-            label: "重新生成失败测试 (test_first_lock)",
-            action: "resume",
-            target_stage: "implement",
-            step_index: runMeta.step_index ?? 0,
-            recommended: true,
-          },
-          {
-            id: "opt-cancel",
-            label: "取消任务",
-            action: "cancel",
-            recommended: false,
-          },
-        ],
-        created_at: new Date().toISOString(),
-      });
-      this.transitionTaskToWaiting(taskId, pending, guard);
+      const exhaustedRedLockAdv = this.canInvokeAdvisorForTask(
+        taskId,
+        latestCard,
+        "implement",
+        runMeta.run_id,
+      )
+        ? tryBuildExhaustedWorkerAdvisorRequest({
+            card: latestCard,
+            stage: "implement",
+            runId: runMeta.run_id,
+            reason: stageDecision.reason,
+            escalateToL2: stageDecision.escalateToL2,
+            gatePassed: stageDecision.gatePassed,
+            consecutiveSameFailureCount,
+            receiptInvalid: !syntheticReceipt.ok,
+            alreadyAdvisedOnFailureStreak:
+              !syntheticReceipt.ok &&
+              this.hasPriorWorkerFailAdvise(taskId, latestCard, runMeta.run_id),
+          })
+        : null;
+      if (exhaustedRedLockAdv) {
+        assertCanInvokeAdvisor("kernel");
+        this.writeAdvisorRequest(taskId, exhaustedRedLockAdv);
+        await this.advanceToNextStage(taskId, "advise", guard);
+        return;
+      }
+      this.transitionTaskToWaiting(
+        taskId,
+        buildRedTestLockFailedDecision({
+          taskId,
+          runId: runMeta.run_id,
+          contractVersion: latestCard.contract_version,
+          reason: stageDecision.reason,
+          escalateToL2: stageDecision.escalateToL2,
+          detailNote,
+          stepIndex: runMeta.step_index ?? 0,
+        }),
+        guard,
+      );
     };
 
     if (!worktreePath || !fs.existsSync(worktreePath)) {
@@ -8090,15 +8182,9 @@ export class KilnOrchestrator {
         buildStageSessionSlotKey(runMeta.stage, runMeta.step_index ?? null),
       );
       this.markRunSessionColdOnDisk(taskId, runDirName, runMeta);
-      await this.applyStageFailure(
+      this.transitionTaskToWaiting(
         taskId,
-        "review",
-        runMeta,
-        {
-          kind: "runtime_error",
-          message:
-            "read_only_workspace_mutation: reviewer altered git worktree files in violation of read-only permission",
-        },
+        buildReviewerWorkspaceMutationDecision(taskId, runMeta.run_id, card.contract_version),
         guard,
       );
       return;
@@ -8270,6 +8356,35 @@ export class KilnOrchestrator {
       }
     }
 
+    if (
+      !parsedReceipt.ok &&
+      isStageFailureAdvisorEligible({
+        stage: "review",
+        reason: reviewDecision.reason,
+        receiptBlocked: /Missing .*RECEIPT\.md/i.test(reviewDecision.reason),
+        hasMissingEvidence: false,
+      }) &&
+      this.canInvokeAdvisorForTask(taskId, card, "review", runMeta.run_id) &&
+      !hasPriorReviewerAdviseInCycle({
+        segmentRuns: this.listCurrentSegmentRuns(taskId, card),
+        currentRunId: runMeta.run_id,
+      })
+    ) {
+      assertCanInvokeAdvisor("kernel");
+      this.writeAdvisorRequest(
+        taskId,
+        buildExhaustedWorkerOrReviewerAdvisorRequest({
+          card,
+          stage: "review",
+          runId: runMeta.run_id,
+          role: "reviewer",
+          reason: reviewDecision.reason,
+        }),
+      );
+      await this.advanceToNextStage(taskId, "advise", guard);
+      return;
+    }
+
     const nextStepAfterReview = nextWorkflowStepAfter(
       card,
       runMeta.step_index ?? null,
@@ -8278,55 +8393,19 @@ export class KilnOrchestrator {
     );
     const proceedStage =
       nextStepAfterReview?.stage ?? nextTaskStageAfter(card, "review", card.track);
-    const proceedLabel =
-      proceedStage === "deliver"
-        ? card.workspace_mode === "host_scoped"
-          ? "忽略剩余审查意见，直接进入交付审批"
-          : "忽略剩余审查意见，直接进入交付"
-        : proceedStage === "accept"
-          ? "忽略剩余审查意见，直接进入真实验收"
-          : "忽略剩余审查意见，直接推进下一阶段";
-
-    const reviewEscalationOptions = [
-      {
-        id: "opt-rework",
-        label: "退回实施继续修复",
-        action: "resume" as const,
-        target_stage: "implement" as const,
-        recommended: true,
-      },
-      ...(proceedStage && proceedStage !== "implement" && proceedStage !== "review"
-        ? [
-            {
-              id: "opt-accept-and-proceed",
-              label: proceedLabel,
-              action: "resume" as const,
-              target_stage: proceedStage,
-              cost_note: "由人类接管拍板，跳过剩余非致命审查意见并进入下一阶段",
-              recommended: false,
-            },
-          ]
-        : []),
-      {
-        id: "opt-cancel",
-        label: "取消任务",
-        action: "cancel" as const,
-        recommended: false,
-      },
-    ];
-
-    const pending = PendingDecisionSchema.parse({
-      id: `dec-${randomUUID().slice(0, 8)}`,
-      task_id: taskId,
-      run_id: runMeta.run_id,
-      contract_version: card.contract_version,
-      reason: reviewDecision.reason,
-      category: "review_escalation",
-      question: `任务 "${card.title}" 独立审查未通过且达到升级条件 (${reviewDecision.reason})，请拍板决定。`,
-      options: reviewEscalationOptions,
-      created_at: new Date().toISOString(),
-    });
-    this.transitionTaskToWaiting(taskId, pending, guard);
+    this.transitionTaskToWaiting(
+      taskId,
+      buildStandaloneReviewEscalationDecision({
+        taskId,
+        runId: runMeta.run_id,
+        contractVersion: card.contract_version,
+        title: card.title,
+        workspaceMode: card.workspace_mode,
+        reason: reviewDecision.reason,
+        proceedStage,
+      }),
+      guard,
+    );
   }
 
   private async detectVerifierCommandExecutionError(params: {
@@ -8512,6 +8591,24 @@ export class KilnOrchestrator {
           runCwd: runMeta.cwd,
         });
         if (cmdErr !== null) {
+          if (
+            isAdHocVerifierCommandErrorAdvisorEligible(cmdErr.command, card.contract.accept_cmd) &&
+            this.canInvokeAdvisorForTask(taskId, card, "accept", runMeta.run_id)
+          ) {
+            assertCanInvokeAdvisor("kernel");
+            this.writeAdvisorRequest(
+              taskId,
+              buildAcceptCmdAdvisorRequest({
+                card,
+                runId: runMeta.run_id,
+                command: cmdErr.command,
+                exitCode: cmdErr.exit_code ?? null,
+                detail: cmdErr.detail,
+              }),
+            );
+            await this.advanceToNextStage(taskId, "advise", guard);
+            return;
+          }
           const blockedReport = AcceptVerificationReportSchema.parse({
             ...acceptReport,
             verdict: "blocked",
@@ -8526,39 +8623,18 @@ export class KilnOrchestrator {
             blockedReport,
             AcceptVerificationReportSchema,
           );
-          const pending = PendingDecisionSchema.parse({
-            id: `dec-${randomUUID().slice(0, 8)}`,
-            task_id: taskId,
-            run_id: runMeta.run_id,
-            contract_version: card.contract_version,
-            reason: "accept_command_execution_error",
-            category: "accept_command_error",
-            question: `真实验收阶段命令执行报错（未判定为业务产物失败），任务已停留在「真实验收」等待处理：\n- 命令：\`${cmdErr.command}\`\n- 退出码：${String(cmdErr.exit_code ?? "unknown")}\n- 输出：${cmdErr.detail}\n\n请确认是否直接在下方修正验收命令后重跑「真实验收」，或确认为代码问题再退回实施。`,
-            options: [
-              {
-                id: "opt-retry-accept",
-                label: "留在「真实验收」重跑（可同步修正验收命令）",
-                action: "resume",
-                target_stage: "accept",
-                recommended: true,
-              },
-              {
-                id: "opt-rework-impl",
-                label: "退回实施阶段修改代码",
-                action: "resume",
-                target_stage: "implement",
-                recommended: false,
-              },
-              {
-                id: "opt-cancel",
-                label: "取消任务",
-                action: "cancel",
-                recommended: false,
-              },
-            ],
-            created_at: new Date().toISOString(),
-          });
-          this.transitionTaskToWaiting(taskId, pending, guard);
+          this.transitionTaskToWaiting(
+            taskId,
+            buildAcceptCmdErrorDecision({
+              taskId,
+              runId: runMeta.run_id,
+              contractVersion: card.contract_version,
+              command: cmdErr.command,
+              exitCode: cmdErr.exit_code ?? null,
+              detail: cmdErr.detail,
+            }),
+            guard,
+          );
           return;
         }
         if (
@@ -9205,10 +9281,23 @@ export class KilnOrchestrator {
     const pipelineStages = getTaskPipelineStages(card, derivedForPipeline.track);
     const workspaceMutated = await this.detectAdvisorWorkspaceMutation(card, runMeta.run_id);
     const advisorReq = this.readAdvisorRequest(taskId, card.contract_version);
-    const resumeTargetStage: "implement" | "review" =
-      advisorReq?.source_stage === "review" && pipelineStages.includes("review")
-        ? "review"
-        : "implement";
+    const currentCycleAcceptPassed = hasCurrentCycleAcceptPassed({
+      segmentRuns: this.listCurrentSegmentRuns(taskId, card),
+      isAcceptDirPassed: (dirName) => {
+        const rep = readYamlOptional(
+          this.store.paths.runAcceptReportYaml(taskId, dirName),
+          AcceptVerificationReportSchema,
+        );
+        return Boolean(rep && rep.gate_ok && rep.verdict === "pass");
+      },
+    });
+    const resumeTargetStage = resolveAdvisorDefaultTargetStage(
+      advisorReq?.source_stage,
+      advisorReq?.reason,
+      pipelineStages,
+      currentCycleAcceptPassed,
+      advisorReq?.trigger,
+    );
 
     const parsed = receiptLoad.ok
       ? parseAndValidateReceipt("advisor", receiptLoad.rawReceipt)
@@ -9228,7 +9317,9 @@ export class KilnOrchestrator {
       this.clearAdvisorRequest(taskId);
       const safeMutationTarget: "implement" | "review" = pipelineStages.includes("implement")
         ? "implement"
-        : resumeTargetStage;
+        : resumeTargetStage === "review"
+          ? "review"
+          : "implement";
       this.escalateAdvisorWorkspaceMutation({
         taskId,
         stage: "advise",
@@ -9249,32 +9340,24 @@ export class KilnOrchestrator {
       if (!authGuard.allowed) {
         this.clearAdvisorRequest(taskId);
         const contextSuffix = advisorReq ? `\n- 原触发问题: ${advisorReq.question}` : "";
-        const pending = PendingDecisionSchema.parse({
-          id: `dec-${randomUUID().slice(0, 8)}`,
-          task_id: taskId,
-          run_id: runMeta.run_id,
-          contract_version: card.contract_version,
-          reason: authGuard.reason,
-          category: "advisor_guardrail_escalation",
-          question: `技术顾问裁决触发防越权护栏：${authGuard.detail}。\n- 顾问建议: ${parsed.frontmatter.chosen_approach}${contextSuffix}`,
-          options: [
-            {
-              id: "opt-resume-target",
-              label: resumeTargetStage === "review" ? "按讨论方向继续审查" : "按讨论方向继续实施",
-              action: "resume",
-              target_stage: resumeTargetStage,
-              recommended: true,
+        this.transitionTaskToWaiting(
+          taskId,
+          buildAdvisorGuardrailDecision({
+            taskId,
+            runId: runMeta.run_id,
+            contractVersion: card.contract_version,
+            reason: authGuard.reason,
+            question: `技术顾问裁决触发防越权护栏：${authGuard.detail}。\n- 顾问建议: ${parsed.frontmatter.chosen_approach}${contextSuffix}`,
+            optId: "opt-resume-target",
+            labels: {
+              review: "按讨论方向继续审查",
+              accept: "按讨论方向重跑真实验收",
+              implement: "按讨论方向继续实施",
             },
-            {
-              id: "opt-cancel",
-              label: "取消任务",
-              action: "cancel",
-              recommended: false,
-            },
-          ],
-          created_at: new Date().toISOString(),
-        });
-        this.transitionTaskToWaiting(taskId, pending, guard);
+            resumeTargetStage,
+          }),
+          guard,
+        );
         return;
       }
 
@@ -9323,35 +9406,24 @@ export class KilnOrchestrator {
         });
         if (!patchRes.ok) {
           this.clearAdvisorRequest(taskId);
-          const pending = PendingDecisionSchema.parse({
-            id: `dec-${randomUUID().slice(0, 8)}`,
-            task_id: taskId,
-            run_id: runMeta.run_id,
-            contract_version: card.contract_version,
-            reason: "advisor_invalid_workflow_patch",
-            category: "advisor_guardrail_escalation",
-            question: `技术顾问提交的动态流程补丁未通过蓝图不变量校验：${patchRes.errors.join("; ")}。\n- 顾问建议: ${parsed.frontmatter.chosen_approach}`,
-            options: [
-              {
-                id: "opt-resume-safe-stage",
-                label:
-                  resumeTargetStage === "review"
-                    ? "忽略流程补丁，留在原流程继续审查"
-                    : "忽略流程补丁，留在原流程继续实施",
-                action: "resume",
-                target_stage: resumeTargetStage,
-                recommended: true,
+          this.transitionTaskToWaiting(
+            taskId,
+            buildAdvisorGuardrailDecision({
+              taskId,
+              runId: runMeta.run_id,
+              contractVersion: card.contract_version,
+              reason: "advisor_invalid_workflow_patch",
+              question: `技术顾问提交的动态流程补丁未通过蓝图不变量校验：${patchRes.errors.join("; ")}。\n- 顾问建议: ${parsed.frontmatter.chosen_approach}`,
+              optId: "opt-resume-safe-stage",
+              labels: {
+                review: "忽略流程补丁，留在原流程继续审查",
+                accept: "忽略流程补丁，重跑真实验收",
+                implement: "忽略流程补丁，留在原流程继续实施",
               },
-              {
-                id: "opt-cancel",
-                label: "取消任务",
-                action: "cancel",
-                recommended: false,
-              },
-            ],
-            created_at: new Date().toISOString(),
-          });
-          this.transitionTaskToWaiting(taskId, pending, guard);
+              resumeTargetStage,
+            }),
+            guard,
+          );
           return;
         }
 
@@ -9432,41 +9504,32 @@ export class KilnOrchestrator {
       }
 
       const requestedTargetStage = parsed.frontmatter.target_stage;
-      if (requestedTargetStage !== undefined && !pipelineStages.includes(requestedTargetStage)) {
+      const targetCheck = isAdvisorTargetStageAllowed({
+        ...(requestedTargetStage !== undefined ? { requestedTargetStage } : {}),
+        ...(advisorReq?.source_stage !== undefined ? { sourceStage: advisorReq.source_stage } : {}),
+        pipelineStages,
+        currentCycleAcceptPassed,
+      });
+      if (!targetCheck.ok && requestedTargetStage !== undefined) {
         this.clearAdvisorRequest(taskId);
-        const pending = PendingDecisionSchema.parse({
-          id: `dec-${randomUUID().slice(0, 8)}`,
-          task_id: taskId,
-          run_id: runMeta.run_id,
-          contract_version: card.contract_version,
-          reason: "advisor_invalid_target_stage",
-          category: "advisor_guardrail_escalation",
-          question: `技术顾问建议跳转至阶段 "${requestedTargetStage}"，但当前任务流程蓝图仅包含 [${pipelineStages.join(" -> ")}]。请选择后续推进方式：\n- 顾问建议: ${parsed.frontmatter.chosen_approach}`,
-          options: [
-            {
-              id: "opt-resume-safe-stage",
-              label:
-                resumeTargetStage === "review"
-                  ? "留在流程内，继续审查"
-                  : "留在流程内，按建议继续实施",
-              action: "resume",
-              target_stage: resumeTargetStage,
-              recommended: true,
-            },
-            {
-              id: "opt-cancel",
-              label: "取消任务",
-              action: "cancel",
-              recommended: false,
-            },
-          ],
-          created_at: new Date().toISOString(),
-        });
-        this.transitionTaskToWaiting(taskId, pending, guard);
+        this.transitionTaskToWaiting(
+          taskId,
+          buildAdvisorInvalidTargetStageDecision({
+            taskId,
+            runId: runMeta.run_id,
+            contractVersion: card.contract_version,
+            requestedTargetStage,
+            chosenApproach: parsed.frontmatter.chosen_approach,
+            detail: targetCheck.detail,
+            resumeTargetStage,
+          }),
+          guard,
+        );
         return;
       }
 
-      const nextTargetStage: "implement" | "review" = requestedTargetStage ?? resumeTargetStage;
+      const nextTargetStage: "implement" | "review" | "accept" =
+        requestedTargetStage ?? resumeTargetStage;
       const now = new Date().toISOString();
       const record = DecisionRecordSchema.parse({
         schema_version: 1,
@@ -9510,41 +9573,36 @@ export class KilnOrchestrator {
         decPath,
         existing.trim().length > 0 ? `${existing.trimEnd()}\n\n${block}\n` : `${block}\n`,
       );
+      const advSourceRunMeta = advisorReq
+        ? this.listTaskRunDirs(taskId).find((r) => r.meta?.run_id === advisorReq.source_run_id)
+            ?.meta
+        : undefined;
+      const targetStepIdx = resolveAdvisorTargetStepIndex({
+        card,
+        targetStage: nextTargetStage,
+        track: derivedForPipeline.track,
+        ...(advSourceRunMeta ? { sourceStage: advSourceRunMeta.stage } : {}),
+        ...(advSourceRunMeta?.step_index !== undefined
+          ? { sourceStepIndex: advSourceRunMeta.step_index }
+          : {}),
+      });
       this.clearAdvisorRequest(taskId);
-      await this.advanceToNextStage(taskId, nextTargetStage, guard);
+      await this.advanceToNextStage(taskId, nextTargetStage, guard, targetStepIdx);
       return;
     }
 
     this.clearAdvisorRequest(taskId);
     const originalContext = advisorReq ? `\n- 原触发问题: ${advisorReq.question}` : "";
-    const pending = PendingDecisionSchema.parse({
-      id: `dec-${randomUUID().slice(0, 8)}`,
-      task_id: taskId,
-      run_id: runMeta.run_id,
-      contract_version: card.contract_version,
-      reason: "advisor_need_decision",
-      category: "advisor_escalation",
+    const pending = buildAdvisorNeedDecision({
+      taskId,
+      runId: runMeta.run_id,
+      contractVersion: card.contract_version,
       question: parsed?.ok
         ? versionMatches
           ? `技术顾问无法在当前授权内决断（${parsed.frontmatter.chosen_approach}），请拍板。${originalContext}`
           : `技术顾问回执 run_id 或 contract_version 不匹配，请人工拍板任务 "${card.title}"。`
         : `技术顾问未产出有效裁决，请人工拍板任务 "${card.title}"。${originalContext}`,
-      options: [
-        {
-          id: "opt-resume-impl",
-          label: resumeTargetStage === "review" ? "按讨论方向继续审查" : "按讨论方向继续实施",
-          action: "resume",
-          target_stage: resumeTargetStage,
-          recommended: true,
-        },
-        {
-          id: "opt-cancel",
-          label: "取消任务",
-          action: "cancel",
-          recommended: false,
-        },
-      ],
-      created_at: new Date().toISOString(),
+      resumeTargetStage,
     });
     this.transitionTaskToWaiting(taskId, pending, guard);
   }

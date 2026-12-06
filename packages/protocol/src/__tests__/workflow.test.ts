@@ -949,7 +949,6 @@ describe("workflow composable blueprint schemas & helpers", () => {
       "accept",
       "review",
       "deliver",
-      "deliver",
     ]);
     const toggles = extractWorkflowToggles(bp);
     expect(toggles.dualSynthesis).toBe(true);

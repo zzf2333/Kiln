@@ -119,11 +119,7 @@ function assertNonNegativeFinite(value: number, label: string): void {
   }
 }
 
-/**
- * Evaluates all four card circuit-breaker thresholds (`retries_per_stage`,
- * `review_rounds`, `advisor_calls`, `max_tokens`). Reaching or exceeding any limit
- * trips the breaker and enumerates every triggered reason.
- */
+/** Evaluates card circuit-breaker thresholds (`retries_per_stage`, `review_rounds`, `advisor_calls`, `max_tokens`). */
 export function checkCircuitBreaker(
   counters: StageCounters,
   limits: CardLimits,
@@ -253,11 +249,7 @@ function formatFailureMessage(
   }
 }
 
-/**
- * Routes execution failures through the 3-level escalation chain:
- * - Rate limits always queue for cooldown without counting as failures, retries, or trips (`REVIEW.md §3.1 #6`).
- * - Other failures follow L0 self-heal retry -> L2 `triage` -> L3 human `waiting`.
- */
+/** Routes failures through L0 retry -> L2 triage -> L3 human waiting (`rate_limited` cools down uncounted). */
 export function handleExecutionFailure(
   input: HandleExecutionFailureInput,
 ): ExecutionFailureDecision {
@@ -332,6 +324,31 @@ function isValidationResult<T>(
   input: ReceiptValidationResult<T> | T,
 ): input is ReceiptValidationResult<T> {
   return typeof input === "object" && input !== null && "ok" in input;
+}
+
+function canInvokeStuckAdvisor(
+  card: TaskCard,
+  counters: StageCounters,
+  loopPolicy: { maxRounds: number; stuckThreshold: number } | null,
+  options?: {
+    consecutiveSameFailureCount?: number;
+    advisorAvailable?: boolean;
+    completedRounds?: number;
+  },
+): boolean {
+  if (!options?.advisorAvailable || counters.advisorCalls >= card.limits.advisor_calls) {
+    return false;
+  }
+  if (loopPolicy === null || counters.advisorCalls === 0) {
+    return true;
+  }
+  if (
+    (options.consecutiveSameFailureCount ?? 0) >=
+    Math.max(loopPolicy.maxRounds, loopPolicy.stuckThreshold + 1)
+  ) {
+    return false;
+  }
+  return (options.completedRounds ?? 0) < loopPolicy.maxRounds;
 }
 
 export type WorkerStageEscalateReason = "frozen_files_changed" | "complexity_escalate";
@@ -412,49 +429,29 @@ function mapFailureToWorkerDecision(
     effectiveTrack: Track;
   },
 ): WorkerStageDecision {
-  const escalateMeta =
-    meta.escalateReason !== undefined ? { escalateReason: meta.escalateReason } : {};
-  switch (failureDecision.action) {
-    case "retry_stage":
-      return {
-        action: "retry_stage",
-        level: "L0",
-        stage: failureDecision.stage,
-        nextRetryCount: failureDecision.nextRetryCount,
-        countAsFailure: true,
-        incrementRetry: true,
-        gatePassed: false,
-        ignoredSelfReportedPass: meta.ignoredSelfReportedPass,
-        escalateToL2: meta.escalateToL2,
-        ...escalateMeta,
-        effectiveTrack: meta.effectiveTrack,
-        reason: failureDecision.reason,
-      };
-    case "invoke_triage":
-      return {
-        action: "invoke_triage",
-        level: "L2",
-        gatePassed: meta.gatePassed,
-        ignoredSelfReportedPass: meta.ignoredSelfReportedPass,
-        escalateToL2: meta.escalateToL2,
-        ...escalateMeta,
-        effectiveTrack: meta.effectiveTrack,
-        reason: failureDecision.reason,
-        breaker: failureDecision.breaker,
-      };
-    case "wait_human":
-      return {
-        action: "wait_human",
-        level: "L3",
-        gatePassed: meta.gatePassed,
-        ignoredSelfReportedPass: meta.ignoredSelfReportedPass,
-        escalateToL2: meta.escalateToL2,
-        ...escalateMeta,
-        effectiveTrack: meta.effectiveTrack,
-        reason: failureDecision.reason,
-        breaker: failureDecision.breaker,
-      };
+  const base = {
+    gatePassed: meta.gatePassed,
+    ignoredSelfReportedPass: meta.ignoredSelfReportedPass,
+    escalateToL2: meta.escalateToL2,
+    ...(meta.escalateReason !== undefined ? { escalateReason: meta.escalateReason } : {}),
+    effectiveTrack: meta.effectiveTrack,
+    reason: failureDecision.reason,
+  };
+  if (failureDecision.action === "retry_stage") {
+    return {
+      ...base,
+      action: "retry_stage",
+      level: "L0",
+      stage: failureDecision.stage,
+      nextRetryCount: failureDecision.nextRetryCount,
+      countAsFailure: true,
+      incrementRetry: true,
+      gatePassed: false,
+    };
   }
+  return failureDecision.action === "wait_human"
+    ? { ...base, action: "wait_human", level: "L3", breaker: failureDecision.breaker }
+    : { ...base, action: "invoke_triage", level: "L2", breaker: failureDecision.breaker };
 }
 
 /**
@@ -584,7 +581,7 @@ export function evaluateWorkerStageOutcome(
         reason: stuckReason,
         breaker,
       } as const;
-      if (options?.advisorAvailable && counters.advisorCalls < card.limits.advisor_calls) {
+      if (canInvokeStuckAdvisor(card, counters, loopPolicy, options)) {
         return { action: "invoke_advisor", level: "L2", ...baseStuck };
       }
       if (!options?.triageAttempted) {
@@ -699,11 +696,36 @@ export interface EvaluateReviewerStageOptions {
   advisorAvailable?: boolean;
 }
 
-/**
- * Evaluates a `reviewer` stage outcome.
- * Hard invariant: even if `verdict === "pass"`, any `p0 > 0 || p1 > 0` blocks advancement
- * (`REVIEW.md §4`) and routes through L1 rework -> L2 `triage` -> L3 `waiting`.
- */
+function escalateReviewerThreshold(
+  reason: string,
+  forgedPassIgnored: boolean,
+  loopPolicy: { maxRounds: number; stuckThreshold: number } | null,
+  counters: StageCounters,
+  card: TaskCard,
+  breaker: CircuitBreakerResult,
+  options?: EvaluateReviewerStageOptions,
+): ReviewerStageDecision {
+  if (
+    canInvokeStuckAdvisor(card, counters, loopPolicy, {
+      ...options,
+      completedRounds: counters.reviewRounds + 1,
+    })
+  ) {
+    return {
+      action: "invoke_advisor",
+      level: "L2",
+      passed: false,
+      forgedPassIgnored,
+      reason,
+      breaker,
+    };
+  }
+  return options?.triageAttempted
+    ? { action: "wait_human", level: "L3", passed: false, forgedPassIgnored, reason, breaker }
+    : { action: "invoke_triage", level: "L2", passed: false, forgedPassIgnored, reason, breaker };
+}
+
+/** Evaluates `reviewer` outcome; any `p0 > 0 || p1 > 0` blocks advancement (`REVIEW.md §4`). */
 export function evaluateReviewerStageOutcome(
   card: TaskCard,
   receiptResult: ReviewerReceiptInput,
@@ -723,19 +745,30 @@ export function evaluateReviewerStageOutcome(
       limits: card.limits,
       triageAttempted: options?.triageAttempted,
     });
-    switch (failureDecision.action) {
-      case "retry_stage":
-        return {
-          action: "retry_stage",
-          level: "L0",
-          stage: "review",
+    if (failureDecision.action === "cooldown_requeue") {
+      throw new Error("Unexpected cooldown_requeue for schema_invalid receipt");
+    }
+    if (failureDecision.action === "retry_stage") {
+      return {
+        action: "retry_stage",
+        level: "L0",
+        stage: "review",
+        passed: false,
+        forgedPassIgnored: false,
+        nextRetryCount: failureDecision.nextRetryCount,
+        reason: failureDecision.reason,
+      };
+    }
+    return failureDecision.action === "wait_human"
+      ? {
+          action: "wait_human",
+          level: "L3",
           passed: false,
           forgedPassIgnored: false,
-          nextRetryCount: failureDecision.nextRetryCount,
           reason: failureDecision.reason,
-        };
-      case "invoke_triage":
-        return {
+          breaker: failureDecision.breaker,
+        }
+      : {
           action: "invoke_triage",
           level: "L2",
           passed: false,
@@ -743,18 +776,6 @@ export function evaluateReviewerStageOutcome(
           reason: failureDecision.reason,
           breaker: failureDecision.breaker,
         };
-      case "wait_human":
-        return {
-          action: "wait_human",
-          level: "L3",
-          passed: false,
-          forgedPassIgnored: false,
-          reason: failureDecision.reason,
-          breaker: failureDecision.breaker,
-        };
-      case "cooldown_requeue":
-        throw new Error("Unexpected cooldown_requeue for schema_invalid receipt");
-    }
   }
 
   const receipt = isValidationResult(receiptResult) ? receiptResult.frontmatter : receiptResult;
@@ -793,35 +814,15 @@ export function evaluateReviewerStageOutcome(
     loopPolicy !== null &&
     (options?.consecutiveSameFailureCount ?? 0) >= loopPolicy.stuckThreshold
   ) {
-    const stuckReason = `stuck_same_review_feedback (${reworkReason})`;
-    if (options?.advisorAvailable && counters.advisorCalls < card.limits.advisor_calls) {
-      return {
-        action: "invoke_advisor",
-        level: "L2",
-        passed: false,
-        forgedPassIgnored,
-        reason: stuckReason,
-        breaker,
-      };
-    }
-    if (!options?.triageAttempted) {
-      return {
-        action: "invoke_triage",
-        level: "L2",
-        passed: false,
-        forgedPassIgnored,
-        reason: stuckReason,
-        breaker,
-      };
-    }
-    return {
-      action: "wait_human",
-      level: "L3",
-      passed: false,
+    return escalateReviewerThreshold(
+      `stuck_same_review_feedback (${reworkReason})`,
       forgedPassIgnored,
-      reason: stuckReason,
+      loopPolicy,
+      counters,
+      card,
       breaker,
-    };
+      options,
+    );
   }
 
   const maxReworkRounds = loopPolicy
@@ -840,36 +841,15 @@ export function evaluateReviewerStageOutcome(
     };
   }
 
-  if (options?.advisorAvailable && counters.advisorCalls < card.limits.advisor_calls) {
-    return {
-      action: "invoke_advisor",
-      level: "L2",
-      passed: false,
-      forgedPassIgnored,
-      reason: "review_rounds_exceeded",
-      breaker,
-    };
-  }
-
-  if (!options?.triageAttempted) {
-    return {
-      action: "invoke_triage",
-      level: "L2",
-      passed: false,
-      forgedPassIgnored,
-      reason: "review_rounds_exceeded",
-      breaker,
-    };
-  }
-
-  return {
-    action: "wait_human",
-    level: "L3",
-    passed: false,
+  return escalateReviewerThreshold(
+    "review_rounds_exceeded",
     forgedPassIgnored,
-    reason: "review_rounds_exceeded",
+    loopPolicy,
+    counters,
+    card,
     breaker,
-  };
+    options,
+  );
 }
 
 export type VerifierFailureDecision =
@@ -901,18 +881,23 @@ export type VerifierFailureDecision =
 
 function escalateVerifierThreshold(
   reason: string,
+  loopPolicy: { maxRounds: number; stuckThreshold: number } | null,
   counters: StageCounters,
   card: TaskCard,
   breaker: CircuitBreakerResult,
   options?: EvaluateReviewerStageOptions,
 ): VerifierFailureDecision {
-  if (options?.advisorAvailable && counters.advisorCalls < card.limits.advisor_calls) {
+  if (
+    canInvokeStuckAdvisor(card, counters, loopPolicy, {
+      ...options,
+      completedRounds: (counters.acceptRounds ?? 0) + 1,
+    })
+  ) {
     return { action: "invoke_advisor", level: "L2", reason, breaker };
   }
-  if (!options?.triageAttempted) {
-    return { action: "invoke_triage", level: "L2", reason, breaker };
-  }
-  return { action: "wait_human", level: "L3", reason, breaker };
+  return options?.triageAttempted
+    ? { action: "wait_human", level: "L3", reason, breaker }
+    : { action: "invoke_triage", level: "L2", reason, breaker };
 }
 
 /**
@@ -943,6 +928,7 @@ export function evaluateVerifierFailureOutcome(
   if ((options?.consecutiveSameFailureCount ?? 0) >= stuckThreshold) {
     return escalateVerifierThreshold(
       "stuck_same_accept_feedback",
+      loopPolicy,
       counters,
       card,
       breaker,
@@ -965,5 +951,12 @@ export function evaluateVerifierFailureOutcome(
     };
   }
 
-  return escalateVerifierThreshold("accept_rounds_exceeded", counters, card, breaker, options);
+  return escalateVerifierThreshold(
+    "accept_rounds_exceeded",
+    loopPolicy,
+    counters,
+    card,
+    breaker,
+    options,
+  );
 }

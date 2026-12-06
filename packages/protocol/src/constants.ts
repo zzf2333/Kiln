@@ -106,9 +106,12 @@ export function isRoleAllowedForTool(role: RoleId, tool: McpToolName): boolean {
   return MCP_ROLE_ALLOWLIST[tool].includes(role);
 }
 
+import { classifyDecisionSovereignty } from "./sovereignty.js";
+export * from "./sovereignty.js";
+
 /**
- * Decision categories that may be routed to the fresh-context `advisor` role before interrupting the user.
- * Any category outside this allowlist (scope, frozen tests, contract changes, external actions, etc.) fails closed to human review.
+ * Baseline technical decision categories routed to the cold-context `advisor`.
+ * Note: any category/reason outside the 5 Human-Only Redlines also defaults to `advisor`.
  */
 export const ADVISOR_ELIGIBLE_DECISION_CATEGORIES = [
   "technical_ambiguity",
@@ -118,14 +121,19 @@ export const ADVISOR_ELIGIBLE_DECISION_CATEGORIES = [
   "architecture_choice",
   "workflow_replan",
   "subtask_split",
+  "technical_blocker",
+  "architecture_tradeoff",
+  "worker_decision",
 ] as const;
 export type AdvisorEligibleDecisionCategory = (typeof ADVISOR_ELIGIBLE_DECISION_CATEGORIES)[number];
 
 export function isAdvisorEligibleDecisionCategory(
   category: string,
+  reason?: string,
 ): category is AdvisorEligibleDecisionCategory {
-  return (ADVISOR_ELIGIBLE_DECISION_CATEGORIES as readonly string[]).includes(
-    category.trim().toLowerCase(),
+  return (
+    category.trim().length > 0 &&
+    classifyDecisionSovereignty({ category, reason }).owner === "advisor"
   );
 }
 

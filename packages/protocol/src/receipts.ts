@@ -140,7 +140,7 @@ export const AdvisorReceiptFrontmatterSchema = z
     requires_contract_change: z.boolean().default(false),
     requires_scope_expansion: z.boolean().default(false),
     requires_human_approval: z.boolean().default(false),
-    target_stage: z.enum(["implement", "review"]).optional(),
+    target_stage: z.enum(["implement", "review", "accept"]).optional(),
     workflow_patch: AdvisorWorkflowPatchSchema.optional(),
     spawn_subtasks: z.array(MidFlightSubtaskSpecSchema).min(2).max(12).optional(),
   })

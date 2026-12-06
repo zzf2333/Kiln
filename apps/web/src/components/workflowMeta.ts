@@ -9,6 +9,7 @@ import {
   type WorkflowAtomicNode,
   type WorkflowBindingKey,
   type WorkflowBlueprint,
+  type WorkflowNodeBinding,
   type WorkflowNodeOnFail,
   type WorkflowStep,
   type WorkflowsConfig,
@@ -235,6 +236,26 @@ export function cloneBlueprint(bp: WorkflowBlueprint): WorkflowBlueprint {
   };
 }
 
+export function withStageBindingUpdated(
+  prev: WorkflowsConfig,
+  key: WorkflowBindingKey,
+  nextBinding: WorkflowNodeBinding,
+): WorkflowsConfig {
+  const { disabled_stages: prevDisabled, ...rest } = prev;
+  const nextDisabled = { ...(prevDisabled ?? {}) };
+  if (key === "advisor") {
+    delete nextDisabled.advisor;
+  }
+  return {
+    ...rest,
+    stage_bindings: {
+      ...prev.stage_bindings,
+      [key]: nextBinding,
+    },
+    ...(Object.keys(nextDisabled).length > 0 ? { disabled_stages: nextDisabled } : {}),
+  };
+}
+
 export function cloneWorkflowsConfig(src: WorkflowsConfig): WorkflowsConfig {
   const stage_bindings: WorkflowsConfig["stage_bindings"] = {};
   for (const [k, v] of Object.entries(src.stage_bindings ?? {})) {
@@ -243,6 +264,10 @@ export function cloneWorkflowsConfig(src: WorkflowsConfig): WorkflowsConfig {
   const stage_fallbacks: WorkflowsConfig["stage_fallbacks"] = {};
   for (const [k, list] of Object.entries(src.stage_fallbacks ?? {})) {
     if (list) stage_fallbacks[k as WorkflowBindingKey] = list.map((fb) => ({ ...fb }));
+  }
+  const nextDisabled = { ...(src.disabled_stages ?? {}) };
+  if (stage_bindings.advisor) {
+    delete nextDisabled.advisor;
   }
   const templates =
     src.templates && src.templates.length > 0
@@ -259,6 +284,7 @@ export function cloneWorkflowsConfig(src: WorkflowsConfig): WorkflowsConfig {
     heterogeneous_review: Boolean(src.heterogeneous_review),
     ...(src.default_autonomy ? { default_autonomy: src.default_autonomy } : {}),
     stage_bindings,
+    ...(Object.keys(nextDisabled).length > 0 ? { disabled_stages: nextDisabled } : {}),
     stage_fallbacks,
     allow_full_access_fallback: { ...(src.allow_full_access_fallback ?? {}) },
     verifier_capabilities:

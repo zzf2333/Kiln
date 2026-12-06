@@ -5341,7 +5341,7 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     expect(fs.readFileSync(canonicalCleanedFlag, "utf8").trim()).toBe("cleaned-ok");
     expect(server.pendingDecisions.get("t-wf-hostop")).toBeNull();
 
-    // Case 3: full_delivery preset runs plan(advisor) -> PLAN.md -> implement -> accept(verifier) -> review -> deliver_approval -> merge_main
+    // Case 3: full_delivery runs plan -> implement -> accept || review -> merge_main -> done
     fakeBackend.enqueueScript(
       [
         { kind: "approval", action: "wf_full_advisor", detail: "advisor plan" },
@@ -5402,10 +5402,11 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
     );
     await server.orchestrator.wake();
     await waitUntil(
-      () => server.store.getTaskIndex("t-wf-full")?.status === "waiting",
-      "t-wf-full waiting deliver_approval",
+      () => server.store.getTaskIndex("t-wf-full")?.status === "done",
+      "t-wf-full done without cruise deliver_approval interruption",
     );
 
+    expect(server.pendingDecisions.get("t-wf-full")).toBeNull();
     expect(fs.readFileSync(server.store.paths.planMd("t-wf-full"), "utf8")).toContain(
       "Plan A: update src/app.ts constant to 999",
     );
@@ -5415,25 +5416,6 @@ describe("M2 full-stack MVP E2E scenarios (8+1 mandatory acceptance paths)", () 
       .filter((s) => s.taskId === "t-wf-full")
       .map((s) => s.role);
     expect(fullRolesExecuted).toEqual(["advisor", "worker", "verifier", "reviewer"]);
-
-    const fullDeliverDec = server.pendingDecisions.get("t-wf-full")!;
-    expect(fullDeliverDec.reason).toBe("deliver_approval");
-    await server.app.request(
-      new Request("http://127.0.0.1/api/tasks/t-wf-full/decide", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          decision_id: fullDeliverDec.id,
-          option_id: "opt-approve-deliver",
-          action: "resume",
-          apply_ledger_rule: false,
-        }),
-      }),
-    );
-    await waitUntil(
-      () => server.store.getTaskIndex("t-wf-full")?.status === "done",
-      "t-wf-full done",
-    );
     expect(fs.readFileSync(path.join(repoPath, "src", "app.ts"), "utf8")).toBe(
       "export const v = 999;\n",
     );

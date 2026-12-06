@@ -126,7 +126,7 @@ export function resolveCardLimits(store: KilnStore, override?: CardLimits): Card
   return {
     retries_per_stage: configured?.retries_per_stage ?? 2,
     review_rounds: configured?.review_rounds ?? 2,
-    advisor_calls: configured?.advisor_calls ?? 1,
+    advisor_calls: configured?.advisor_calls ?? 3,
     max_tokens: configured?.max_card_tokens ?? DEFAULT_MAX_CARD_TOKENS,
     ...(configured?.max_card_cost_usd !== undefined
       ? { max_cost_usd: configured.max_card_cost_usd }

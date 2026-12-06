@@ -1,4 +1,6 @@
 import {
+  RosterConfigSchema,
+  WorkflowsConfigSchema,
   createDefaultWorkflowsConfig,
   flattenWorkflowSteps,
   projectWorkflowsConfigToRoster,
@@ -100,6 +102,76 @@ function toNodeBinding(entry: CandidateAgentEntry): WorkflowNodeBinding {
 }
 
 /**
+ * Heals stale persisted `roster.yaml` on boot/seed when `workflows.yaml` exists
+ * and `roster.advisor.enabled` is still `false`.
+ */
+export function healStaleWorkflowAdvisorRoster(store: KilnStore): AutoSeedWorkflowResult {
+  try {
+    const existingWf = store.readConfig("workflows");
+    const existingRoster = store.readConfig("roster");
+    if (
+      existingWf !== null &&
+      existingWf.disabled_stages?.advisor !== true &&
+      !existingRoster?.roster.advisor?.enabled
+    ) {
+      const repaired = projectWorkflowsConfigToRoster(
+        existingWf,
+        store.readEffectiveRosterConfig(),
+      );
+      if (repaired.roster.advisor?.enabled && repaired.roster.advisor.primary) {
+        store.writeConfig("roster", repaired);
+        return { seeded: true, workflows: existingWf, roster: repaired };
+      }
+    }
+  } catch {
+    // Ignore malformed config files; schema routes surface validation errors explicitly.
+  }
+  return { seeded: false };
+}
+
+/** Persists `workflows` settings, clears `disabled_stages.advisor` when explicitly bound, and syncs `roster`. */
+export function applyWorkflowsSettingsUpdate(
+  store: KilnStore,
+  rawBody: unknown,
+): { data: WorkflowsConfig; roster: RosterConfig } {
+  const parsed = WorkflowsConfigSchema.parse(rawBody);
+  const nextDisabled = { ...parsed.disabled_stages };
+  if (parsed.stage_bindings.advisor) {
+    delete nextDisabled.advisor;
+  }
+  const { disabled_stages: _omitDisabled, ...rest } = parsed;
+  const data: WorkflowsConfig =
+    Object.keys(nextDisabled).length > 0 ? { ...rest, disabled_stages: nextDisabled } : rest;
+  store.writeConfig("workflows", data);
+  const roster = projectWorkflowsConfigToRoster(data, store.readEffectiveRosterConfig());
+  store.writeConfig("roster", roster);
+  return { data, roster };
+}
+
+/** Persists `roster` settings and records explicit `advisor.enabled === false` in `workflows.yaml`. */
+export function applyRosterSettingsUpdate(store: KilnStore, rawBody: unknown): RosterConfig {
+  const data = RosterConfigSchema.parse(rawBody);
+  store.writeConfig("roster", data);
+  if (store.readConfig("workflows") !== null) {
+    const curWf = store.readEffectiveWorkflowsConfig();
+    const synced = createDefaultWorkflowsConfig(data);
+    const nextDisabled = { ...curWf.disabled_stages };
+    if (data.roster.advisor?.enabled === false) {
+      nextDisabled.advisor = true;
+    } else {
+      delete nextDisabled.advisor;
+    }
+    store.writeConfig("workflows", {
+      ...synced,
+      default_template_id: curWf.default_template_id,
+      templates: curWf.templates,
+      ...(Object.keys(nextDisabled).length > 0 ? { disabled_stages: nextDisabled } : {}),
+    });
+  }
+  return data;
+}
+
+/**
  * Seeds default core stage bindings (`intake`, `implement`, `review`, `accept`, `advisor`)
  * from ready non-full-access `CompositeBackend` providers when no role/workflow bindings exist yet.
  */
@@ -112,7 +184,7 @@ export async function maybeSeedDefaultWorkflowBindings(params: {
   const timeoutMs = params.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
 
   if (!isWorkflowStoreUnconfigured(store)) {
-    return { seeded: false };
+    return healStaleWorkflowAdvisorRoster(store);
   }
 
   const compositeBackends = backendRegistry
@@ -203,7 +275,7 @@ export async function maybeSeedDefaultWorkflowBindings(params: {
 
   // Re-verify right before synchronous writes so concurrent settings saves during async probes are never overwritten.
   if (!isWorkflowStoreUnconfigured(store)) {
-    return { seeded: false };
+    return healStaleWorkflowAdvisorRoster(store);
   }
 
   const existingWorkflows = store.readConfig("workflows");

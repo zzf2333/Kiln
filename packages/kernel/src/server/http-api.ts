@@ -29,7 +29,6 @@ import {
   RemoteNotificationTestRequestSchema,
   ResolveTaskChecklistRequestSchema,
   RollbackCheckpointRequestSchema,
-  RosterConfigSchema,
   RunEventSchema,
   RunMetaSchema,
   RunSpaceScriptRequestSchema,
@@ -43,10 +42,7 @@ import {
   UpdateTaskLimitsRequestSchema,
   UpsertSpaceRequestSchema,
   WorkflowBlueprintSchema,
-  WorkflowsConfigSchema,
   WorkspaceModeSchema,
-  createDefaultWorkflowsConfig,
-  projectWorkflowsConfigToRoster,
   type DiscoverSpacesResponse,
   type OpenRunTuiResponse,
   type PendingDecision,
@@ -188,6 +184,7 @@ import {
   resolveTaskLastAgentModel,
 } from "./bootstrap-helpers.js";
 import { commitTaskCardsBatch } from "./task-commit.js";
+import { applyRosterSettingsUpdate, applyWorkflowsSettingsUpdate } from "./workflow-autoseed.js";
 import type { SseHub } from "./sse.js";
 import {
   createStaticFilesHandler,
@@ -3579,26 +3576,12 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
 
     const rawBody = await readJsonBodyStrict(c);
     if (section === "workflows") {
-      const data = WorkflowsConfigSchema.parse(rawBody);
-      store.writeConfig("workflows", data);
-      const existingRoster = store.readEffectiveRosterConfig();
-      const projectedRoster = projectWorkflowsConfigToRoster(data, existingRoster);
-      store.writeConfig("roster", projectedRoster);
+      const { data, roster } = applyWorkflowsSettingsUpdate(store, rawBody);
       await Promise.resolve(onSettingsUpdated?.("roster"));
-      return c.json({ ok: true, section, data, roster: projectedRoster });
+      return c.json({ ok: true, section, data, roster });
     }
     if (section === "roster") {
-      const data = RosterConfigSchema.parse(rawBody);
-      store.writeConfig("roster", data);
-      if (store.readConfig("workflows") !== null) {
-        const curWf = store.readEffectiveWorkflowsConfig();
-        const syncedFromRoster = createDefaultWorkflowsConfig(data);
-        store.writeConfig("workflows", {
-          ...syncedFromRoster,
-          default_template_id: curWf.default_template_id,
-          templates: curWf.templates,
-        });
-      }
+      const data = applyRosterSettingsUpdate(store, rawBody);
       await Promise.resolve(onSettingsUpdated?.("roster"));
       return c.json({ ok: true, section, data });
     }

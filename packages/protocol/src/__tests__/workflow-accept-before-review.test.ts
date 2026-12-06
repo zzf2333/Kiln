@@ -183,15 +183,7 @@ describe("Track 4: automated accept(verifier) runs before review inside loop", (
     if (!first.ok) throw new Error(first.errors.join("; "));
     const firstFlat = flattenWorkflowSteps(first.blueprint);
     const firstTail = firstFlat.slice(first.resumeStepIndex).map((n) => n.stage);
-    expect(firstTail).toEqual([
-      "plan",
-      "implement",
-      "verify",
-      "review",
-      "accept",
-      "deliver",
-      "deliver",
-    ]);
+    expect(firstTail).toEqual(["plan", "implement", "verify", "review", "accept", "deliver"]);
 
     // Second patch from the spliced tail's review must keep exactly 1 accept in the new tail
     const secondReviewIdx = firstFlat.map((n) => n.stage).lastIndexOf("review");
@@ -212,15 +204,7 @@ describe("Track 4: automated accept(verifier) runs before review inside loop", (
       .slice(second.resumeStepIndex)
       .map((n) => n.stage);
     expect(secondTail.filter((s) => s === "accept")).toHaveLength(1);
-    expect(secondTail).toEqual([
-      "plan",
-      "implement",
-      "verify",
-      "review",
-      "accept",
-      "deliver",
-      "deliver",
-    ]);
+    expect(secondTail).toEqual(["plan", "implement", "verify", "review", "accept", "deliver"]);
   });
 
   it("applyAdvisorWorkflowPatch from review injects verifier accept before review inside replacement loop", () => {
@@ -258,6 +242,6 @@ describe("Track 4: automated accept(verifier) runs before review inside loop", (
     const flatTail = flattenWorkflowSteps(res.blueprint)
       .slice(res.resumeStepIndex)
       .map((n) => n.stage);
-    expect(flatTail).toEqual(["implement", "verify", "accept", "review", "deliver", "deliver"]);
+    expect(flatTail).toEqual(["implement", "verify", "accept", "review", "deliver"]);
   });
 });

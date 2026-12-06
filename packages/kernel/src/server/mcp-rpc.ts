@@ -16,7 +16,6 @@ import {
   WbProposeLedgerInputSchema,
   WbReadLedgerInputSchema,
   WbSubmitReceiptInputSchema,
-  isAdvisorEligibleDecisionCategory,
   isRoleAllowedForTool,
   normalizeReceiptMarkdown,
   parseAndValidateReceipt,
@@ -41,6 +40,7 @@ import {
   readYamlOptional,
   type DerivedTaskState,
 } from "../store/index.js";
+import { canRouteAgentQuestionToAdvisor } from "./advisor-sovereignty.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import { resolveStagedHostMapping } from "./orchestrator.js";
 import { ServerHttpError, mapDomainError } from "./errors.js";
@@ -1056,8 +1056,7 @@ export class McpRpcServer {
     if (input.options.some((opt) => opt.action === "return_external")) {
       throw new ServerHttpError(400, {
         error: "invalid_decision_option",
-        message:
-          'Agent roles cannot propose "return_external" options; use "resume", "finish", or "cancel"',
+        message: 'Agent roles cannot propose "return_external" options',
       });
     }
     const effectiveRunId = this.resolveEffectiveRunId(claims);
@@ -1146,8 +1145,7 @@ export class McpRpcServer {
     }
 
     if (
-      (claims.role === "worker" || claims.role === "reviewer") &&
-      isAdvisorEligibleDecisionCategory(input.category) &&
+      canRouteAgentQuestionToAdvisor(claims.role, input.category, input.reason) &&
       this.onTechnicalDecisionForAdvisor
     ) {
       const advisorRoute = this.onTechnicalDecisionForAdvisor({

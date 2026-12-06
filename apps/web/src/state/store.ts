@@ -402,7 +402,7 @@ const DEFAULT_LIMITS: LimitsConfig = {
   max_waiting_wip: 5,
   retries_per_stage: 2,
   review_rounds: 2,
-  advisor_calls: 1,
+  advisor_calls: 3,
   max_card_tokens: DEFAULT_MAX_CARD_TOKENS,
 };
 

@@ -191,7 +191,7 @@ export function buildReceiptTemplateSection(params: {
         "- `run_id` / `contract_version`: 提交时务必替换为末尾「本轮执行指令」给出的真实值",
         "- `outcome`: 仅允许 `resolved` | `need_decision`",
         "- `chosen_approach`: 非空字符串",
-        "- `decision_kind` / `target_stage`: 可选；`decision_kind` 支持 `plan` | `technical_ambiguity` | `review_deadlock` | `stuck_recovery` | `workflow_replan` | `subtask_split`；`target_stage` 仅限 `implement` | `review`",
+        "- `decision_kind` / `target_stage`: 可选；`decision_kind` 支持 `plan` | `technical_ambiguity` | `review_deadlock` | `stuck_recovery` | `workflow_replan` | `subtask_split`；`target_stage` 支持 `implement` | `review` | `accept`",
         '- `workflow_patch` (可选，与 `spawn_subtasks` 互斥): 动态重排剩余流程 `{ rationale, replace_remaining_steps }`（严禁删除既有 `accept`/`deliver`）。`replace_remaining_steps` 元素必须严格符合 `WorkflowStep`：`{ kind: "agent", stage: "research", role: "advisor", fresh_context: true, roster_role?: "researcher" | "debugger" }`、`{ kind: "agent", stage: "plan", role: "advisor", fresh_context: true }`、`{ kind: "agent", stage: "implement", role: "worker", fresh_context: false, roster_role?: "main_dev" | "fast_fix" | "frontend_ui" | "doc_writer" }`、`{ kind: "gate", stage: "verify", check: "full" }`、`{ kind: "agent", stage: "review", role: "reviewer", fresh_context: true }`',
         "- `spawn_subtasks` (可选，与 `workflow_patch` 互斥): 2–12 张并行/有向依赖子卡提案 `[{ temp_id, title, depends_on_temp_ids, roster_role?, include_review, contract: { goal, end, scope, accept_cmd? }, brief_markdown }]`（2–4 张且 scope 属父卡严格子集时自动裂变并行）",
         "- `requires_contract_change` / `requires_scope_expansion` / `requires_human_approval`: 布尔值（默认 `false`；任一为 `true` 将触发内核护栏转交人类批准）",
@@ -342,7 +342,7 @@ function buildStageCognitiveDirective(params: {
       planGranularityNote,
       `- **关键外部假设零写入探针**：若依赖第三方渲染、协议宽度或运行时 API，定稿 \`PLAN.md\` 前先用 \`node -e\` 实证，严禁改工作区。`,
       `- **大任务强制拆卡评估**：若预计改动 >= 10 个文件或 >= 3 个正交模块且在 \`contract.scope\` 内，优先拆为 2–4 个独立子卡，在 frontmatter 提交 \`spawn_subtasks\` 让父卡进入总验收屏障（超 4 张或越界需审批；\`host_scoped\` 禁拆）。`,
-      `- 严禁修改源码或暂存文件；完成后交 advisor 回执（\`outcome: resolved\`），需改契约/扩 scope/审批则置 \`requires_*\` 或 \`outcome: need_decision\`。`,
+      `- 严禁修改源码或暂存文件；仅在不改变核心契约时提交 advisor 回执（\`outcome: resolved\`）；纯技术与架构取舍不得提交 \`need_decision\` 甩锅人工，仅必改目标/扩 scope/人类高危红线时才可置 \`requires_*\` 或提 \`need_decision\`。`,
     ].join("\n");
   }
   if (stage === "advise") {
@@ -352,7 +352,7 @@ function buildStageCognitiveDirective(params: {
       `- 严禁直接修改源码或暂存文件；严禁擅自更改交付目标、扩大 contract.scope 或越过人类红线。`,
       `- **收敛效率纪律**：仅聚焦触发本次阻塞的争议点做定点只读核查，严禁对无关文件或整台宿主机从头全量重扫；裁决正文须精炼可执行，勿复述上下文里已有的长段背景。`,
       `- 若当前问题源于流程步骤/角色不适配（如缺少前置调研 \`researcher\`/\`debugger\`、缺少 \`plan\`、或需切换实施角色 \`main_dev\`/\`fast_fix\`/\`frontend_ui\`/\`doc_writer\`），可在 \`outcome: resolved\` 中附 \`workflow_patch\` 重排剩余流程；若发现需拆解多模块，可附 \`spawn_subtasks\`（不与 \`workflow_patch\` 同用）。`,
-      `- 请在已授权契约内给出明确可执行的单一选型建议并提交 outcome: resolved（可通过 target_stage 指定回到 implement 或 review）；若判定必须修改契约（requires_contract_change: true）、扩大 scope（requires_scope_expansion: true）或需人类批准红线副作用（requires_human_approval: true），请如实在 frontmatter 标明或提交 outcome: need_decision，由内核转交本人拍板。`,
+      `- **唯一裁决权与禁甩锅纪律**：严禁因常规技术选型、实现细节、测试修复或命令报错向人工提交 \`outcome: need_decision\`；在已有目标与 scope 内必须独立拍板唯一方案并提交 \`outcome: resolved\`（可用 \`target_stage: "implement" | "review" | "accept"\` 指定回流阶段）。仅确认必须改需求目标（\`requires_contract_change: true\`）、扩 \`scope\`（\`requires_scope_expansion: true\`）或触发宿主/外部不可逆红线（\`requires_human_approval: true\`）时才转交本人拍板。`,
     ].join("\n");
   }
   if (stage === "verify") {
@@ -420,13 +420,7 @@ function buildStageCognitiveDirective(params: {
   ].join("\n");
 }
 
-/**
- * Builds a prefix-cache-friendly 4-layer HANDOFF payload:
- * Layer 0 (cross-task static safety + static receipt schema)
- * -> Layer 1 (space ledger)
- * -> Layer 2 (task-frozen contract, paths, stage-projected artifacts, attachments, append-only decisions)
- * -> Dynamic Boundary -> Layer 3 (per-run metadata, stage cognitive directive, failure/review deltas, steer).
- */
+/** Builds a prefix-cache-friendly 4-layer HANDOFF payload across task, ledger, and stage directives. */
 export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload {
   const {
     store,
@@ -516,8 +510,8 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
   }
 
   const advisorRoutingHint =
-    role === "worker" || role === "reviewer"
-      ? `- 若遇到纯技术选型、架构/数据结构取舍或界面排版歧义（不改变产品目标、外部行为、\`contract.scope\` 与人类红线），请将 \`category\` 设为 \`technical_ambiguity\`（或 \`design_tradeoff\` / \`layout_ambiguity\`），内核将优先交由技术顾问决策；若涉及改需求目标、扩范围或高风险外部动作，请使用对应人类审批类别直接交由用户拍板。`
+    role === "worker" || role === "reviewer" || role === "verifier"
+      ? `- **顾问优先分诊规则**：所有技术选型、架构取舍、验收环境与脚本报错（不改变产品目标、外部行为、\`contract.scope\` 与宿主红线）默认先由 \`advisor\` 裁决；**仅触碰改目标、扩范围或高危外部副作用时，才可使用对应红线分类（如 \`scope_clarification\` / \`external_action\`）唤醒人工拍板**。`
       : "";
 
   // Layer 0: cross-task static protocol & receipt schema (zero per-task/per-run volatile fields)

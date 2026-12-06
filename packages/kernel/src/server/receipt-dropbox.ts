@@ -352,7 +352,7 @@ export function countConsecutiveSameStageFailures(params: {
       count += 1;
       continue;
     }
-    if (r.meta.stage === "advise" || r.meta.stage === "triage") break;
+    if (r.meta.stage === "advise" || r.meta.stage === "triage") continue;
     if (skipStages.has(r.meta.stage)) continue;
     if (r.meta.stage !== targetStage) break;
     if (

@@ -60,6 +60,7 @@ import type { AcceptEnvStarterFn } from "./accept-env.js";
 import type { EmbeddedStaticAssets } from "./static-files.js";
 import { signRunToken, verifyRunToken } from "./token.js";
 import {
+  healStaleWorkflowAdvisorRoster,
   maybeSeedDefaultWorkflowBindings,
   type AutoSeedWorkflowResult,
 } from "./workflow-autoseed.js";
@@ -759,18 +760,14 @@ export class KilndServer {
     }
   }
 
-  /**
-   * Hydrates disk-persisted pending decisions, syncs sleep prevention state, writes
-   * the `0600` shutdown control token, and starts the local IPC RPC server, the local
-   * loopback HTTP+SSE server, and (only when `remote.enabled === true`) the
-   * authenticated remote HTTP+SSE server.
-   */
+  /** Hydrates store/decisions, heals stale advisor config, and starts UDS/HTTP servers and orchestrator. */
   async start(): Promise<KilndServerAddress> {
     if (this.activeAddress) {
       return this.address!;
     }
     this.stopping = false;
 
+    healStaleWorkflowAdvisorRoster(this.store);
     this.pendingDecisions.hydrateFromDisk();
     if (this.enableOrchestrator) {
       await this.orchestrator.reconcileOnStart();
