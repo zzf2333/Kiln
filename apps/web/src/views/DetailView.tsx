@@ -1,25 +1,29 @@
-import { Dialog } from "radix-ui";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { StageId } from "@kiln/protocol/web";
 import type { TaskAttachment } from "../api/types";
 import { AttachmentLightbox } from "../components/AttachmentLightbox";
 import { CheckpointPopover } from "../components/CheckpointPopover";
 import { DeliverPrModal } from "../components/DeliverPrModal";
-import { CloseIcon, GitPrIcon, TerminalIcon } from "../components/Icons";
-import { MarkdownContent } from "../components/MarkdownContent";
+import { GitPrIcon, TerminalIcon } from "../components/Icons";
 import { PrioritySelect } from "../components/PrioritySelect";
 import { ReviewChecklistPanel } from "../components/ReviewChecklistPanel";
 import { ScriptDrawer } from "../components/ScriptDrawer";
 import { ViewFrame } from "../components/ViewFrame";
-import {
-  DetailAcceptBarSection,
-  type AntiDriftGateBadge,
-} from "../components/detail/DetailAcceptBarSection";
+import { DetailAcceptBarSection } from "../components/detail/DetailAcceptBarSection";
 import { DetailActionAlertsBand } from "../components/detail/DetailActionAlertsBand";
-import { DetailActiveRunStage } from "../components/detail/DetailActiveRunStage";
+import { DetailBriefModal } from "../components/detail/DetailBriefModal";
 import { DetailFlowRail } from "../components/detail/DetailFlowRail";
 import { DetailRetroBudgetSection } from "../components/detail/DetailRetroBudgetSection";
+import { DetailSessionOverviewFold } from "../components/detail/DetailSessionOverviewFold";
+import { DetailStageLedger } from "../components/detail/DetailStageLedger";
 import { DetailTaskDocsSection } from "../components/detail/DetailTaskDocsSection";
-import { isGatePassed, normalizeTaskRuns } from "../components/detail/detailHelpers";
+import { normalizeTaskRuns } from "../components/detail/detailHelpers";
+import {
+  deriveActiveFastForwards,
+  deriveAlignHeadline,
+  deriveAntiDriftGates,
+} from "../components/detail/detailGovernanceHelpers";
+import { deriveStageLedgerModel } from "../components/detail/stageLedgerModel";
 import {
   STATUS_CHIP,
   TRACK_LABEL,
@@ -33,16 +37,27 @@ import {
 import { computeGrandSavedUsd, computeTurnsCostUsd } from "../state/pricing";
 import { isProjectSpace, useKilnStore } from "../state/store";
 
+interface LedgerUiState {
+  taskId: string | null;
+  openStageId: StageId | null;
+  hasUserCollapsed: boolean;
+  activeItemByStage: Record<string, string>;
+}
+
 export function DetailView() {
   const { store, state } = useKilnStore();
-  const [showHandoff, setShowHandoff] = useState(false);
-  const [showRawEvents, setShowRawEvents] = useState(false);
   const [deliverPrOpen, setDeliverPrOpen] = useState(false);
   const [briefModalOpen, setBriefModalOpen] = useState(false);
   const [steerOpen, setSteerOpen] = useState(false);
-  const [drawerState, setDrawerState] = useState<{ taskId: string | null; open: boolean }>({
+  const [timelineState, setTimelineState] = useState<{ taskId: string | null; open: boolean }>({
     taskId: null,
     open: false,
+  });
+  const [ledgerUi, setLedgerUi] = useState<LedgerUiState>({
+    taskId: null,
+    openStageId: null,
+    hasUserCollapsed: false,
+    activeItemByStage: {},
   });
   const [tickNow, setTickNow] = useState(() => Date.now());
   const [lightboxAttachment, setLightboxAttachment] = useState<TaskAttachment | null>(null);
@@ -52,15 +67,20 @@ export function DetailView() {
   const detail = taskId ? state.taskDetails[taskId] : undefined;
   const taskSummary = taskId ? state.tasks.find((t) => t.id === taskId) : undefined;
   const isRunningStatus = detail?.state.status === "running";
-  const detailsOpen = taskId !== null && drawerState.taskId === taskId ? drawerState.open : false;
+  const timelineOpen =
+    taskId !== null && timelineState.taskId === taskId ? timelineState.open : false;
 
   useEffect(() => {
-    setShowHandoff(false);
-    setShowRawEvents(false);
     setDeliverPrOpen(false);
     setBriefModalOpen(false);
     setSteerOpen(false);
-    setDrawerState({ taskId: null, open: false });
+    setTimelineState({ taskId: null, open: false });
+    setLedgerUi({
+      taskId: null,
+      openStageId: null,
+      hasUserCollapsed: false,
+      activeItemByStage: {},
+    });
     setLightboxAttachment(null);
     setLightboxCustomUrl(null);
   }, [taskId]);
@@ -80,9 +100,72 @@ export function DetailView() {
     }
   }, [detailTaskId, detailSpaceId, state.scriptDrawerOpen]);
 
+  const nowMs = useMemo(() => {
+    if (isRunningStatus) return tickNow;
+    const raw = detail?.state.updatedAt ?? detail?.card.updated_at;
+    const parsed = raw ? Date.parse(raw) : Number.NaN;
+    return Number.isFinite(parsed) ? parsed : 0;
+  }, [isRunningStatus, tickNow, detail?.state.updatedAt, detail?.card.updated_at]);
+  const normalizedRuns = useMemo(
+    () => (detail ? normalizeTaskRuns(detail, nowMs) : []),
+    [detail, nowMs],
+  );
+  const pipelineStages = useMemo(() => {
+    if (!detail) return [];
+    const list = getPipelineStages(
+      detail.state.track,
+      detail.card.contract.human_accept,
+      detail.card.workflow,
+    );
+    if (
+      detail.state.stage &&
+      !list.includes(detail.state.stage) &&
+      (detail.state.stage === "triage" || detail.state.stage === "advise")
+    ) {
+      list.splice(list.length - 1, 0, detail.state.stage);
+    }
+    return list;
+  }, [detail]);
+
+  const stageModel = useMemo(
+    () =>
+      detail
+        ? deriveStageLedgerModel({
+            detail,
+            pipelineStages,
+            normalizedRuns,
+            nowMs,
+            pricing: state.pricing,
+            rosterNames: state.roster.roster,
+          })
+        : null,
+    [detail, pipelineStages, normalizedRuns, nowMs, state.pricing, state.roster.roster],
+  );
+
+  const clickableStageIds = useMemo(
+    () => new Set<StageId>(stageModel ? stageModel.groups.map((g) => g.stageId) : []),
+    [stageModel],
+  );
+
+  const sameTaskLedger = detail !== undefined && ledgerUi.taskId === detail.card.id;
+  const activeItemByStage: Record<string, string> = useMemo(() => {
+    const base: Record<string, string> = {};
+    if (!stageModel) return base;
+    for (const g of stageModel.groups) {
+      base[g.stageId] = g.defaultItemId;
+    }
+    if (stageModel.defaultFocus.stageId && stageModel.defaultFocus.itemId) {
+      base[stageModel.defaultFocus.stageId] = stageModel.defaultFocus.itemId;
+    }
+    if (sameTaskLedger) {
+      Object.assign(base, ledgerUi.activeItemByStage);
+    }
+    return base;
+  }, [stageModel, sameTaskLedger, ledgerUi.activeItemByStage]);
+
   if (!taskId) return null;
 
-  if (!detail) {
+  if (!detail || !stageModel) {
     return (
       <ViewFrame
         left={
@@ -123,9 +206,7 @@ export function DetailView() {
   const { card, state: taskState, brief, pendingDecision } = detail;
   const spaceName = state.spaces[card.space]?.name ?? card.space;
   const statusChip = STATUS_CHIP[taskState.status];
-  const nowMs = isRunningStatus ? Math.max(tickNow, Date.now()) : Date.now();
 
-  const normalizedRuns = normalizeTaskRuns(detail, nowMs);
   const defaultRunIdx = (() => {
     const liveIdx = normalizedRuns.findIndex(
       (r) =>
@@ -144,19 +225,6 @@ export function DetailView() {
       ? state.selectedRunIdx
       : defaultRunIdx;
   const selectedRun = selectedIdx >= 0 ? normalizedRuns[selectedIdx] : undefined;
-
-  const pipelineStages = getPipelineStages(
-    taskState.track,
-    card.contract.human_accept,
-    card.workflow,
-  );
-  if (
-    taskState.stage &&
-    !pipelineStages.includes(taskState.stage) &&
-    (taskState.stage === "triage" || taskState.stage === "advise")
-  ) {
-    pipelineStages.splice(pipelineStages.length - 1, 0, taskState.stage);
-  }
 
   const taskRate = Math.round(state.ratesByTask[card.id] ?? 0);
   const canShowRestore = card.workspace_mode === "host_scoped" && detail.hostBackup !== null;
@@ -198,54 +266,6 @@ export function DetailView() {
     return null;
   })();
 
-  const latestGate = (() => {
-    for (let i = detail.runs.length - 1; i >= 0; i -= 1) {
-      if (detail.runs[i]!.gate) return detail.runs[i]!.gate!;
-    }
-    return null;
-  })();
-  const latestImplMeta = (() => {
-    for (let i = normalizedRuns.length - 1; i >= 0; i -= 1) {
-      if (normalizedRuns[i]!.stage === "implement" && normalizedRuns[i]!.raw.meta) {
-        return normalizedRuns[i]!.raw.meta!;
-      }
-    }
-    return null;
-  })();
-  const latestReviewMeta = (() => {
-    for (let i = normalizedRuns.length - 1; i >= 0; i -= 1) {
-      if (normalizedRuns[i]!.stage === "review" && normalizedRuns[i]!.raw.meta) {
-        return normalizedRuns[i]!.raw.meta!;
-      }
-    }
-    return null;
-  })();
-
-  const stateEventsList = detail.stateEvents ?? [];
-  const activeFastForwards: Array<
-    Extract<(typeof stateEventsList)[number], { type: "stage_fast_forwarded" }>
-  > = [];
-  for (let i = stateEventsList.length - 1; i >= 0; i -= 1) {
-    const ev = stateEventsList[i]!;
-    if (ev.type === "contract_updated" || (ev.type === "running" && ev.stage === "implement")) {
-      break;
-    }
-    if (
-      ev.type === "stage_fast_forwarded" &&
-      (ev.contract_version === undefined || ev.contract_version === card.contract_version)
-    ) {
-      activeFastForwards.push(ev);
-    }
-  }
-  const latestFastForward = activeFastForwards[0];
-  const reviewSkippedByFastForward = activeFastForwards.some(
-    (ev) => ev.skipped_stage === "review" || ev.reason === "docs_only",
-  );
-  const acceptSkippedByFastForward = activeFastForwards.some(
-    (ev) =>
-      ev.skipped_stage === "accept" ||
-      (ev.to_stage === "deliver" && (ev.reason === "docs_only" || ev.reason === "tests_only")),
-  );
   const latestRunCwd = (() => {
     for (let i = normalizedRuns.length - 1; i >= 0; i -= 1) {
       const cwd = normalizedRuns[i]!.raw.session?.cwd;
@@ -259,69 +279,38 @@ export function DetailView() {
       : null;
   const scratchWorkspaceFiles = detail.scratchWorkspace?.files ?? [];
 
-  const antiDriftGates: AntiDriftGateBadge[] = [
-    latestGate
-      ? {
-          label: "范围门禁",
-          text: latestGate.scope_ok ? "0 越界" : `${latestGate.out_of_scope_paths.length} 越界`,
-          tone: latestGate.scope_ok ? "ok" : "bad",
-        }
-      : card.workspace_mode === "scratch_dir"
-        ? { label: "沙盒隔离", text: "仅 scratch_dir", tone: "ok" }
-        : { label: "范围门禁", text: `已锁 ${card.contract.scope.length} 项`, tone: "ok" },
-    latestGate
-      ? {
-          label: "冻结测试",
-          text:
-            latestGate.frozen_files_changed.length === 0
-              ? "SHA256 一致"
-              : `${latestGate.frozen_files_changed.length} 处改动`,
-          tone: latestGate.frozen_files_changed.length === 0 ? "ok" : "bad",
-        }
-      : {
-          label: "冻结测试",
-          text: card.contract.accept_files_hash === "pending" ? "待锁定" : "SHA256 就绪",
-          tone: card.contract.accept_files_hash === "pending" ? "warn" : "ok",
-        },
-    latestImplMeta && latestReviewMeta
-      ? {
-          label: "异构审查",
-          text: `${latestImplMeta.agent} ${
-            latestImplMeta.agent === latestReviewMeta.agent &&
-            latestImplMeta.model === latestReviewMeta.model
-              ? "="
-              : "≠"
-          } ${latestReviewMeta.agent}`,
-          tone:
-            latestImplMeta.agent === latestReviewMeta.agent &&
-            latestImplMeta.model === latestReviewMeta.model
-              ? "bad"
-              : "ok",
-        }
-      : reviewSkippedByFastForward
-        ? { label: "异构审查", text: "快进已跳过", tone: "ok" }
-        : !pipelineStages.includes("review")
-          ? { label: "流程模式", text: "直出短链", tone: "ok" }
-          : {
-              label: "异构审查",
-              text: state.roster.heterogeneous_review ? "异构开启" : "同家族允许",
-              tone: state.roster.heterogeneous_review ? "ok" : "warn",
-            },
-    latestGate
-      ? {
-          label: "验收门禁",
-          text: isGatePassed(latestGate)
-            ? `exit ${latestGate.accept_exit_code}`
-            : `未通过 (exit ${latestGate.accept_exit_code})`,
-          tone: isGatePassed(latestGate) ? "ok" : "bad",
-        }
-      : { label: "验收门禁", text: "待运行", tone: "warn" },
-  ];
+  const openStageId: StageId | null = sameTaskLedger
+    ? ledgerUi.hasUserCollapsed
+      ? null
+      : (ledgerUi.openStageId ?? stageModel.defaultFocus.stageId)
+    : stageModel.defaultFocus.stageId;
 
-  const alignHeadline =
-    normalizedRuns[normalizedRuns.length - 1]?.raw.antiDriftSummary?.output ??
-    card.workflow?.pm_rationale ??
-    card.contract.goal;
+  const scrollToStageRow = (stageId: StageId): void => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById(`stage-${stageId}`);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+  };
+
+  const focusStageInLedger = (stageId: StageId, itemId?: string, runIdx?: number): void => {
+    setLedgerUi((prev) => {
+      const prevMap = prev.taskId === card.id ? prev.activeItemByStage : {};
+      const nextMap = itemId ? { ...prevMap, [stageId]: itemId } : prevMap;
+      return {
+        taskId: card.id,
+        openStageId: stageId,
+        hasUserCollapsed: false,
+        activeItemByStage: nextMap,
+      };
+    });
+    if (typeof runIdx === "number" && runIdx >= 0) {
+      store.selectRun(runIdx);
+    }
+    scrollToStageRow(stageId);
+  };
 
   const taskAttachmentUrl = (att: TaskAttachment): string =>
     `/api/tasks/${encodeURIComponent(card.id)}/attachments/${encodeURIComponent(att.id)}`;
@@ -344,12 +333,10 @@ export function DetailView() {
         await navigator.clipboard.writeText(content);
         store.showToast("已复制交接包到剪贴板");
       } else {
-        setShowHandoff(true);
-        store.showToast("已展开交接包全文");
+        store.showToast("当前环境不支持剪贴板，请展开对应阶段交接单查看");
       }
     } catch {
-      setShowHandoff(true);
-      store.showToast("已展开交接包全文");
+      store.showToast("当前环境不支持剪贴板，请展开对应阶段交接单查看");
     }
   };
 
@@ -361,8 +348,7 @@ export function DetailView() {
       typeof URL === "undefined" ||
       typeof URL.createObjectURL !== "function"
     ) {
-      setShowHandoff(true);
-      store.showToast("已展开交接包全文");
+      store.showToast("当前环境不支持文件下载");
       return;
     }
     const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
@@ -380,6 +366,18 @@ export function DetailView() {
       URL.revokeObjectURL(objectUrl);
     }
   };
+
+  const stateEventsList = detail.stateEvents ?? [];
+  const { latestFastForward, reviewSkippedByFastForward, acceptSkippedByFastForward } =
+    deriveActiveFastForwards(detail);
+  const antiDriftGates = deriveAntiDriftGates({
+    detail,
+    normalizedRuns,
+    pipelineStages,
+    reviewSkippedByFastForward,
+    roster: state.roster,
+  });
+  const alignHeadline = deriveAlignHeadline(detail, normalizedRuns);
 
   const latestWorkflowPatch = [...stateEventsList]
     .reverse()
@@ -418,12 +416,9 @@ export function DetailView() {
   const activeSoftStallWarning = (() => {
     if (taskState.status !== "running") return null;
     const latestRun = normalizedRuns[normalizedRuns.length - 1]?.raw;
-    if (!latestRun || latestRun.events.length === 0) return null;
-    for (let i = latestRun.events.length - 1; i >= 0; i -= 1) {
-      const ev = latestRun.events[i]!;
-      if (ev.kind === "stall_warning") return ev.phase === "soft_warning" ? ev : null;
-      if (ev.kind === "exit") return null;
-      return null;
+    const lastEv = latestRun?.events[latestRun.events.length - 1];
+    if (lastEv?.kind === "stall_warning" && lastEv.phase === "soft_warning") {
+      return lastEv;
     }
     return null;
   })();
@@ -700,192 +695,258 @@ export function DetailView() {
             selectedIdx={selectedIdx}
             nowMs={nowMs}
             taskRate={taskRate}
-            detailsOpen={detailsOpen}
-            onToggleDetails={() => setDrawerState({ taskId, open: !detailsOpen })}
+            detailsOpen={timelineOpen}
+            onToggleDetails={() => setTimelineState({ taskId, open: !timelineOpen })}
             onSelectRun={(idx) => {
-              store.selectRun(idx);
-              setDrawerState({ taskId, open: true });
+              const target = stageModel.runIdxToTarget[idx];
+              if (target) {
+                focusStageInLedger(target.stageId, target.itemId, idx);
+              } else {
+                store.selectRun(idx);
+              }
+            }}
+            activeStageId={openStageId}
+            clickableStageIds={clickableStageIds}
+            onSelectStage={(stageId, preferredRunIdx) => {
+              const grp = stageModel.groups.find((g) => g.stageId === stageId);
+              const preferredId =
+                preferredRunIdx !== undefined && preferredRunIdx >= 0
+                  ? stageModel.runIdxToTarget[preferredRunIdx]?.itemId
+                  : undefined;
+              focusStageInLedger(stageId, preferredId ?? grp?.defaultItemId, preferredRunIdx);
+            }}
+            onSelectAdvisor={(runIdx) => {
+              const implGroup = stageModel.groups.find((g) => g.stageId === "implement");
+              const advItem =
+                (runIdx >= 0 ? implGroup?.items.find((it) => it.runIdx === runIdx) : undefined) ??
+                [...(implGroup?.items ?? [])].reverse().find((it) => it.isAdvise);
+              if (advItem) {
+                focusStageInLedger(
+                  "implement",
+                  advItem.id,
+                  advItem.runIdx >= 0 ? advItem.runIdx : undefined,
+                );
+              } else {
+                store.showToast("当前任务尚未触发顾问旁路介入");
+              }
             }}
           />
 
-          <section
-            className="kinetic-detail-drawer"
-            data-detail-drawer="true"
-            data-open={detailsOpen ? "true" : "false"}
-            aria-label="展开节点明细"
-          >
-            <div className="kinetic-drawer-head">
-              <span className="kinetic-drawer-title mono">
-                {selectedRun
-                  ? `聚焦节点：#${selectedIdx + 1} ${stageMeta(selectedRun.stage).label}`
-                  : "任务技术台账与验收文档"}
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setDrawerState({ taskId, open: false })}
-              >
-                收起明细
-              </button>
-            </div>
-
-            <main className="detail-main-stage" aria-label="步骤台账工作台">
-              <div className="detail-stage-sheet">
-                {!showChecklistAboveDecision ? (
-                  <ReviewChecklistPanel
-                    taskId={card.id}
-                    taskStatus={taskState.status}
-                    taskStage={taskState.stage}
-                    items={detail.reviewChecklist ?? []}
-                    onResolved={() => store.loadTaskDetail(card.id)}
-                  />
-                ) : null}
-
-                {scratchWorkspaceDir ? (
-                  <section
-                    className="ledger-align-bar"
-                    aria-label="临时沙盒产物目录"
-                    data-scratch-workspace="true"
-                  >
-                    <div className="ledger-align-head" style={{ flexWrap: "wrap" }}>
-                      <b>沙盒产物目录</b>
-                      <span className="ledger-align-headline mono" title={scratchWorkspaceDir}>
-                        {scratchWorkspaceDir}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-light"
-                        onClick={() => void store.revealLocalPath(scratchWorkspaceDir)}
-                      >
-                        打开目录
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          if (navigator.clipboard?.writeText) {
-                            void navigator.clipboard
-                              .writeText(scratchWorkspaceDir)
-                              .then(() => store.showToast("已复制产物目录路径"))
-                              .catch(() => store.showToast("复制路径失败"));
-                          } else {
-                            store.showToast(scratchWorkspaceDir);
+          <main className="detail-main-stage" aria-label="步骤台账工作台">
+            <div className="detail-stage-sheet">
+              {scratchWorkspaceDir ? (
+                <section
+                  className="ledger-align-bar"
+                  aria-label="临时沙盒产物目录"
+                  data-scratch-workspace="true"
+                >
+                  <div className="ledger-align-head" style={{ flexWrap: "wrap" }}>
+                    <b>沙盒产物目录</b>
+                    <span className="ledger-align-headline mono" title={scratchWorkspaceDir}>
+                      {scratchWorkspaceDir}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-light"
+                      onClick={() => void store.revealLocalPath(scratchWorkspaceDir)}
+                    >
+                      打开目录
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        if (navigator.clipboard?.writeText) {
+                          void navigator.clipboard
+                            .writeText(scratchWorkspaceDir)
+                            .then(() => store.showToast("已复制产物目录路径"))
+                            .catch(() => store.showToast("复制路径失败"));
+                        } else {
+                          store.showToast(scratchWorkspaceDir);
+                        }
+                      }}
+                    >
+                      复制路径
+                    </button>
+                  </div>
+                  {scratchWorkspaceFiles.length > 0 ? (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                      {scratchWorkspaceFiles.map((relFile) => (
+                        <button
+                          key={relFile}
+                          type="button"
+                          className="btn btn-sm mono"
+                          title={`在文件管理器中定位 ${scratchWorkspaceDir}/${relFile}`}
+                          onClick={() =>
+                            void store.revealLocalPath(`${scratchWorkspaceDir}/${relFile}`)
                           }
-                        }}
-                      >
-                        复制路径
-                      </button>
+                        >
+                          {relFile}
+                        </button>
+                      ))}
                     </div>
-                    {scratchWorkspaceFiles.length > 0 ? (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                        {scratchWorkspaceFiles.map((relFile) => (
+                  ) : null}
+                </section>
+              ) : null}
+
+              {childTasks.length > 0 ? (
+                <section className="ledger-align-bar" aria-label="并行裂变子卡">
+                  <div className="ledger-align-head">
+                    <b>{`并行裂变子卡 (${completedChildCount}/${childTasks.length})`}</b>
+                    <span className="ledger-align-headline">
+                      子卡合入父工作树并全部完成后，父卡将自动唤醒执行总集成验收
+                    </span>
+                  </div>
+                  <div className="log">
+                    {childTasks.map((child) => {
+                      const childChip = STATUS_CHIP[child.status];
+                      return (
+                        <div
+                          key={child.id}
+                          className="log-item"
+                          style={{ gridTemplateColumns: "auto 1fr", alignItems: "center" }}
+                        >
                           <button
-                            key={relFile}
                             type="button"
-                            className="btn btn-sm mono"
-                            title={`在文件管理器中定位 ${scratchWorkspaceDir}/${relFile}`}
-                            onClick={() =>
-                              void store.revealLocalPath(`${scratchWorkspaceDir}/${relFile}`)
-                            }
+                            className="link mono"
+                            style={{ whiteSpace: "nowrap" }}
+                            onClick={() => store.openTask(child.id)}
                           >
-                            {relFile}
+                            {child.id}
                           </button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </section>
-                ) : null}
+                          <span>
+                            {child.title} ·{" "}
+                            <span className={`chip ${childChip[1]}`}>{childChip[0]}</span>
+                            {child.stage ? ` · ${stageMeta(child.stage).label}` : ""}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
 
-                {childTasks.length > 0 ? (
-                  <section className="ledger-align-bar" aria-label="并行裂变子卡">
-                    <div className="ledger-align-head">
-                      <b>{`并行裂变子卡 (${completedChildCount}/${childTasks.length})`}</b>
-                      <span className="ledger-align-headline">
-                        子卡合入父工作树并全部完成后，父卡将自动唤醒执行总集成验收
-                      </span>
-                    </div>
-                    <div className="log">
-                      {childTasks.map((child) => {
-                        const childChip = STATUS_CHIP[child.status];
-                        return (
-                          <div
-                            key={child.id}
-                            className="log-item"
-                            style={{ gridTemplateColumns: "auto 1fr", alignItems: "center" }}
-                          >
-                            <button
-                              type="button"
-                              className="link mono"
-                              style={{ whiteSpace: "nowrap" }}
-                              onClick={() => store.openTask(child.id)}
-                            >
-                              {child.id}
-                            </button>
-                            <span>
-                              {child.title} ·{" "}
-                              <span className={`chip ${childChip[1]}`}>{childChip[0]}</span>
-                              {child.stage ? ` · ${stageMeta(child.stage).label}` : ""}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                ) : null}
+              <DetailStageLedger
+                taskId={card.id}
+                model={stageModel}
+                runsCount={normalizedRuns.length}
+                openStageId={openStageId}
+                activeItemByStage={activeItemByStage}
+                authMode={state.authMode}
+                onToggleStage={(stageId) => {
+                  const isClosing = openStageId === stageId;
+                  if (isClosing) {
+                    setLedgerUi((prev) => ({
+                      taskId: card.id,
+                      openStageId: null,
+                      hasUserCollapsed: true,
+                      activeItemByStage: prev.taskId === card.id ? prev.activeItemByStage : {},
+                    }));
+                    return;
+                  }
+                  const grp = stageModel.groups.find((g) => g.stageId === stageId);
+                  const activeId = activeItemByStage[stageId] ?? grp?.defaultItemId;
+                  const target = activeId ? stageModel.itemLookup[activeId] : undefined;
+                  focusStageInLedger(stageId, activeId, target?.runIdx);
+                }}
+                onToggleCollapseAll={() => {
+                  if (openStageId) {
+                    setLedgerUi((prev) => ({
+                      taskId: card.id,
+                      openStageId: null,
+                      hasUserCollapsed: true,
+                      activeItemByStage: prev.taskId === card.id ? prev.activeItemByStage : {},
+                    }));
+                  } else if (stageModel.defaultFocus.stageId) {
+                    focusStageInLedger(
+                      stageModel.defaultFocus.stageId,
+                      stageModel.defaultFocus.itemId ?? undefined,
+                    );
+                  }
+                }}
+                onSelectItem={(stageId, itemId) => {
+                  const target = stageModel.itemLookup[itemId];
+                  focusStageInLedger(stageId, itemId, target?.runIdx);
+                }}
+                onJumpToItem={(itemId) => {
+                  const target = stageModel.itemLookup[itemId];
+                  if (target) {
+                    focusStageInLedger(
+                      target.stageId,
+                      target.itemId,
+                      target.runIdx >= 0 ? target.runIdx : undefined,
+                    );
+                  }
+                }}
+                onOpenRunTui={(tid, dir) => void store.openRunTui(tid, dir)}
+                onQuickSteer={(msg, intr) => store.steerTask(card.id, msg, intr)}
+                onOpenCustomLightbox={(url, att) => {
+                  setLightboxCustomUrl(url);
+                  setLightboxAttachment(att);
+                }}
+              />
 
-                {/* 紧凑门禁与验真矩阵条 */}
-                <DetailAcceptBarSection
-                  detail={detail}
-                  normalizedRuns={normalizedRuns}
-                  pipelineStages={pipelineStages}
-                  authMode={state.authMode}
-                  alignHeadline={alignHeadline}
-                  antiDriftGates={antiDriftGates}
-                  reviewSkippedByFastForward={reviewSkippedByFastForward}
-                  acceptSkippedByFastForward={acceptSkippedByFastForward}
-                  onOpenBriefModal={() => setBriefModalOpen(true)}
-                  onOpenCustomLightbox={(url, att) => {
-                    setLightboxCustomUrl(url);
-                    setLightboxAttachment(att);
-                  }}
+              {!showChecklistAboveDecision ? (
+                <ReviewChecklistPanel
+                  taskId={card.id}
+                  taskStatus={taskState.status}
+                  taskStage={taskState.stage}
+                  items={detail.reviewChecklist ?? []}
+                  onResolved={() => store.loadTaskDetail(card.id)}
                 />
+              ) : null}
 
-                {/* 核心层：当前选中步骤的精密台账审查区 */}
-                <DetailActiveRunStage
-                  detail={detail}
-                  normalizedRuns={normalizedRuns}
-                  selectedIdx={selectedIdx}
-                  selectedRun={selectedRun}
-                  authMode={state.authMode}
-                  rosterNames={state.roster.roster}
-                  showHandoff={showHandoff}
-                  showRawEvents={showRawEvents}
-                  onToggleRawEvents={() => setShowRawEvents((v) => !v)}
-                  onSelectRun={(idx) => store.selectRun(idx)}
-                  onOpenRunTui={(tid, dir) => void store.openRunTui(tid, dir)}
-                  onQuickSteer={(msg, intr) => store.steerTask(card.id, msg, intr)}
-                />
+              <DetailAcceptBarSection
+                detail={detail}
+                normalizedRuns={normalizedRuns}
+                pipelineStages={pipelineStages}
+                authMode={state.authMode}
+                alignHeadline={alignHeadline}
+                antiDriftGates={antiDriftGates}
+                reviewSkippedByFastForward={reviewSkippedByFastForward}
+                acceptSkippedByFastForward={acceptSkippedByFastForward}
+                onOpenBriefModal={() => setBriefModalOpen(true)}
+                onOpenCustomLightbox={(url, att) => {
+                  setLightboxCustomUrl(url);
+                  setLightboxAttachment(att);
+                }}
+              />
 
-                {/* 任务方案文档、交付契约与流转台账（全部长文默认折叠） */}
-                <DetailTaskDocsSection
-                  detail={detail}
-                  hasAnyRuns={normalizedRuns.length > 0}
-                  onOpenAttachment={(att) => setLightboxAttachment(att)}
-                />
+              <DetailSessionOverviewFold
+                detail={detail}
+                normalizedRuns={normalizedRuns}
+                selectedIdx={selectedIdx}
+                nowMs={nowMs}
+                isRemote={state.authMode === "remote"}
+                rosterNames={state.roster.roster}
+                onSelectRun={(idx) => {
+                  const target = stageModel.runIdxToTarget[idx];
+                  if (target) {
+                    focusStageInLedger(target.stageId, target.itemId, idx);
+                  } else {
+                    store.selectRun(idx);
+                  }
+                }}
+                onOpenRunTui={(tid, dir) => void store.openRunTui(tid, dir)}
+              />
 
-                {/* 资源水位、单卡预算、RETRO 复盘与 GitHub PR 反馈 */}
-                <DetailRetroBudgetSection
-                  detail={detail}
-                  store={store}
-                  runsCount={normalizedRuns.length}
-                  returnedCount={returnedCount}
-                  taskCostUsd={taskCostUsd}
-                  taskSavedUsd={taskSavedUsd}
-                  contextWindowInfo={contextWindowInfo}
-                />
-              </div>
-            </main>
-          </section>
+              <DetailTaskDocsSection
+                detail={detail}
+                hasAnyRuns={normalizedRuns.length > 0}
+                onOpenAttachment={(att) => setLightboxAttachment(att)}
+              />
+
+              <DetailRetroBudgetSection
+                detail={detail}
+                store={store}
+                runsCount={normalizedRuns.length}
+                returnedCount={returnedCount}
+                taskCostUsd={taskCostUsd}
+                taskSavedUsd={taskSavedUsd}
+                contextWindowInfo={contextWindowInfo}
+              />
+            </div>
+          </main>
         </div>
 
         <ScriptDrawer spaceId={card.space} taskId={card.id} scripts={spaceScripts} />
@@ -909,42 +970,11 @@ export function DetailView() {
         }}
       />
 
-      {briefModalOpen ? (
-        <Dialog.Root open={briefModalOpen} onOpenChange={setBriefModalOpen}>
-          <Dialog.Portal>
-            <Dialog.Overlay
-              className="palette-mask open"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) setBriefModalOpen(false);
-              }}
-            >
-              <Dialog.Content
-                className="modal-card modal-card-wide"
-                aria-describedby={undefined}
-                onEscapeKeyDown={(e) => {
-                  e.preventDefault();
-                  setBriefModalOpen(false);
-                }}
-              >
-                <div className="modal-head">
-                  <Dialog.Title>立项方案原文（BRIEF.md）</Dialog.Title>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label="关闭 BRIEF 弹窗"
-                    onClick={() => setBriefModalOpen(false)}
-                  >
-                    <CloseIcon />
-                  </button>
-                </div>
-                <div className="modal-body">
-                  <MarkdownContent text={brief || card.contract.goal} />
-                </div>
-              </Dialog.Content>
-            </Dialog.Overlay>
-          </Dialog.Portal>
-        </Dialog.Root>
-      ) : null}
+      <DetailBriefModal
+        open={briefModalOpen}
+        onOpenChange={setBriefModalOpen}
+        markdown={brief || card.contract.goal}
+      />
     </ViewFrame>
   );
 }
