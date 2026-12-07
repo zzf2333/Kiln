@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { StageId } from "@kiln/protocol/web";
 import type { TaskDetailResponse } from "../../api/types";
-import { fmtDurationMs, fmtTime, heatOf, stageMeta } from "../../state/format";
-import { FlameCanvas } from "../FlameCanvas";
+import { fmtDurationMs, fmtTime, stageMeta } from "../../state/format";
+import { KilnStepFlameIcon } from "../ChatThinkingCard";
 import { type NormalizedRun, verdictMeta } from "./detailHelpers";
 import { useKineticFlowCanvas } from "./kineticFlowCanvas";
 import { deriveKineticCircuitModel, type KineticStageNode } from "./kineticFlowModel";
-import type { StageId } from "@kiln/protocol/web";
 
 export interface DetailFlowRailProps {
   detail: TaskDetailResponse;
@@ -54,7 +54,7 @@ function CheckMarkSvg() {
       <path
         d="M2.5 6.2 5 8.7 9.6 3.5"
         stroke="currentColor"
-        strokeWidth="1.6"
+        strokeWidth="1.7"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -68,7 +68,7 @@ function ReturnMarkSvg() {
       <path
         d="M4 3 1.8 5.2 4 7.4M2 5.2h5.5a2.3 2.3 0 0 1 0 4.6H5.2"
         stroke="currentColor"
-        strokeWidth="1.4"
+        strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -85,7 +85,7 @@ function OrbitRingSvg() {
         r="10.2"
         stroke="currentColor"
         strokeWidth="1.6"
-        strokeDasharray="24 40"
+        strokeDasharray="20 44"
         strokeLinecap="round"
       />
     </svg>
@@ -108,11 +108,23 @@ function EqBars() {
 function KineticStageStation(props: {
   node: KineticStageNode;
   isSelected: boolean;
+  hasInPin: boolean;
+  hasOutPin: boolean;
   hasTopPin: boolean;
+  hasTopReturnPin: boolean;
   hasBotPin: boolean;
   onSelectRun: (idx: number) => void;
 }) {
-  const { node, isSelected, hasTopPin, hasBotPin, onSelectRun } = props;
+  const {
+    node,
+    isSelected,
+    hasInPin,
+    hasOutPin,
+    hasTopPin,
+    hasTopReturnPin,
+    hasBotPin,
+    onSelectRun,
+  } = props;
   const clickable = node.runIdx >= 0;
 
   const badgeInner =
@@ -121,38 +133,46 @@ function KineticStageStation(props: {
     ) : node.cls === "returned" ? (
       <ReturnMarkSvg />
     ) : (
-      <span>{node.roleCode.slice(0, 2)}</span>
+      <span>{node.badgeText}</span>
     );
 
   const inner = (
     <>
-      <span className="k-pin in" aria-hidden="true" />
-      <span className="k-pin out" aria-hidden="true" />
+      {hasInPin ? <span className="k-pin in" aria-hidden="true" /> : null}
+      {hasOutPin ? <span className="k-pin out" aria-hidden="true" /> : null}
       {hasTopPin ? <span className="k-pin top" aria-hidden="true" /> : null}
+      {hasTopReturnPin ? <span className="k-pin top-ret" aria-hidden="true" /> : null}
       {hasBotPin ? <span className="k-pin bot" aria-hidden="true" /> : null}
 
       <div className="k-head">
         <div className="k-title-wrap">
-          <span className="st-mark k-badge-ring">
+          <span className="st-mark k-badge-ring mono">
             {node.cls === "live" ? <OrbitRingSvg /> : null}
             {badgeInner}
           </span>
           <span className="st-name">{node.label}</span>
         </div>
-        <span className="k-role-tag mono">{node.roleCode}</span>
-      </div>
-
-      <div className="k-sub-row">
-        <span className="st-sub">{node.sub}</span>
+        <div className="k-status-wrap">
+          <span className="st-sub">{node.sub}</span>
+          {node.cls === "live" && node.durText ? (
+            <span className="k-live-clock mono">
+              {node.run && node.run.round > 1
+                ? `R${node.run.round} · ${node.durText}`
+                : node.durText}
+            </span>
+          ) : null}
+        </div>
       </div>
 
       <div className="k-foot">
-        {node.cls === "live" ? <EqBars /> : null}
-        <span className="k-agent" title={node.executorLabel || node.stepText}>
-          {node.executorLabel ||
-            (node.cls === "todo" ? "等待触发" : node.stepText || node.roleCode)}
+        <span className="k-agent mono" title={node.agentDisplay}>
+          {node.agentDisplay}
         </span>
-        {node.durText ? <span className="k-dur mono">{node.durText}</span> : null}
+        {node.cls === "live" ? (
+          <EqBars />
+        ) : node.durText ? (
+          <span className="k-dur mono">{node.durText}</span>
+        ) : null}
       </div>
     </>
   );
@@ -166,7 +186,7 @@ function KineticStageStation(props: {
         data-node-kind={node.isGate ? "gate" : "stage"}
         data-selected={isSelected ? "true" : "false"}
         aria-pressed={isSelected}
-        title={`点击查看 ${node.label} 步骤详情`}
+        title={`点击查看「${node.label}」详细执行记录`}
         onClick={() => onSelectRun(node.runIdx)}
       >
         {inner}
@@ -237,6 +257,18 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
     return { minStart, totalSpan: Math.max(1000, maxEnd - minStart) };
   }, [normalizedRuns, nowMs]);
 
+  const orderedStages = useMemo(
+    () => pipelineStages.filter((s) => s !== "advise" && s !== "triage"),
+    [pipelineStages],
+  );
+  const firstStageId = orderedStages[0];
+  const lastStageId = orderedStages[orderedStages.length - 1];
+
+  const rateRatio = Math.max(0.65, Math.min(2.2, Math.max(taskRate, 110) / 165));
+  const motionVars = {
+    "--spin-dur": `${(3.2 / rateRatio).toFixed(2)}s`,
+  } as CSSProperties;
+
   const renderStageNode = (st: StageId) => {
     const node = model.nodes[st];
     if (!node) return null;
@@ -251,7 +283,10 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
         key={st}
         node={node}
         isSelected={isSelected}
+        hasInPin={st !== firstStageId}
+        hasOutPin={st !== lastStageId}
         hasTopPin={hasTopPin}
+        hasTopReturnPin={hasTopPin}
         hasBotPin={hasBotPin}
         onSelectRun={onSelectRun}
       />
@@ -268,7 +303,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
       <span className="k-pin bot" aria-hidden="true" />
       <div className="k-head">
         <div className="k-title-wrap">
-          <span className="st-mark k-badge-ring">
+          <span className="st-mark k-badge-ring mono">
             {advisor.cls === "live" ? <OrbitRingSvg /> : null}
             <span>{advisor.code}</span>
           </span>
@@ -277,39 +312,30 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
         <span className="k-adv-sub">{advisor.sub}</span>
       </div>
       <div className="k-foot">
-        {advisor.cls === "live" ? <EqBars /> : null}
-        <span className="k-agent" title={advisor.stepText}>
-          {advisor.stepText}
+        <span className="k-agent mono" title={advisor.agentDisplay}>
+          {advisor.agentDisplay}
         </span>
-        {advisor.durText ? <span className="k-dur mono">{advisor.durText}</span> : null}
+        {advisor.cls === "live" ? (
+          <EqBars />
+        ) : advisor.durText ? (
+          <span className="k-dur mono">{advisor.durText}</span>
+        ) : null}
       </div>
     </>
   );
 
   return (
     <aside className="detail-flow-rail kinetic-flow-rail" aria-label="实况执行流程轨">
-      <div className="kinetic-flow-card">
+      <div className="kinetic-flow-card" style={motionVars}>
         <header className="kinetic-card-head">
           <div className="kinetic-head-left">
             <span className="kinetic-beacon" data-tone={model.dockTicker.tone} aria-hidden="true" />
-            <span className="kinetic-headline">{model.headline}</span>
-            <span className="kinetic-head-sub">
-              {model.isParallelVerify
-                ? "并行验收审查 · 顾问高架旁路 · 自动闭环打回"
-                : "闭环执行主干 · 顾问旁路"}
-            </span>
+            <div className="kinetic-head-copy">
+              <span className="kinetic-headline">{model.headline}</span>
+              <span className="kinetic-head-sub">{model.subline}</span>
+            </div>
           </div>
-          <div className="kinetic-head-actions">
-            <span className="kinetic-click-hint">点击节点查看详情</span>
-            <button
-              type="button"
-              className="btn btn-sm kinetic-drawer-btn"
-              aria-expanded={detailsOpen}
-              onClick={onToggleDetails}
-            >
-              {detailsOpen ? "收起详情台账" : "展开详情台账"}
-            </button>
-          </div>
+          <span className="kinetic-head-stat mono">{model.headerStatText}</span>
         </header>
 
         <div className="kinetic-board-scroll">
@@ -317,42 +343,50 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
             <canvas ref={canvasRef} className="kinetic-canvas" aria-hidden="true" />
 
             {advisor.visible ? (
-              <div className="k-row-top">
-                <div className="k-adv-slot">
-                  {advisorClickable ? (
-                    <button
-                      type="button"
-                      className="kinetic-advisor-node"
-                      data-kinetic-id="advise"
-                      data-status={advisor.cls}
-                      data-selected={advisorSelected ? "true" : "false"}
-                      aria-pressed={advisorSelected}
-                      onClick={() => onSelectRun(advisor.runIdx)}
-                    >
-                      {advisorCardContent}
-                    </button>
-                  ) : (
-                    <div
-                      className="kinetic-advisor-node"
-                      data-kinetic-id="advise"
-                      data-status={advisor.cls}
-                      data-selected="false"
-                    >
-                      {advisorCardContent}
-                    </div>
-                  )}
+              <div className="k-row-top" style={{ gridTemplateColumns: model.gridTemplateColumns }}>
+                <div className="k-adv-anchor" style={{ gridColumn: `${model.advColStart}` }}>
+                  <div className="k-adv-slot">
+                    {advisorClickable ? (
+                      <button
+                        type="button"
+                        className="kinetic-advisor-node"
+                        data-kinetic-id="advise"
+                        data-status={advisor.cls}
+                        data-selected={advisorSelected ? "true" : "false"}
+                        aria-pressed={advisorSelected}
+                        onClick={() => onSelectRun(advisor.runIdx)}
+                      >
+                        {advisorCardContent}
+                      </button>
+                    ) : (
+                      <div
+                        className="kinetic-advisor-node"
+                        data-kinetic-id="advise"
+                        data-status={advisor.cls}
+                        data-selected="false"
+                      >
+                        {advisorCardContent}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <span
-                  className={`k-redline-hint${advisor.cls === "live" || advisor.cls === "blocked" ? " is-hot" : ""}`}
-                >
-                  {advisor.cls === "live"
-                    ? "已介入会诊 · 仅重大分歧/硬红线升级人工"
-                    : "5 条硬红线守卫 · 常规分歧顾问自决"}
-                </span>
+                {model.hasRightRedlineSlot ? (
+                  <span
+                    className={`k-redline-hint mono${advisor.cls === "live" || advisor.cls === "blocked" ? " is-hot" : ""}`}
+                    style={{ gridColumn: `${model.redlineColStart} / -1` }}
+                  >
+                    {advisor.cls === "live"
+                      ? "顾问会诊中 · 仅重大分歧/硬红线升级人工"
+                      : "五条人类硬红线守卫 · 常规分歧顾问自决"}
+                  </span>
+                ) : null}
               </div>
             ) : null}
 
-            <div className="stations kinetic-stations k-row-main">
+            <div
+              className="stations kinetic-stations k-row-main"
+              style={{ gridTemplateColumns: model.gridTemplateColumns }}
+            >
               {model.isParallelVerify && model.forkPair ? (
                 <>
                   {model.preForkStages.map(renderStageNode)}
@@ -361,15 +395,18 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
                     {renderStageNode(model.forkPair[1])}
                   </div>
                   <div
-                    className="kinetic-sync-pill"
+                    className="kinetic-sync-node"
                     data-kinetic-id="sync"
                     data-sync-status={model.syncGate.cls}
                     role="status"
                   >
                     <span className="k-pin in" aria-hidden="true" />
                     <span className="k-pin out" aria-hidden="true" />
-                    <strong className="mono">AND</strong>
-                    <span>{model.syncGate.label}</span>
+                    <div className="k-sync-head">
+                      <span className="k-sync-badge mono">AND</span>
+                      <span className="k-sync-title">双绿合闸</span>
+                    </div>
+                    <span className="k-sync-sub mono">{model.syncGate.label}</span>
                   </div>
                   {model.postForkStages.map(renderStageNode)}
                 </>
@@ -381,7 +418,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
             {model.reworkBus.visible ? (
               <div className="k-row-bus">
                 <span
-                  className={`k-bus-pill${model.reworkBus.active || model.reworkBus.hasHistory ? " is-rework" : ""}`}
+                  className={`k-bus-pill mono${model.reworkBus.active || model.reworkBus.hasHistory ? " is-rework" : ""}`}
                 >
                   {model.reworkBus.badgeText}
                 </span>
@@ -392,100 +429,101 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
 
         <footer className="kinetic-dock">
           <div className="flow-dock-ticker" data-dock-tone={model.dockTicker.tone}>
-            <span className="kinetic-flame-badge" aria-hidden="true">
-              <span className="flame fire">
-                <FlameCanvas heat={heatOf(taskRate)} />
+            {model.isFlowActive ? (
+              <span className="kinetic-flame-badge" aria-hidden="true">
+                <KilnStepFlameIcon />
               </span>
-            </span>
+            ) : null}
             <span className="kinetic-ticker-stage mono">{model.dockTicker.badge}</span>
-            <span className="kinetic-ticker-msg" title={model.dockTicker.text}>
-              {model.dockTicker.text}
+            <span
+              className={`kinetic-ticker-msg mono${model.isFlowActive ? " is-heat-text" : ""}`}
+              title={model.dockTicker.text}
+            >
+              &gt; {model.dockTicker.text}
             </span>
-            <span className="kinetic-ticker-rate mono">{model.dockTicker.rateText}</span>
           </div>
 
-          {normalizedRuns.length > 0 ? (
-            <details className="flow-gantt-fold kinetic-runs-fold">
-              <summary className="kinetic-runs-summary">
-                <span>执行记录与时序甘特（{normalizedRuns.length} 棒）</span>
-                <span className="ledger-fold-chevron mono">▾</span>
-              </summary>
-
-              <div className="kinetic-runs-body">
-                <div className="runs flow-runs-nav">
-                  {normalizedRuns.map((run, idx) => {
-                    const meta = stageMeta(run.stage);
-                    const isSelected = idx === activeRunIdx;
-                    const [vText, vCls] = verdictMeta(run.visualState, run.stage);
-                    const dur = fmtDurationMs(Math.max(0, (run.endMs ?? nowMs) - run.startMs));
-                    return (
-                      <button
-                        key={run.raw.dirName || `${run.stage}-${idx}`}
-                        type="button"
-                        className={`run ${run.visualState === "active" ? "is-live" : ""}`}
-                        data-selected={isSelected ? "true" : "false"}
-                        aria-pressed={isSelected}
-                        onClick={() => onSelectRun(idx)}
-                      >
-                        <span className="r-no mono">#{idx + 1}</span>
-                        <span className="r-st">{meta.label}</span>
-                        <span className="r-round mono">R{run.round}</span>
-                        <span className={`r-verdict ${vCls}`}>{vText}</span>
-                        <span className="r-dur mono">{dur}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flow-mini-gantt" aria-label="阶段耗时分布">
-                  {normalizedRuns.map((run, idx) => {
-                    const meta = stageMeta(run.stage);
-                    const endMs = run.endMs ?? nowMs;
-                    const leftPct = Math.max(
-                      0,
-                      Math.min(
-                        96,
-                        ((run.startMs - ganttSpan.minStart) / ganttSpan.totalSpan) * 100,
-                      ),
-                    );
-                    const widthPct = Math.max(
-                      4,
-                      Math.min(100 - leftPct, ((endMs - run.startMs) / ganttSpan.totalSpan) * 100),
-                    );
-                    const isSelected = idx === activeRunIdx;
-                    return (
-                      <div key={`gantt-${run.raw.dirName || idx}`} className="g-row">
-                        <span className="g-label">{meta.label}</span>
-                        <div className="g-track">
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            className={`bar ${run.visualState === "active" ? "is-live" : ""}`}
-                            data-selected={isSelected ? "true" : "false"}
-                            aria-label={`查看第 ${idx + 1} 次执行（${meta.label}）`}
-                            style={{
-                              left: `${leftPct.toFixed(1)}%`,
-                              width: `${widthPct.toFixed(1)}%`,
-                              background: `var(${meta.colorVar})`,
-                            }}
-                            title={`${meta.label} · ${fmtTime(run.raw.startedAt)}`}
-                            onClick={() => onSelectRun(idx)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onSelectRun(idx);
-                              }
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </details>
-          ) : null}
+          <button
+            type="button"
+            className={`btn btn-sm kinetic-drawer-btn${detailsOpen ? "" : " btn-light"}`}
+            aria-expanded={detailsOpen}
+            onClick={onToggleDetails}
+          >
+            {detailsOpen ? "收起详情台账" : "展开查看执行记录与证据"}
+          </button>
         </footer>
+
+        {normalizedRuns.length > 0 ? (
+          <div className="kinetic-runs-strip" data-open={detailsOpen ? "true" : "false"}>
+            <div className="runs flow-runs-nav">
+              {normalizedRuns.map((run, idx) => {
+                const meta = stageMeta(run.stage);
+                const isSelected = idx === activeRunIdx;
+                const [vText, vCls] = verdictMeta(run.visualState, run.stage);
+                const dur = fmtDurationMs(Math.max(0, (run.endMs ?? nowMs) - run.startMs));
+                return (
+                  <button
+                    key={run.raw.dirName || `${run.stage}-${idx}`}
+                    type="button"
+                    className={`run ${run.visualState === "active" ? "is-live" : ""}`}
+                    data-selected={isSelected ? "true" : "false"}
+                    aria-pressed={isSelected}
+                    onClick={() => onSelectRun(idx)}
+                  >
+                    <span className="r-no mono">#{idx + 1}</span>
+                    <span className="r-st">{meta.label}</span>
+                    <span className="r-round mono">R{run.round}</span>
+                    <span className={`r-verdict ${vCls}`}>{vText}</span>
+                    <span className="r-dur mono">{dur}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flow-mini-gantt" aria-label="阶段耗时分布">
+              {normalizedRuns.map((run, idx) => {
+                const meta = stageMeta(run.stage);
+                const endMs = run.endMs ?? nowMs;
+                const leftPct = Math.max(
+                  0,
+                  Math.min(96, ((run.startMs - ganttSpan.minStart) / ganttSpan.totalSpan) * 100),
+                );
+                const widthPct = Math.max(
+                  4,
+                  Math.min(100 - leftPct, ((endMs - run.startMs) / ganttSpan.totalSpan) * 100),
+                );
+                const isSelected = idx === activeRunIdx;
+                return (
+                  <div key={`gantt-${run.raw.dirName || idx}`} className="g-row">
+                    <span className="g-label">{meta.label}</span>
+                    <div className="g-track">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        className={`bar ${run.visualState === "active" ? "is-live" : ""}`}
+                        data-selected={isSelected ? "true" : "false"}
+                        aria-label={`查看第 ${idx + 1} 次执行（${meta.label}）`}
+                        style={{
+                          left: `${leftPct.toFixed(1)}%`,
+                          width: `${widthPct.toFixed(1)}%`,
+                          background: `var(${meta.colorVar})`,
+                        }}
+                        title={`${meta.label} · ${fmtTime(run.raw.startedAt)}`}
+                        onClick={() => onSelectRun(idx)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelectRun(idx);
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
       </div>
     </aside>
   );

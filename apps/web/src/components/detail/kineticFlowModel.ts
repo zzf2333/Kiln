@@ -1,106 +1,76 @@
 import type { StageId } from "@kiln/protocol/web";
 import type { TaskDetailResponse } from "../../api/types";
-import { fmtDurationMs, stageMeta } from "../../state/format";
+import { stageMeta } from "../../state/format";
 import { computeStationStatus, extractLiveBurnSteps, type NormalizedRun } from "./detailHelpers";
+import { deriveKineticNarratives } from "./kineticFlowNarratives";
+import type {
+  ConduitRouteKind,
+  ConduitState,
+  ConduitTone,
+  KineticAdvisorNode,
+  KineticCircuitModel,
+  KineticConduitSpec,
+  KineticReworkBus,
+  KineticStageNode,
+  KineticSyncGate,
+  StationCls,
+} from "./kineticFlowTypes";
 
-export type StationCls = ReturnType<typeof computeStationStatus>["cls"];
-export type ConduitState = "idle" | "done" | "active";
-export type ConduitTone = "copper" | "teal" | "amber" | "crimson";
-export type ConduitRouteKind =
-  | "linear"
-  | "fork_up"
-  | "fork_down"
-  | "merge_up"
-  | "merge_down"
-  | "adv_up"
-  | "adv_down"
-  | "rework_bus";
+export type {
+  ConduitRouteKind,
+  ConduitState,
+  ConduitTone,
+  KineticAdvisorNode,
+  KineticCircuitModel,
+  KineticConduitSpec,
+  KineticReworkBus,
+  KineticStageNode,
+  KineticSyncGate,
+  StationCls,
+} from "./kineticFlowTypes";
 
-export interface KineticConduitSpec {
-  id: string;
-  from: string;
-  to: string;
-  kind: ConduitRouteKind;
-  state: ConduitState;
-  tone: ConduitTone;
-}
-
-export interface KineticStageNode {
-  id: StageId;
-  label: string;
-  roleCode: string;
-  isGate: boolean;
-  cls: StationCls;
-  sub: string;
-  runIdx: number;
-  run: NormalizedRun | null;
-  executorLabel: string;
-  durText: string;
-  stepText: string;
-  active: boolean;
-}
-
-export interface KineticAdvisorNode {
-  visible: boolean;
-  code: string;
-  label: string;
-  cls: StationCls;
-  sub: string;
-  runIdx: number;
-  durText: string;
-  stepText: string;
-}
-
-export interface KineticSyncGate {
-  visible: boolean;
-  cls: "live" | "done" | "blocked" | "todo";
-  label: string;
-}
-
-export interface KineticReworkBus {
-  visible: boolean;
-  active: boolean;
-  hasHistory: boolean;
-  rounds: number;
-  returnedCount: number;
-  badgeText: string;
-  sourceId: string | null;
-  targetId: string | null;
-}
-
-export interface KineticCircuitModel {
-  isParallelVerify: boolean;
-  preForkStages: StageId[];
-  forkPair: [StageId, StageId] | null;
-  postForkStages: StageId[];
-  linearStages: StageId[];
-  nodes: Record<string, KineticStageNode>;
-  advisor: KineticAdvisorNode;
-  syncGate: KineticSyncGate;
-  reworkBus: KineticReworkBus;
-  conduits: KineticConduitSpec[];
-  spotlightNodeIds: Array<{ id: string; tone: "copper" | "amber" | "teal" }>;
-  headline: string;
-  dockTicker: {
-    badge: string;
-    text: string;
-    tone: "live" | "blocked" | "done" | "returned" | "idle";
-    rateText: string;
-  };
-}
-
-const ROLE_CODE_MAP: Record<StageId, string> = {
-  intake: "INIT",
-  research: "SPEC",
-  plan: "SPEC",
-  implement: "BUILD",
-  verify: "GATE",
-  accept: "EVAL",
-  review: "AUDIT",
-  deliver: "SHIP",
-  advise: "AD",
-  triage: "TRIAGE",
+const IDLE_AGENT_HINT: Record<StageId, string> = {
+  intake: "范围&契约",
+  research: "代码侦察",
+  plan: "方案蓝图",
+  implement: "实现与单测",
+  verify: "0-Token 门禁",
+  accept: "真实验收",
+  review: "独立审查",
+  deliver: "git_worktree",
+  advise: "advisor",
+  triage: "triage",
 };
+
+function fmtClockMs(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function fmtCompactDur(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  if (m < 60) return s > 0 ? `${m}m${String(s).padStart(2, "0")}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm > 0 ? `${h}h${rm}m` : `${h}h`;
+}
+
+function compactAgentText(run: NormalizedRun | null, stage: StageId): string {
+  if (!run?.raw.meta) return IDLE_AGENT_HINT[stage] ?? stage;
+  const agent = run.raw.meta.agent.trim();
+  const rawModel = run.raw.meta.model.trim().replace(/-20\d{6}$/, "");
+  if (!rawModel || rawModel.toLowerCase() === agent.toLowerCase()) return agent;
+  const prefix = `${agent.toLowerCase()}-`;
+  const shortModel = rawModel.toLowerCase().startsWith(prefix)
+    ? rawModel.slice(prefix.length)
+    : rawModel;
+  return `${agent} · ${shortModel}`;
+}
 
 export function findLatestRunIndexForStage(runs: NormalizedRun[], stage: StageId): number {
   for (let i = runs.length - 1; i >= 0; i -= 1) {
@@ -122,9 +92,7 @@ function detectParallelVerify(
   normalizedRuns: NormalizedRun[],
   detail: TaskDetailResponse,
 ): boolean {
-  if (!pipelineStages.includes("accept") || !pipelineStages.includes("review")) {
-    return false;
-  }
+  if (!pipelineStages.includes("accept") || !pipelineStages.includes("review")) return false;
   const hasWorkflowFlag = Boolean(
     detail.card.workflow?.steps.some((step) => step.kind === "loop" && step.parallel_verify),
   );
@@ -173,13 +141,13 @@ function buildAdvisorNode(
   let sub = "旁路待命";
 
   if (run && (run.visualState === "active" || run.visualState === "paused")) {
-    if (run.visualState === "active") {
-      cls = "live";
-      sub = stageTag === "triage" ? "诊断分析中" : "会诊破局中";
-    } else {
-      cls = "blocked";
-      sub = "建议待批";
-    }
+    cls = run.visualState === "active" ? "live" : "blocked";
+    sub =
+      run.visualState === "active"
+        ? stageTag === "triage"
+          ? "诊断分析中"
+          : "会诊破局中"
+        : "建议待批";
   } else if (activeTaskStage && detail.state.status === "running") {
     cls = "live";
     sub = stageTag === "triage" ? "诊断分析中" : "会诊破局中";
@@ -199,12 +167,28 @@ function buildAdvisorNode(
     }
   }
 
-  const durText = run ? fmtDurationMs(Math.max(0, (run.endMs ?? nowMs) - run.startMs)) : "";
+  const elapsedMs = run ? Math.max(0, (run.endMs ?? nowMs) - run.startMs) : 0;
+  const durText =
+    run && elapsedMs >= 1000
+      ? run.visualState === "active"
+        ? fmtClockMs(elapsedMs)
+        : fmtCompactDur(elapsedMs)
+      : "";
   const liveSteps = run ? extractLiveBurnSteps(run.raw.events) : [];
   const stepText =
     liveSteps.length > 0 ? liveSteps[liveSteps.length - 1]!.label : run?.outLabel || sub;
 
-  return { visible, code, label, cls, sub, runIdx, durText, stepText };
+  return {
+    visible,
+    code,
+    label,
+    cls,
+    sub,
+    runIdx,
+    agentDisplay: run ? compactAgentText(run, run.stage) : "advisor · 按需介入",
+    durText,
+    stepText,
+  };
 }
 
 function buildReworkBus(
@@ -215,11 +199,25 @@ function buildReworkBus(
   cardStatus: string,
 ): KineticReworkBus {
   const targetId = pipelineStages.includes("implement") ? "implement" : null;
-  const sourceId = isParallelVerify
-    ? "review"
-    : ((["review", "accept", "verify"] as const)
-        .filter((s) => pipelineStages.includes(s))
-        .sort((a, b) => pipelineStages.indexOf(b) - pipelineStages.indexOf(a))[0] ?? null);
+  let lastReturnedStage: StageId | null = null;
+  for (let i = normalizedRuns.length - 1; i >= 0; i -= 1) {
+    const r = normalizedRuns[i]!;
+    if (
+      r.visualState === "returned" &&
+      (r.stage === "accept" || r.stage === "review" || r.stage === "verify") &&
+      pipelineStages.includes(r.stage)
+    ) {
+      lastReturnedStage = r.stage;
+      break;
+    }
+  }
+  const sourceId =
+    lastReturnedStage ??
+    (isParallelVerify
+      ? "review"
+      : ((["review", "accept", "verify"] as const)
+          .filter((s) => pipelineStages.includes(s))
+          .sort((a, b) => pipelineStages.indexOf(b) - pipelineStages.indexOf(a))[0] ?? null));
 
   if (!targetId || !sourceId) {
     return {
@@ -246,10 +244,9 @@ function buildReworkBus(
     nodes.accept?.cls === "live" ||
     nodes.review?.cls === "live";
   const active = !isTerminal && hasHistory && (inLoopLive || lastRun?.visualState === "returned");
-
   const badgeText = hasHistory
-    ? `自动打回闭环 · 第 ${maxRound} 轮${returnedCount > 0 ? ` (${returnedCount} 次退回)` : ""}`
-    : "自动打回闭环 · 待命";
+    ? `自动纠偏回路 · 第 ${maxRound} 轮 (${returnedCount} 次退回)`
+    : "自动纠偏回路 · 待命";
 
   return {
     visible: true,
@@ -274,25 +271,35 @@ export function deriveKineticCircuitModel(params: {
   const pipelineStages = params.pipelineStages.filter((s) => s !== "advise" && s !== "triage");
   const nodes: Record<string, KineticStageNode> = {};
 
+  let seqNo = 0;
   for (const st of pipelineStages) {
+    const isGate = st === "verify";
+    if (!isGate) seqNo += 1;
+    const badgeText = isGate ? "G1" : String(seqNo).padStart(2, "0");
     const info = computeStationStatus(st, normalizedRuns, detail);
     const meta = stageMeta(st);
     const runIdx = findLatestRunIndexForStage(normalizedRuns, st);
     const run = runIdx >= 0 ? normalizedRuns[runIdx]! : null;
-    const durText = run ? fmtDurationMs(Math.max(0, (run.endMs ?? nowMs) - run.startMs)) : "";
+    const elapsedMs = run ? Math.max(0, (run.endMs ?? nowMs) - run.startMs) : 0;
+    const durText =
+      run && elapsedMs >= 1000
+        ? run.visualState === "active"
+          ? fmtClockMs(elapsedMs)
+          : fmtCompactDur(elapsedMs)
+        : "";
     const steps = run ? extractLiveBurnSteps(run.raw.events) : [];
     const stepText = steps.length > 0 ? steps[steps.length - 1]!.label : (run?.outLabel ?? "");
 
     nodes[st] = {
       id: st,
       label: meta.label,
-      roleCode: ROLE_CODE_MAP[st] ?? "EXEC",
-      isGate: st === "verify",
+      badgeText,
+      isGate,
       cls: info.cls,
       sub: info.sub,
       runIdx,
       run,
-      executorLabel: run?.executorLabel ?? "",
+      agentDisplay: compactAgentText(run, st),
       durText,
       stepText,
       active: info.cls === "live",
@@ -306,10 +313,8 @@ export function deriveKineticCircuitModel(params: {
   let linearStages: StageId[] = [];
 
   if (isParallelVerify) {
-    const acceptIdx = pipelineStages.indexOf("accept");
-    const reviewIdx = pipelineStages.indexOf("review");
-    const forkStart = Math.min(acceptIdx, reviewIdx);
-    const forkEnd = Math.max(acceptIdx, reviewIdx);
+    const forkStart = Math.min(pipelineStages.indexOf("accept"), pipelineStages.indexOf("review"));
+    const forkEnd = Math.max(pipelineStages.indexOf("accept"), pipelineStages.indexOf("review"));
     preForkStages = pipelineStages.slice(0, forkStart);
     forkPair = ["accept", "review"];
     postForkStages = pipelineStages.slice(forkEnd + 1);
@@ -318,21 +323,18 @@ export function deriveKineticCircuitModel(params: {
   }
 
   const syncGate: KineticSyncGate = (() => {
-    if (!isParallelVerify) {
-      return { visible: false, cls: "todo", label: "待命" };
-    }
+    if (!isParallelVerify) return { visible: false, cls: "todo", label: "0/2 待命" };
     const ac = nodes.accept?.cls ?? "todo";
     const rv = nodes.review?.cls ?? "todo";
-    if (ac === "done" && rv === "done") {
-      return { visible: true, cls: "done", label: "已同步" };
-    }
+    const doneCnt = (ac === "done" ? 1 : 0) + (rv === "done" ? 1 : 0);
+    if (ac === "done" && rv === "done") return { visible: true, cls: "done", label: "2/2 放行" };
     if (ac === "blocked" || rv === "blocked" || ac === "returned" || rv === "returned") {
-      return { visible: true, cls: "blocked", label: "等待同步" };
+      return { visible: true, cls: "blocked", label: `${doneCnt}/2 等待` };
     }
     if (ac === "live" || rv === "live") {
-      return { visible: true, cls: "live", label: "并行汇合" };
+      return { visible: true, cls: "live", label: `${doneCnt}/2 就绪` };
     }
-    return { visible: true, cls: "todo", label: "待命" };
+    return { visible: true, cls: "todo", label: "0/2 待命" };
   })();
 
   const hasImplement = pipelineStages.includes("implement");
@@ -345,7 +347,6 @@ export function deriveKineticCircuitModel(params: {
       detail.state.stage === "triage" ||
       normalizedRuns.some((r) => r.stage === "advise" || r.stage === "triage"),
   );
-
   const reworkBus = buildReworkBus(
     normalizedRuns,
     nodes,
@@ -356,10 +357,7 @@ export function deriveKineticCircuitModel(params: {
 
   const conduits: KineticConduitSpec[] = [];
   const hasActiveDownstream = (ids: StageId[]) =>
-    ids.some((id) => {
-      const c = nodes[id]?.cls;
-      return c && c !== "todo";
-    });
+    ids.some((id) => (nodes[id]?.cls ?? "todo") !== "todo");
 
   if (isParallelVerify && forkPair) {
     for (let i = 0; i < preForkStages.length - 1; i += 1) {
@@ -374,15 +372,13 @@ export function deriveKineticCircuitModel(params: {
       );
       conduits.push({ id: `${from}__${to}`, from, to, kind: "linear", state, tone });
     }
-
     const forkAnchor = preForkStages[preForkStages.length - 1];
     if (forkAnchor) {
       for (const branch of forkPair) {
-        const bCls = nodes[branch]?.cls;
         const kind: ConduitRouteKind = branch === "accept" ? "fork_up" : "fork_down";
         const { state, tone } = deriveLinearConduitState(
           nodes[forkAnchor]?.cls,
-          bCls,
+          nodes[branch]?.cls,
           hasActiveDownstream(postForkStages),
         );
         conduits.push({
@@ -395,7 +391,6 @@ export function deriveKineticCircuitModel(params: {
         });
       }
     }
-
     const postHead = postForkStages[0];
     const postActive = postHead ? nodes[postHead]?.cls !== "todo" : false;
     for (const branch of forkPair) {
@@ -406,7 +401,6 @@ export function deriveKineticCircuitModel(params: {
       let tone: ConduitTone = "teal";
       if (syncGate.cls === "done" || postActive) {
         state = "done";
-        tone = "teal";
       } else if (
         bCls === "done" &&
         (nodes[other]?.cls === "live" ||
@@ -414,22 +408,18 @@ export function deriveKineticCircuitModel(params: {
           nodes[postHead ?? ""]?.cls === "live")
       ) {
         state = "active";
-        tone = "copper";
       } else if (bCls === "done") {
         state = "done";
-        tone = "teal";
       } else if (bCls === "blocked" || bCls === "returned") {
         state = "active";
         tone = "amber";
       }
       conduits.push({ id: `${branch}__sync`, from: branch, to: "sync", kind, state, tone });
     }
-
     if (postHead) {
-      const headCls = nodes[postHead]?.cls;
       const { state, tone } = deriveLinearConduitState(
         syncGate.cls === "done" ? "done" : syncGate.cls === "blocked" ? "blocked" : "todo",
-        headCls,
+        nodes[postHead]?.cls,
         hasActiveDownstream(postForkStages.slice(1)),
       );
       conduits.push({
@@ -441,7 +431,6 @@ export function deriveKineticCircuitModel(params: {
         tone,
       });
     }
-
     for (let i = 0; i < postForkStages.length - 1; i += 1) {
       const from = postForkStages[i]!;
       const to = postForkStages[i + 1]!;
@@ -496,7 +485,7 @@ export function deriveKineticCircuitModel(params: {
       id: "rw-bus",
       from: reworkBus.sourceId,
       to: reworkBus.targetId,
-      kind: "rework_bus",
+      kind: isParallelVerify && reworkBus.sourceId === "accept" ? "rework_bus_upper" : "rework_bus",
       state: reworkBus.active ? "active" : reworkBus.hasHistory ? "done" : "idle",
       tone: reworkBus.active ? "crimson" : "teal",
     });
@@ -514,61 +503,36 @@ export function deriveKineticCircuitModel(params: {
     spotlightNodeIds.push({ id: "advise", tone: "amber" });
   }
 
-  const liveNode = pipelineStages.map((s) => nodes[s]).find((n) => n?.cls === "live");
-  const blockedNode = pipelineStages.map((s) => nodes[s]).find((n) => n?.cls === "blocked");
-  const lastRun = normalizedRuns[normalizedRuns.length - 1];
-  const lastSteps = lastRun ? extractLiveBurnSteps(lastRun.raw.events) : [];
-  const latestTickerText =
-    advisor.cls === "live"
-      ? advisor.stepText
-      : (lastSteps.length > 0 ? lastSteps[lastSteps.length - 1]!.label : "") ||
-        liveNode?.stepText ||
-        blockedNode?.stepText ||
-        lastRun?.outLabel ||
-        "等待进入下一阶段";
+  const narrative = deriveKineticNarratives({
+    pipelineStages,
+    nodes,
+    advisor,
+    reworkBus,
+    normalizedRuns,
+    detail,
+    isParallelVerify,
+    taskRate,
+  });
 
-  const fallbackStage = detail.state.stage ?? blockedNode?.id ?? lastRun?.stage ?? "intake";
-  let headline = `${stageMeta(fallbackStage).label} · 就绪`;
-  let tickerBadge = stageMeta(fallbackStage).label;
-  let tickerTone: "live" | "blocked" | "done" | "returned" | "idle" = "idle";
-
-  if (advisor.cls === "live") {
-    headline = "技术顾问会诊中 · 正在定位阻塞并拟定建议";
-    tickerBadge = "AD 顾问旁路";
-    tickerTone = "blocked";
-  } else if (blockedNode || detail.state.status === "waiting") {
-    headline = `等待人工裁定 · ${blockedNode?.label ?? stageMeta(fallbackStage).label}`;
-    tickerBadge = blockedNode?.label ?? stageMeta(fallbackStage).label;
-    tickerTone = "blocked";
-  } else if (liveNode) {
-    headline = reworkBus.active
-      ? `第 ${reworkBus.rounds} 轮打回修复中 · 当前 ${liveNode.label}`
-      : `实时推进中 · ${liveNode.label}`;
-    tickerBadge = liveNode.label;
-    tickerTone = "live";
-  } else if (detail.state.status === "done") {
-    headline = "闭环流水线已交付完成";
-    tickerBadge = "已交付";
-    tickerTone = "done";
-  } else if (detail.state.status === "cancelled") {
-    headline = "流水线已取消";
-    tickerBadge = "已取消";
-    tickerTone = "returned";
-  } else if (detail.state.status === "external") {
-    headline = `等待外部条件 · ${stageMeta(fallbackStage).label}`;
-    tickerBadge = "外部等待";
-    tickerTone = "idle";
-  } else if (detail.state.status === "paused") {
-    headline = "流水线已人工暂停";
-    tickerBadge = "已暂停";
-    tickerTone = "idle";
-  } else if (lastRun?.visualState === "returned") {
-    headline = `已打回 · ${stageMeta(lastRun.stage).label}`;
-    tickerBadge = stageMeta(lastRun.stage).label;
-    tickerTone = "returned";
-  }
-
-  const rateText = taskRate >= 1 ? `${Math.round(taskRate)} tok/s` : "待机";
+  const stageTrack = (st: StageId) => {
+    if (st === "implement") return "minmax(150px, 1.18fr)";
+    if (st === "plan") return "minmax(142px, 1.12fr)";
+    if (st === "deliver") return "minmax(122px, 0.96fr)";
+    return "minmax(132px, 1.04fr)";
+  };
+  const colDefs = isParallelVerify
+    ? [
+        ...preForkStages.map(stageTrack),
+        "minmax(162px, 1.28fr)",
+        "92px",
+        ...postForkStages.map(stageTrack),
+      ]
+    : linearStages.map(stageTrack);
+  const totalCols = Math.max(1, colDefs.length);
+  const implIdxRaw = isParallelVerify
+    ? preForkStages.indexOf("implement")
+    : linearStages.indexOf("implement");
+  const advColStart = implIdxRaw >= 0 ? implIdxRaw + 1 : 1;
 
   return {
     isParallelVerify,
@@ -576,18 +540,16 @@ export function deriveKineticCircuitModel(params: {
     forkPair,
     postForkStages,
     linearStages,
+    gridTemplateColumns: colDefs.join(" "),
+    advColStart,
+    redlineColStart: Math.min(totalCols, advColStart + 2),
+    hasRightRedlineSlot: totalCols >= advColStart + 3,
     nodes,
     advisor,
     syncGate,
     reworkBus,
     conduits,
     spotlightNodeIds,
-    headline,
-    dockTicker: {
-      badge: tickerBadge,
-      text: latestTickerText,
-      tone: tickerTone,
-      rateText,
-    },
+    ...narrative,
   };
 }

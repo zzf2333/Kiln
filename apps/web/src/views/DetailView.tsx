@@ -708,21 +708,26 @@ export function DetailView() {
             }}
           />
 
-          <details className="kinetic-detail-drawer" data-detail-drawer="true" open={detailsOpen}>
-            <summary
-              className="kinetic-drawer-summary"
-              onClick={(e) => {
-                e.preventDefault();
-                setDrawerState({ taskId, open: !detailsOpen });
-              }}
-            >
-              <span>
-                {detailsOpen
-                  ? "收起完整技术台账与验收文档"
-                  : "查看完整技术台账、实时终端流与验收文档"}
+          <section
+            className="kinetic-detail-drawer"
+            data-detail-drawer="true"
+            data-open={detailsOpen ? "true" : "false"}
+            aria-label="展开节点明细"
+          >
+            <div className="kinetic-drawer-head">
+              <span className="kinetic-drawer-title mono">
+                {selectedRun
+                  ? `聚焦节点：#${selectedIdx + 1} ${stageMeta(selectedRun.stage).label}`
+                  : "任务技术台账与验收文档"}
               </span>
-              <span className="ledger-fold-chevron mono">{detailsOpen ? "▴" : "▾"}</span>
-            </summary>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setDrawerState({ taskId, open: false })}
+              >
+                收起明细
+              </button>
+            </div>
 
             <main className="detail-main-stage" aria-label="步骤台账工作台">
               <div className="detail-stage-sheet">
@@ -880,7 +885,7 @@ export function DetailView() {
                 />
               </div>
             </main>
-          </details>
+          </section>
         </div>
 
         <ScriptDrawer spaceId={card.space} taskId={card.id} scripts={spaceScripts} />

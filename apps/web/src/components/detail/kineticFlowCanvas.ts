@@ -141,17 +141,16 @@ function buildRoutePoints(
   if (kind === "merge_up" || kind === "merge_down") {
     const a = { x: from.right, y: from.cy };
     const b = { x: to.left, y: to.cy };
-    const mx = a.x + (b.x - a.x) * 0.54;
+    const mx = Math.max(a.x + 8, b.x - 7);
     return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b];
   }
   if (kind === "adv_up") {
-    // Route from implement top port into advise left (or bottom if directly overhead)
-    if (to.left >= from.cx + 10) {
+    if (to.left >= from.cx + 8) {
       const a = { x: from.cx, y: from.top };
       const b = { x: to.left, y: to.cy };
       return [a, { x: a.x, y: b.y }, b];
     }
-    const portX = Math.max(from.left + 16, Math.min(from.right - 16, from.cx - 22));
+    const portX = Math.max(from.left + 16, Math.min(from.right - 16, from.cx - 18));
     const targetX = Math.max(to.left + 18, Math.min(to.right - 18, portX));
     const a = { x: portX, y: from.top };
     const b = { x: targetX, y: to.bottom };
@@ -160,16 +159,27 @@ function buildRoutePoints(
   }
   if (kind === "adv_down") {
     const entryX = Math.max(to.left + 16, Math.min(to.right - 16, to.cx + 22));
-    if (to.left >= from.right - 8) {
-      const a = { x: from.right, y: from.cy };
-      const b = { x: entryX, y: to.top };
-      return [a, { x: b.x, y: a.y }, b];
-    }
-    const exitX = Math.max(from.left + 18, Math.min(from.right - 18, entryX));
-    const a = { x: exitX, y: from.bottom };
+    const a = { x: from.cx, y: from.bottom };
     const b = { x: entryX, y: to.top };
     const my = a.y + (b.y - a.y) * 0.52;
     return [a, { x: a.x, y: my }, { x: b.x, y: my }, b];
+  }
+  if (kind === "rework_bus_upper") {
+    const rev = boxes.review;
+    const sync = boxes.sync;
+    const maxRight = Math.max(from.right, rev?.right ?? from.right);
+    const alleyY = rev ? (from.bottom + rev.top) / 2 : from.bottom + 8;
+    const gutterX = sync ? maxRight + (sync.left - maxRight) * 0.44 : maxRight + 12;
+    const maxBottom = Math.max(from.bottom, to.bottom, rev?.bottom ?? 0);
+    const busY = Math.min(stageH - 18, maxBottom + 24);
+    return [
+      { x: from.cx, y: from.bottom },
+      { x: from.cx, y: alleyY },
+      { x: gutterX, y: alleyY },
+      { x: gutterX, y: busY },
+      { x: to.cx, y: busY },
+      { x: to.cx, y: to.bottom },
+    ];
   }
   if (kind === "rework_bus") {
     const maxBottom = Math.max(from.bottom, to.bottom, boxes.review?.bottom ?? 0);
@@ -211,6 +221,7 @@ export function useKineticFlowCanvas(params: {
   });
 
   const redrawRef = useRef<() => void>(() => {});
+  const syncGeomRef = useRef<() => void>(() => {});
   const themeCacheRef = useRef<{ key: string; vars: Record<string, string> }>({
     key: "",
     vars: {},
@@ -265,19 +276,44 @@ export function useKineticFlowCanvas(params: {
       }
 
       geomRef.current = { tracks: nextTracks, spotlights: nextSpots };
+
+      const trackById = new Map(nextTracks.map((t) => [t.id, t]));
+      const keptComets: EnergyComet[] = [];
+      const seenActive = new Set<string>();
+      for (const c of animRef.current.comets) {
+        const refreshed = trackById.get(c.track.id);
+        if (refreshed && refreshed.state === "active") {
+          keptComets.push({ ...c, track: refreshed });
+          seenActive.add(refreshed.id);
+        }
+      }
+      if (!animRef.current.reduced) {
+        const seedSpeed =
+          210 * Math.max(0.55, Math.min(2.2, Math.max(animRef.current.rate, 110) / 150));
+        for (const tr of nextTracks) {
+          if (tr.state === "active" && !seenActive.has(tr.id)) {
+            keptComets.push({ track: tr, t: 0.24, speedPx: seedSpeed });
+            keptComets.push({ track: tr, t: 0.72, speedPx: seedSpeed });
+          }
+        }
+      }
+      animRef.current.comets = keptComets;
       redrawRef.current();
     };
 
+    syncGeomRef.current = syncGeometry;
     syncGeometry();
+  }, [model, stageRef]);
 
+  useEffect(() => {
     const stage = stageRef.current;
     if (!stage || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      syncGeometry();
+      syncGeomRef.current();
     });
     ro.observe(stage);
     return () => ro.disconnect();
-  }, [model, stageRef]);
+  }, [stageRef]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -510,7 +546,7 @@ export function useKineticFlowCanvas(params: {
 
     const triggerDrawOrStart = () => {
       if (cancelled) return;
-      drawFrame(0.016);
+      drawFrame(rafId ? 0 : 0.016);
       if (!rafId && hasMotionWork()) {
         lastTs = 0;
         rafId = requestAnimationFrame(loop);
