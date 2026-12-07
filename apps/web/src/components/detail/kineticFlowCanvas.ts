@@ -1,0 +1,542 @@
+import { useEffect, useRef, type RefObject } from "react";
+import type { ConduitTone, KineticCircuitModel } from "./kineticFlowModel";
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+interface NodeBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+}
+
+interface TrackGeom {
+  id: string;
+  pts: Point[];
+  len: number;
+  state: "idle" | "done" | "active";
+  tone: ConduitTone;
+}
+
+interface SpotlightGeom {
+  box: NodeBox;
+  tone: "copper" | "amber" | "teal";
+}
+
+interface EnergyComet {
+  track: TrackGeom;
+  t: number;
+  speedPx: number;
+}
+
+interface ImpactRipple {
+  x: number;
+  y: number;
+  tone: ConduitTone;
+  life: number;
+}
+
+function cssVar(name: string): string {
+  if (typeof window === "undefined" || typeof getComputedStyle !== "function") return "";
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function measureNodeBox(el: Element, stageRect: DOMRect): NodeBox {
+  const r = el.getBoundingClientRect();
+  const left = r.left - stageRect.left;
+  const top = r.top - stageRect.top;
+  return {
+    left,
+    right: left + r.width,
+    top,
+    bottom: top + r.height,
+    cx: left + r.width / 2,
+    cy: top + r.height / 2,
+    w: r.width,
+    h: r.height,
+  };
+}
+
+function polyLength(pts: Point[]): number {
+  let total = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    total += Math.hypot(pts[i]!.x - pts[i - 1]!.x, pts[i]!.y - pts[i - 1]!.y);
+  }
+  return Math.max(1, total);
+}
+
+function samplePoly(pts: Point[], u: number): Point {
+  const clamped = Math.max(0, Math.min(1, u));
+  const total = polyLength(pts);
+  let target = clamped * total;
+  for (let i = 1; i < pts.length; i += 1) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    const seg = Math.hypot(b.x - a.x, b.y - a.y);
+    if (target <= seg || i === pts.length - 1) {
+      const k = seg > 0 ? target / seg : 0;
+      return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+    }
+    target -= seg;
+  }
+  return pts[pts.length - 1]!;
+}
+
+function traceRounded(ctx: CanvasRenderingContext2D, pts: Point[], radius: number): void {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0]!.x, pts[0]!.y);
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const prev = pts[i - 1]!;
+    const cur = pts[i]!;
+    const next = pts[i + 1]!;
+    const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    const d2 = Math.hypot(next.x - cur.x, next.y - cur.y);
+    if (d1 < 0.5 || d2 < 0.5) {
+      ctx.lineTo(cur.x, cur.y);
+      continue;
+    }
+    const r = Math.min(radius, d1 * 0.45, d2 * 0.45);
+    const ax = cur.x - ((cur.x - prev.x) / d1) * r;
+    const ay = cur.y - ((cur.y - prev.y) / d1) * r;
+    const bx = cur.x + ((next.x - cur.x) / d2) * r;
+    const by = cur.y + ((next.y - cur.y) / d2) * r;
+    ctx.lineTo(ax, ay);
+    ctx.quadraticCurveTo(cur.x, cur.y, bx, by);
+  }
+  const last = pts[pts.length - 1]!;
+  ctx.lineTo(last.x, last.y);
+}
+
+function buildRoutePoints(
+  boxes: Record<string, NodeBox>,
+  kind: KineticCircuitModel["conduits"][number]["kind"],
+  fromId: string,
+  toId: string,
+  stageH: number,
+): Point[] | null {
+  const from = boxes[fromId];
+  const to = boxes[toId];
+  if (!from || !to) return null;
+
+  if (kind === "linear") {
+    return [
+      { x: from.right, y: from.cy },
+      { x: to.left, y: to.cy },
+    ];
+  }
+  if (kind === "fork_up" || kind === "fork_down") {
+    const a = { x: from.right, y: from.cy };
+    const b = { x: to.left, y: to.cy };
+    const mx = a.x + (b.x - a.x) * 0.46;
+    return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b];
+  }
+  if (kind === "merge_up" || kind === "merge_down") {
+    const a = { x: from.right, y: from.cy };
+    const b = { x: to.left, y: to.cy };
+    const mx = a.x + (b.x - a.x) * 0.54;
+    return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b];
+  }
+  if (kind === "adv_up") {
+    // Route from implement top port into advise left (or bottom if directly overhead)
+    if (to.left >= from.cx + 10) {
+      const a = { x: from.cx, y: from.top };
+      const b = { x: to.left, y: to.cy };
+      return [a, { x: a.x, y: b.y }, b];
+    }
+    const portX = Math.max(from.left + 16, Math.min(from.right - 16, from.cx - 22));
+    const targetX = Math.max(to.left + 18, Math.min(to.right - 18, portX));
+    const a = { x: portX, y: from.top };
+    const b = { x: targetX, y: to.bottom };
+    const my = a.y + (b.y - a.y) * 0.5;
+    return [a, { x: a.x, y: my }, { x: b.x, y: my }, b];
+  }
+  if (kind === "adv_down") {
+    const entryX = Math.max(to.left + 16, Math.min(to.right - 16, to.cx + 22));
+    if (to.left >= from.right - 8) {
+      const a = { x: from.right, y: from.cy };
+      const b = { x: entryX, y: to.top };
+      return [a, { x: b.x, y: a.y }, b];
+    }
+    const exitX = Math.max(from.left + 18, Math.min(from.right - 18, entryX));
+    const a = { x: exitX, y: from.bottom };
+    const b = { x: entryX, y: to.top };
+    const my = a.y + (b.y - a.y) * 0.52;
+    return [a, { x: a.x, y: my }, { x: b.x, y: my }, b];
+  }
+  if (kind === "rework_bus") {
+    const maxBottom = Math.max(from.bottom, to.bottom, boxes.review?.bottom ?? 0);
+    const busY = Math.min(stageH - 18, maxBottom + 24);
+    return [
+      { x: from.cx, y: from.bottom },
+      { x: from.cx, y: busY },
+      { x: to.cx, y: busY },
+      { x: to.cx, y: to.bottom },
+    ];
+  }
+  return null;
+}
+
+export function useKineticFlowCanvas(params: {
+  canvasRef: RefObject<HTMLCanvasElement | null>;
+  stageRef: RefObject<HTMLDivElement | null>;
+  model: KineticCircuitModel;
+  taskRate: number;
+  reducedMotion: boolean;
+}): void {
+  const { canvasRef, stageRef, model, taskRate, reducedMotion } = params;
+  const geomRef = useRef<{ tracks: TrackGeom[]; spotlights: SpotlightGeom[] }>({
+    tracks: [],
+    spotlights: [],
+  });
+  const animRef = useRef<{
+    comets: EnergyComet[];
+    ripples: ImpactRipple[];
+    emitAcc: number;
+    rate: number;
+    reduced: boolean;
+  }>({
+    comets: [],
+    ripples: [],
+    emitAcc: 0.42,
+    rate: taskRate,
+    reduced: reducedMotion,
+  });
+
+  const redrawRef = useRef<() => void>(() => {});
+  const themeCacheRef = useRef<{ key: string; vars: Record<string, string> }>({
+    key: "",
+    vars: {},
+  });
+
+  const getCachedVar = (name: string): string => {
+    const root = typeof document !== "undefined" ? document.documentElement : null;
+    const key = root
+      ? `${root.getAttribute("data-theme") ?? ""}|${typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: light)").matches : ""}`
+      : "";
+    if (themeCacheRef.current.key !== key) {
+      themeCacheRef.current = { key, vars: {} };
+    }
+    if (!(name in themeCacheRef.current.vars)) {
+      themeCacheRef.current.vars[name] = cssVar(name);
+    }
+    return themeCacheRef.current.vars[name]!;
+  };
+
+  animRef.current.rate = taskRate;
+  animRef.current.reduced = reducedMotion;
+
+  useEffect(() => {
+    const syncGeometry = () => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const stageRect = stage.getBoundingClientRect();
+      const stageH = Math.max(1, stage.clientHeight || stageRect.height || 1);
+      const boxes: Record<string, NodeBox> = {};
+      stage.querySelectorAll("[data-kinetic-id]").forEach((el) => {
+        const id = el.getAttribute("data-kinetic-id");
+        if (id) boxes[id] = measureNodeBox(el, stageRect);
+      });
+
+      const nextTracks: TrackGeom[] = [];
+      for (const spec of model.conduits) {
+        const pts = buildRoutePoints(boxes, spec.kind, spec.from, spec.to, stageH);
+        if (!pts) continue;
+        nextTracks.push({
+          id: spec.id,
+          pts,
+          len: polyLength(pts),
+          state: spec.state,
+          tone: spec.tone,
+        });
+      }
+
+      const nextSpots: SpotlightGeom[] = [];
+      for (const sp of model.spotlightNodeIds) {
+        const box = boxes[sp.id];
+        if (box) nextSpots.push({ box, tone: sp.tone });
+      }
+
+      geomRef.current = { tracks: nextTracks, spotlights: nextSpots };
+      redrawRef.current();
+    };
+
+    syncGeometry();
+
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      syncGeometry();
+    });
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [model, stageRef]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
+
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext("2d");
+    } catch {
+      ctx = null;
+    }
+    if (!ctx) return;
+
+    let rafId = 0;
+    let lastTs = 0;
+    let cancelled = false;
+
+    const paletteOf = (tone: ConduitTone) => {
+      if (tone === "teal") {
+        return {
+          wire: getCachedVar("--wire-done") || "currentColor",
+          head: getCachedVar("--comet-teal-head") || "currentColor",
+          tail: getCachedVar("--comet-teal-tail") || "transparent",
+          glow: getCachedVar("--comet-teal-glow") || "transparent",
+        };
+      }
+      if (tone === "amber") {
+        return {
+          wire: getCachedVar("--wire-amber") || "currentColor",
+          head: getCachedVar("--comet-amber-head") || "currentColor",
+          tail: getCachedVar("--comet-amber-tail") || "transparent",
+          glow: getCachedVar("--comet-amber-glow") || "transparent",
+        };
+      }
+      if (tone === "crimson") {
+        return {
+          wire: getCachedVar("--wire-crimson") || "currentColor",
+          head: getCachedVar("--comet-crimson-head") || "currentColor",
+          tail: getCachedVar("--comet-crimson-tail") || "transparent",
+          glow: getCachedVar("--comet-crimson-glow") || "transparent",
+        };
+      }
+      return {
+        wire: getCachedVar("--wire-copper") || "currentColor",
+        head: getCachedVar("--comet-copper-head") || "currentColor",
+        tail: getCachedVar("--comet-copper-tail") || "transparent",
+        glow: getCachedVar("--comet-copper-glow") || "transparent",
+      };
+    };
+
+    const drawFrame = (dt: number) => {
+      const stageEl = stageRef.current;
+      const canvasEl = canvasRef.current;
+      if (!stageEl || !canvasEl || !ctx) return;
+
+      const stageRect = stageEl.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = Math.max(1, stageEl.clientWidth || stageRect.width || 1);
+      const h = Math.max(1, stageEl.clientHeight || stageRect.height || 1);
+      const pxW = Math.floor(w * dpr);
+      const pxH = Math.floor(h * dpr);
+      if (canvasEl.width !== pxW || canvasEl.height !== pxH) {
+        canvasEl.width = pxW;
+        canvasEl.height = pxH;
+      }
+
+      const { tracks, spotlights } = geomRef.current;
+      const anim = animRef.current;
+      const effectiveRate = Math.max(anim.rate, 110);
+      const rateMult = Math.max(0.55, Math.min(2.2, effectiveRate / 150));
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+
+      const spotClear = getCachedVar("--spot-clear") || "transparent";
+      for (const sp of spotlights) {
+        const spotColor = getCachedVar(`--spot-${sp.tone}`);
+        if (!spotColor) continue;
+        const r = Math.max(sp.box.w, sp.box.h) * 0.95;
+        const g = ctx.createRadialGradient(sp.box.cx, sp.box.cy, 8, sp.box.cx, sp.box.cy, r);
+        g.addColorStop(0, spotColor);
+        g.addColorStop(1, spotClear);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(sp.box.cx, sp.box.cy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const trackBed = getCachedVar("--track-bed");
+      if (!trackBed) {
+        ctx.restore();
+        return;
+      }
+      const trackEdge = getCachedVar("--track-edge") || trackBed;
+      const wireIdle = getCachedVar("--wire-idle") || trackEdge;
+      const wireDone = getCachedVar("--wire-done") || wireIdle;
+
+      for (const tr of tracks) {
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        traceRounded(ctx, tr.pts, 12);
+        ctx.strokeStyle = trackBed;
+        ctx.lineWidth = tr.state === "idle" ? 4.5 : 6;
+        ctx.stroke();
+
+        ctx.strokeStyle = trackEdge;
+        ctx.lineWidth = tr.state === "idle" ? 2 : 3.2;
+        ctx.stroke();
+
+        const pal = paletteOf(tr.tone);
+        if (tr.state === "idle") {
+          ctx.strokeStyle = wireIdle;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 5]);
+          ctx.stroke();
+        } else if (tr.state === "done") {
+          ctx.strokeStyle = wireDone;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = pal.wire;
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      if (anim.reduced) {
+        anim.comets = [];
+        anim.ripples = [];
+        ctx.restore();
+        return;
+      }
+
+      anim.emitAcc += dt * rateMult;
+      if (anim.emitAcc >= 0.42) {
+        anim.emitAcc = 0;
+        for (const tr of tracks) {
+          if (tr.state === "active") {
+            anim.comets.push({ track: tr, t: 0, speedPx: 210 * rateMult });
+          }
+        }
+      }
+
+      const nextComets: EnergyComet[] = [];
+      for (const c of anim.comets) {
+        c.t += (c.speedPx * dt) / c.track.len;
+        if (c.t >= 1) {
+          const endPt = c.track.pts[c.track.pts.length - 1]!;
+          anim.ripples.push({ x: endPt.x, y: endPt.y, tone: c.track.tone, life: 1 });
+          continue;
+        }
+        const pal = paletteOf(c.track.tone);
+        const tailSpan = 0.28;
+        const segs = 12;
+        ctx.save();
+        ctx.lineCap = "round";
+        for (let i = 0; i < segs; i += 1) {
+          const u0 = Math.max(0, c.t - tailSpan * ((i + 1) / segs));
+          const u1 = Math.max(0, c.t - tailSpan * (i / segs));
+          const p0 = samplePoly(c.track.pts, u0);
+          const p1 = samplePoly(c.track.pts, u1);
+          ctx.globalAlpha = (1 - i / segs) * 0.92;
+          ctx.strokeStyle = pal.head;
+          ctx.lineWidth = 3.4 * (1 - (i / segs) * 0.65);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        }
+        const head = samplePoly(c.track.pts, c.t);
+        const hg = ctx.createRadialGradient(head.x, head.y, 0, head.x, head.y, 9);
+        hg.addColorStop(0, pal.head);
+        hg.addColorStop(0.45, pal.glow);
+        hg.addColorStop(1, pal.tail);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = hg;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        nextComets.push(c);
+      }
+      anim.comets = nextComets;
+
+      const nextRipples: ImpactRipple[] = [];
+      for (const rp of anim.ripples) {
+        rp.life -= dt * 1.9;
+        if (rp.life <= 0) continue;
+        const pal = paletteOf(rp.tone);
+        const rad = 4 + (1 - rp.life) * 16;
+        ctx.save();
+        ctx.globalAlpha = rp.life * 0.78;
+        ctx.strokeStyle = pal.head;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, rad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        nextRipples.push(rp);
+      }
+      anim.ripples = nextRipples;
+
+      ctx.restore();
+    };
+
+    const hasMotionWork = () => {
+      if (animRef.current.reduced) return false;
+      const hasActiveTrack = geomRef.current.tracks.some((t) => t.state === "active");
+      return (
+        hasActiveTrack || animRef.current.comets.length > 0 || animRef.current.ripples.length > 0
+      );
+    };
+
+    const loop = (ts: number) => {
+      if (cancelled) return;
+      const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+      lastTs = ts;
+      drawFrame(dt);
+      if (hasMotionWork()) {
+        rafId = requestAnimationFrame(loop);
+      } else {
+        rafId = 0;
+        lastTs = 0;
+      }
+    };
+
+    const triggerDrawOrStart = () => {
+      if (cancelled) return;
+      drawFrame(0.016);
+      if (!rafId && hasMotionWork()) {
+        lastTs = 0;
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+
+    redrawRef.current = triggerDrawOrStart;
+    triggerDrawOrStart();
+
+    const mo =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            themeCacheRef.current.key = "";
+            triggerDrawOrStart();
+          })
+        : null;
+    mo?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
+    return () => {
+      cancelled = true;
+      redrawRef.current = () => {};
+      mo?.disconnect();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [canvasRef, stageRef, reducedMotion]);
+}

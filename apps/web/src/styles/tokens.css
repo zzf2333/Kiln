@@ -64,10 +64,14 @@
   /* 语义色 */
   --ask: #d6a346;
   --ask-soft: rgba(214, 163, 70, 0.13);
+  --ask-line: rgba(214, 163, 70, 0.44);
+  --ask-fg: #e7be6f;
   --bad: #e06a5f;
   --bad-soft: rgba(224, 106, 95, 0.13);
+  --bad-line: rgba(224, 106, 95, 0.44);
   --ok: #4bb3a4;
   --ok-soft: rgba(75, 179, 164, 0.13);
+  --ok-line: rgba(75, 179, 164, 0.42);
   --live-fg: var(--acc-2);
   --ok-fg: #6ac7b9;
   --bad-fg: #eb857b;
@@ -130,6 +134,34 @@
   --bar-h: 52px;
   --status-h: 32px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Kinetic CAD Blueprint Grid & 2D Canvas Conduits (Dark) */
+  --grid-minor: rgba(255, 255, 255, 0.03);
+  --grid-major: rgba(255, 255, 255, 0.06);
+  --track-bed: rgba(9, 10, 13, 0.92);
+  --track-edge: rgba(255, 255, 255, 0.1);
+  --wire-idle: rgba(255, 255, 255, 0.14);
+  --wire-done: rgba(75, 179, 164, 0.72);
+  --wire-copper: rgba(227, 167, 118, 0.86);
+  --wire-amber: rgba(236, 198, 120, 0.88);
+  --wire-crimson: rgba(241, 144, 135, 0.9);
+  --comet-copper-head: rgba(255, 242, 210, 1);
+  --comet-copper-tail: rgba(212, 132, 74, 0);
+  --comet-copper-glow: rgba(218, 142, 86, 0.45);
+  --comet-teal-head: rgba(216, 253, 246, 1);
+  --comet-teal-tail: rgba(75, 179, 164, 0);
+  --comet-teal-glow: rgba(75, 179, 164, 0.4);
+  --comet-amber-head: rgba(254, 243, 199, 1);
+  --comet-amber-tail: rgba(214, 163, 70, 0);
+  --comet-amber-glow: rgba(214, 163, 70, 0.45);
+  --comet-crimson-head: rgba(254, 226, 226, 1);
+  --comet-crimson-tail: rgba(224, 106, 95, 0);
+  --comet-crimson-glow: rgba(224, 106, 95, 0.48);
+  --spot-copper: rgba(200, 135, 90, 0.24);
+  --spot-amber: rgba(214, 163, 70, 0.22);
+  --spot-teal: rgba(75, 179, 164, 0.18);
+  --spot-clear: rgba(0, 0, 0, 0);
+
   --sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei UI", sans-serif;
@@ -176,10 +208,14 @@
 
   --ask: #a87412;
   --ask-soft: rgba(168, 116, 18, 0.1);
+  --ask-line: rgba(168, 116, 18, 0.4);
+  --ask-fg: #8c5f0d;
   --bad: #c9443a;
   --bad-soft: rgba(201, 68, 58, 0.09);
+  --bad-line: rgba(201, 68, 58, 0.4);
   --ok: #1f8a7c;
   --ok-soft: rgba(31, 138, 124, 0.1);
+  --ok-line: rgba(31, 138, 124, 0.4);
   --live-fg: var(--acc-2);
   --ok-fg: #187266;
   --bad-fg: #b8372e;
@@ -221,6 +257,33 @@
   --scroll-thumb: rgba(16, 19, 26, 0.2);
   --scroll-thumb-hover: rgba(16, 19, 26, 0.36);
   --scroll-thumb-active: rgba(16, 19, 26, 0.5);
+
+  /* Kinetic CAD Blueprint Grid & 2D Canvas Conduits (Light) */
+  --grid-minor: rgba(16, 19, 26, 0.035);
+  --grid-major: rgba(16, 19, 26, 0.07);
+  --track-bed: rgba(214, 219, 228, 0.9);
+  --track-edge: rgba(16, 19, 26, 0.14);
+  --wire-idle: rgba(16, 19, 26, 0.2);
+  --wire-done: rgba(31, 138, 124, 0.78);
+  --wire-copper: rgba(181, 112, 63, 0.88);
+  --wire-amber: rgba(168, 116, 18, 0.88);
+  --wire-crimson: rgba(201, 68, 58, 0.9);
+  --comet-copper-head: rgba(160, 74, 20, 1);
+  --comet-copper-tail: rgba(181, 112, 63, 0);
+  --comet-copper-glow: rgba(181, 112, 63, 0.32);
+  --comet-teal-head: rgba(16, 118, 104, 1);
+  --comet-teal-tail: rgba(31, 138, 124, 0);
+  --comet-teal-glow: rgba(31, 138, 124, 0.28);
+  --comet-amber-head: rgba(148, 92, 8, 1);
+  --comet-amber-tail: rgba(168, 116, 18, 0);
+  --comet-amber-glow: rgba(168, 116, 18, 0.32);
+  --comet-crimson-head: rgba(186, 40, 32, 1);
+  --comet-crimson-tail: rgba(201, 68, 58, 0);
+  --comet-crimson-glow: rgba(201, 68, 58, 0.34);
+  --spot-copper: rgba(181, 112, 63, 0.16);
+  --spot-amber: rgba(168, 116, 18, 0.15);
+  --spot-teal: rgba(31, 138, 124, 0.14);
+  --spot-clear: rgba(255, 255, 255, 0);
 }
 
 @media (prefers-color-scheme: light) {
@@ -263,10 +326,14 @@
 
     --ask: #a87412;
     --ask-soft: rgba(168, 116, 18, 0.1);
+    --ask-line: rgba(168, 116, 18, 0.4);
+    --ask-fg: #8c5f0d;
     --bad: #c9443a;
     --bad-soft: rgba(201, 68, 58, 0.09);
+    --bad-line: rgba(201, 68, 58, 0.4);
     --ok: #1f8a7c;
     --ok-soft: rgba(31, 138, 124, 0.1);
+    --ok-line: rgba(31, 138, 124, 0.4);
     --live-fg: var(--acc-2);
     --ok-fg: #187266;
     --bad-fg: #b8372e;
@@ -308,5 +375,31 @@
     --scroll-thumb: rgba(16, 19, 26, 0.2);
     --scroll-thumb-hover: rgba(16, 19, 26, 0.36);
     --scroll-thumb-active: rgba(16, 19, 26, 0.5);
+
+    --grid-minor: rgba(16, 19, 26, 0.035);
+    --grid-major: rgba(16, 19, 26, 0.07);
+    --track-bed: rgba(214, 219, 228, 0.9);
+    --track-edge: rgba(16, 19, 26, 0.14);
+    --wire-idle: rgba(16, 19, 26, 0.2);
+    --wire-done: rgba(31, 138, 124, 0.78);
+    --wire-copper: rgba(181, 112, 63, 0.88);
+    --wire-amber: rgba(168, 116, 18, 0.88);
+    --wire-crimson: rgba(201, 68, 58, 0.9);
+    --comet-copper-head: rgba(160, 74, 20, 1);
+    --comet-copper-tail: rgba(181, 112, 63, 0);
+    --comet-copper-glow: rgba(181, 112, 63, 0.32);
+    --comet-teal-head: rgba(16, 118, 104, 1);
+    --comet-teal-tail: rgba(31, 138, 124, 0);
+    --comet-teal-glow: rgba(31, 138, 124, 0.28);
+    --comet-amber-head: rgba(148, 92, 8, 1);
+    --comet-amber-tail: rgba(168, 116, 18, 0);
+    --comet-amber-glow: rgba(168, 116, 18, 0.32);
+    --comet-crimson-head: rgba(186, 40, 32, 1);
+    --comet-crimson-tail: rgba(201, 68, 58, 0);
+    --comet-crimson-glow: rgba(201, 68, 58, 0.34);
+    --spot-copper: rgba(181, 112, 63, 0.16);
+    --spot-amber: rgba(168, 116, 18, 0.15);
+    --spot-teal: rgba(31, 138, 124, 0.14);
+    --spot-clear: rgba(255, 255, 255, 0);
   }
 }

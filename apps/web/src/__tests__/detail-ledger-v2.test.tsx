@@ -295,8 +295,8 @@ describe("DetailView V2 Scheme B (narrow-left flow rail + wide precision ledger)
       </StoreContext.Provider>,
     );
 
-    // 1. Scheme B skeleton: narrow-left flow rail + wide main stage
-    expect(container.querySelector('[data-detail-layout="narrow-left-ledger"]')).toBeTruthy();
+    // 1. Centered 2D kinetic flowchart + collapsible detail drawer
+    expect(container.querySelector('[data-detail-layout="kinetic-flow-stage"]')).toBeTruthy();
     const flowRail = screen.getByLabelText("实况执行流程轨");
     const mainStage = screen.getByLabelText("步骤台账工作台");
     expect(flowRail).toBeTruthy();
