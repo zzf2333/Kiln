@@ -82,7 +82,7 @@
   }
   .detail-alerts-band {
     width: 100%;
-    max-width: 1164px;
+    max-width: 1380px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -131,13 +131,14 @@
 
   .detail-main-stage {
     width: 100%;
+    max-width: 1380px;
     min-width: 0;
     overflow: visible;
-    padding: 20px 24px 36px;
+    padding: 4px 0 36px;
     background: var(--bg);
   }
   .detail-stage-sheet {
-    max-width: 1020px;
+    max-width: 1380px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;

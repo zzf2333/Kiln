@@ -63,7 +63,12 @@ function fmtCompactDur(ms: number): string {
 function compactAgentText(run: NormalizedRun | null, stage: StageId): string {
   if (!run?.raw.meta) return IDLE_AGENT_HINT[stage] ?? stage;
   const agent = run.raw.meta.agent.trim();
-  const rawModel = run.raw.meta.model.trim().replace(/-20\d{6}$/, "");
+  const rawModel = run.raw.meta.model
+    .trim()
+    .replace(/-20\d{6}$/, "")
+    .replace(/-orchestrator-neon$/i, "")
+    .replace(/^(gemini-\d+-carbon)-high$/i, "$1")
+    .replace(/^claude-([a-z0-9-]+)-\d{8}$/i, "claude-$1");
   if (!rawModel || rawModel.toLowerCase() === agent.toLowerCase()) return agent;
   const prefix = `${agent.toLowerCase()}-`;
   const shortModel = rawModel.toLowerCase().startsWith(prefix)

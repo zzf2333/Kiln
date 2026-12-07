@@ -5,6 +5,7 @@ import { fmtDurationMs, fmtTime, stageMeta } from "../../state/format";
 import { KilnStepFlameIcon } from "../ChatThinkingCard";
 import { type NormalizedRun, verdictMeta } from "./detailHelpers";
 import { useKineticFlowCanvas } from "./kineticFlowCanvas";
+import { CheckMarkSvg, EqBars, OrbitRingSvg, ReturnMarkSvg } from "./kineticFlowIcons";
 import { deriveKineticCircuitModel, type KineticStageNode } from "./kineticFlowModel";
 
 export interface DetailFlowRailProps {
@@ -17,6 +18,10 @@ export interface DetailFlowRailProps {
   detailsOpen: boolean;
   onToggleDetails: () => void;
   onSelectRun: (idx: number) => void;
+  activeStageId?: StageId | null;
+  clickableStageIds?: ReadonlySet<StageId>;
+  onSelectStage?: (stageId: StageId, preferredRunIdx?: number) => void;
+  onSelectAdvisor?: (runIdx: number) => void;
 }
 
 function readReducedMotion(): boolean {
@@ -55,84 +60,28 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
-function CheckMarkSvg() {
-  return (
-    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
-      <path
-        d="M2.5 6.2 5 8.7 9.6 3.5"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function ReturnMarkSvg() {
-  return (
-    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
-      <path
-        d="M4 3 1.8 5.2 4 7.4M2 5.2h5.5a2.3 2.3 0 0 1 0 4.6H5.2"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function OrbitRingSvg() {
-  return (
-    <svg className="k-orbit-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle
-        cx="12"
-        cy="12"
-        r="10.2"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeDasharray="20 44"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function EqBars() {
-  return (
-    <span className="k-eq" aria-hidden="true">
-      <i className="k-eq-bar" />
-      <i className="k-eq-bar" />
-      <i className="k-eq-bar" />
-      <i className="k-eq-bar" />
-      <i className="k-eq-bar" />
-      <i className="k-eq-bar" />
-    </span>
-  );
-}
-
 function KineticStageStation(props: {
   node: KineticStageNode;
   isSelected: boolean;
+  clickable: boolean;
   hasInPin: boolean;
   hasOutPin: boolean;
   hasTopPin: boolean;
   hasTopReturnPin: boolean;
   hasBotPin: boolean;
-  onSelectRun: (idx: number) => void;
+  onActivate: () => void;
 }) {
   const {
     node,
     isSelected,
+    clickable,
     hasInPin,
     hasOutPin,
     hasTopPin,
     hasTopReturnPin,
     hasBotPin,
-    onSelectRun,
+    onActivate,
   } = props;
-  const clickable = node.runIdx >= 0;
 
   const badgeInner =
     node.cls === "done" ? (
@@ -145,6 +94,11 @@ function KineticStageStation(props: {
 
   const inner = (
     <>
+      {node.cls === "live" ? (
+        <span className="k-laser-track" aria-hidden="true">
+          <i className="k-laser-bar" />
+        </span>
+      ) : null}
       {hasInPin ? <span className="k-pin in" aria-hidden="true" /> : null}
       {hasOutPin ? <span className="k-pin out" aria-hidden="true" /> : null}
       {hasTopPin ? <span className="k-pin top" aria-hidden="true" /> : null}
@@ -193,8 +147,8 @@ function KineticStageStation(props: {
         data-node-kind={node.isGate ? "gate" : "stage"}
         data-selected={isSelected ? "true" : "false"}
         aria-pressed={isSelected}
-        title={`点击查看「${node.label}」详细执行记录`}
-        onClick={() => onSelectRun(node.runIdx)}
+        title={`点击展开「${node.label}」台账`}
+        onClick={onActivate}
       >
         {inner}
       </button>
@@ -224,6 +178,10 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
     detailsOpen,
     onToggleDetails,
     onSelectRun,
+    activeStageId,
+    clickableStageIds,
+    onSelectStage,
+    onSelectAdvisor,
   } = props;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -279,7 +237,11 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
   const renderStageNode = (st: StageId) => {
     const node = model.nodes[st];
     if (!node) return null;
-    const isSelected = node.runIdx >= 0 && node.runIdx === activeRunIdx;
+    const isSelected =
+      activeStageId !== undefined
+        ? activeStageId === st
+        : node.runIdx >= 0 && node.runIdx === activeRunIdx;
+    const clickable = node.runIdx >= 0 || Boolean(clickableStageIds?.has(st));
     const hasTopPin = st === "implement" && model.advisor.visible;
     const hasBotPin =
       model.reworkBus.visible &&
@@ -290,19 +252,26 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
         key={st}
         node={node}
         isSelected={isSelected}
+        clickable={clickable}
         hasInPin={st !== firstStageId}
         hasOutPin={st !== lastStageId}
         hasTopPin={hasTopPin}
         hasTopReturnPin={hasTopPin}
         hasBotPin={hasBotPin}
-        onSelectRun={onSelectRun}
+        onActivate={() => {
+          if (onSelectStage) {
+            onSelectStage(st, node.runIdx >= 0 ? node.runIdx : undefined);
+          } else if (node.runIdx >= 0) {
+            onSelectRun(node.runIdx);
+          }
+        }}
       />
     );
   };
 
   const advisor = model.advisor;
-  const advisorClickable = advisor.runIdx >= 0;
-  const advisorSelected = advisorClickable && advisor.runIdx === activeRunIdx;
+  const advisorClickable = advisor.runIdx >= 0 || Boolean(onSelectAdvisor);
+  const advisorSelected = advisor.runIdx >= 0 && advisor.runIdx === activeRunIdx;
 
   const advisorCardContent = (
     <>
@@ -314,6 +283,9 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
             {advisor.cls === "live" ? <OrbitRingSvg /> : null}
             <span>{advisor.code}</span>
           </span>
+          {advisor.cls === "live" || advisor.cls === "blocked" ? (
+            <span className="k-adv-radar" aria-hidden="true" />
+          ) : null}
           <span className="k-adv-title">{advisor.label}</span>
         </div>
         <span className="k-adv-sub">{advisor.sub}</span>
@@ -358,6 +330,18 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
                   d={tr.d}
                 />
               ))}
+              {!reducedMotion
+                ? svgTracks
+                    .filter((tr) => tr.state === "active")
+                    .map((tr) => (
+                      <path
+                        key={`${tr.id}-flow`}
+                        className="k-wire-flow"
+                        data-tone={tr.tone}
+                        d={tr.d}
+                      />
+                    ))
+                : null}
             </svg>
             <canvas ref={canvasRef} className="kinetic-canvas" aria-hidden="true" />
 
@@ -373,7 +357,13 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
                         data-status={advisor.cls}
                         data-selected={advisorSelected ? "true" : "false"}
                         aria-pressed={advisorSelected}
-                        onClick={() => onSelectRun(advisor.runIdx)}
+                        onClick={() => {
+                          if (onSelectAdvisor) {
+                            onSelectAdvisor(advisor.runIdx);
+                          } else if (advisor.runIdx >= 0) {
+                            onSelectRun(advisor.runIdx);
+                          }
+                        }}
                       >
                         {advisorCardContent}
                       </button>
@@ -468,7 +458,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
             aria-expanded={detailsOpen}
             onClick={onToggleDetails}
           >
-            {detailsOpen ? "收起详情台账" : "展开查看执行记录与证据"}
+            {detailsOpen ? "收起时间轴" : "展开轮次时间轴"}
           </button>
         </footer>
 

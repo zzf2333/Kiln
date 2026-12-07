@@ -1,7 +1,7 @@
 @layer view {
   .detail-flow-rail.kinetic-flow-rail {
     width: 100%;
-    max-width: 1164px;
+    max-width: 1380px;
     margin: 0 auto;
     min-width: 0;
   }
@@ -149,6 +149,27 @@
     stroke-width: 2;
     stroke-linecap: round;
   }
+  .k-wire-flow {
+    fill: none;
+    stroke-width: 2.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 7 15;
+    opacity: 0.78;
+    animation: kiln-wire-flow 1.05s linear infinite;
+  }
+  .k-wire-flow[data-tone="copper"] {
+    stroke: var(--acc-2);
+  }
+  .k-wire-flow[data-tone="amber"] {
+    stroke: var(--ask-fg);
+  }
+  .k-wire-flow[data-tone="crimson"] {
+    stroke: var(--bad-fg);
+  }
+  .k-wire-flow[data-tone="teal"] {
+    stroke: var(--ok-fg);
+  }
 
   .k-row-top {
     position: relative;
@@ -228,6 +249,43 @@
   .kinetic-advisor-node[data-selected="true"] {
     box-shadow: 0 0 0 1.5px var(--acc-line);
   }
+  .k-adv-radar {
+    position: relative;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--ask);
+    flex-shrink: 0;
+  }
+  .k-adv-radar::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 999px;
+    border: 1.5px solid var(--ask-fg);
+    animation: kiln-adv-radar 1.6s ease-out infinite;
+  }
+
+  .k-laser-track {
+    position: absolute;
+    top: 0;
+    left: 6px;
+    right: 6px;
+    height: 2px;
+    overflow: hidden;
+    border-radius: 2px;
+    pointer-events: none;
+  }
+  .k-laser-bar {
+    position: absolute;
+    top: 0;
+    left: -45%;
+    width: 45%;
+    height: 100%;
+    background: var(--laser-grad);
+    animation: kiln-laser-sweep 1.8s ease-in-out infinite;
+  }
+
   .k-adv-title {
     font-size: 12px;
     font-weight: 600;
@@ -723,14 +781,46 @@
       transform: scaleY(1);
     }
   }
+  @keyframes kiln-wire-flow {
+    from {
+      stroke-dashoffset: 22;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes kiln-laser-sweep {
+    0% {
+      left: -45%;
+    }
+    100% {
+      left: 110%;
+    }
+  }
+  @keyframes kiln-adv-radar {
+    0% {
+      transform: scale(0.75);
+      opacity: 0.9;
+    }
+    100% {
+      transform: scale(1.9);
+      opacity: 0;
+    }
+  }
 
   :root[data-reduced-motion="true"] .kinetic-flow-card *,
+  :root[data-reduced-motion="true"] .k-wire-flow,
+  :root[data-reduced-motion="true"] .k-laser-bar,
+  :root[data-reduced-motion="true"] .k-adv-radar::after,
   :root[data-reduced-motion="true"] .k-orbit-svg,
   :root[data-reduced-motion="true"] .kinetic-flame-badge .kiln-step-flame-svg {
     animation: none !important;
   }
   @media (prefers-reduced-motion: reduce) {
     .kinetic-flow-card *,
+    .k-wire-flow,
+    .k-laser-bar,
+    .k-adv-radar::after,
     .k-orbit-svg,
     .kinetic-flame-badge .kiln-step-flame-svg {
       animation: none !important;

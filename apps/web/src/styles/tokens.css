@@ -27,9 +27,14 @@
   --bg: #101113;
   --side: #141518;
   --panel: #17181b;
+  --panel-2: #1c1f25;
+  --surface-active: #1b1e24;
+  --surface-well: #13151a;
   --raised: #1f2024;
   --hover: #1b1c20;
   --sunken: #0c0d0f;
+  --bar-track: rgba(255, 255, 255, 0.1);
+  --popover-bg: rgba(20, 22, 27, 0.98);
   --line: rgba(255, 255, 255, 0.06);
   --line-2: rgba(255, 255, 255, 0.1);
   --line-3: rgba(255, 255, 255, 0.16);
@@ -60,6 +65,12 @@
   --s-accept: #b78bb0;
   --s-advise: #c4a46c;
   --s-deliver: #8b9099;
+
+  --agent-pi: #60a5fa;
+  --agent-agy: #a78bfa;
+  --agent-krn: #3ea697;
+  --agent-cx: #e79e68;
+  --laser-grad: linear-gradient(90deg, transparent, #e69d67, transparent);
 
   /* 语义色 */
   --ask: #d6a346;
@@ -172,9 +183,14 @@
   --bg: #fbfbfc;
   --side: #f3f4f6;
   --panel: #ffffff;
+  --panel-2: #f4f5f8;
+  --surface-active: #ffffff;
+  --surface-well: #f8f9fb;
   --raised: #eef0f3;
   --hover: #f4f5f7;
   --sunken: #f1f2f5;
+  --bar-track: rgba(16, 19, 26, 0.1);
+  --popover-bg: rgba(255, 255, 255, 0.98);
   --line: rgba(16, 19, 26, 0.07);
   --line-2: rgba(16, 19, 26, 0.11);
   --line-3: rgba(16, 19, 26, 0.18);
@@ -203,6 +219,12 @@
   --s-accept: #9e5684;
   --s-advise: #916d27;
   --s-deliver: #686f77;
+
+  --agent-pi: #2563eb;
+  --agent-agy: #7c3aed;
+  --agent-krn: #1b8577;
+  --agent-cx: #b56d3b;
+  --laser-grad: linear-gradient(90deg, transparent, #b56d3b, transparent);
 
   --ask: #a87412;
   --ask-soft: rgba(168, 116, 18, 0.1);
@@ -288,9 +310,14 @@
     --bg: #fbfbfc;
     --side: #f3f4f6;
     --panel: #ffffff;
+    --panel-2: #f4f5f8;
+    --surface-active: #ffffff;
+    --surface-well: #f8f9fb;
     --raised: #eef0f3;
     --hover: #f4f5f7;
     --sunken: #f1f2f5;
+    --bar-track: rgba(16, 19, 26, 0.1);
+    --popover-bg: rgba(255, 255, 255, 0.98);
     --line: rgba(16, 19, 26, 0.07);
     --line-2: rgba(16, 19, 26, 0.11);
     --line-3: rgba(16, 19, 26, 0.18);
@@ -319,6 +346,12 @@
     --s-accept: #9e5684;
     --s-advise: #916d27;
     --s-deliver: #686f77;
+
+    --agent-pi: #2563eb;
+    --agent-agy: #7c3aed;
+    --agent-krn: #1b8577;
+    --agent-cx: #b56d3b;
+    --laser-grad: linear-gradient(90deg, transparent, #b56d3b, transparent);
 
     --ask: #a87412;
     --ask-soft: rgba(168, 116, 18, 0.1);

@@ -50,6 +50,11 @@ interface ImpactRipple {
   life: number;
 }
 
+interface AmbientHeartbeat {
+  track: TrackGeom;
+  t: number;
+}
+
 function cssVar(name: string): string {
   if (typeof window === "undefined" || typeof getComputedStyle !== "function") return "";
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -217,12 +222,14 @@ export function useKineticFlowCanvas(params: {
   const animRef = useRef<{
     comets: EnergyComet[];
     ripples: ImpactRipple[];
+    heartbeats: AmbientHeartbeat[];
     emitAcc: number;
     rate: number;
     reduced: boolean;
   }>({
     comets: [],
     ripples: [],
+    heartbeats: [],
     emitAcc: 0.42,
     rate: taskRate,
     reduced: reducedMotion,
@@ -317,6 +324,14 @@ export function useKineticFlowCanvas(params: {
             keptComets.push({ track: tr, t: 0.72, speedPx: seedSpeed });
           }
         }
+        const prevHeartbeatT = new Map(animRef.current.heartbeats.map((hb) => [hb.track.id, hb.t]));
+        const doneTracks = nextTracks.filter((tr) => tr.state === "done").slice(0, 6);
+        animRef.current.heartbeats = doneTracks.map((track, idx) => ({
+          track,
+          t: prevHeartbeatT.get(track.id) ?? (idx * 0.19) % 1,
+        }));
+      } else {
+        animRef.current.heartbeats = [];
       }
       animRef.current.comets = keptComets;
       redrawRef.current();
@@ -424,8 +439,24 @@ export function useKineticFlowCanvas(params: {
       if (anim.reduced) {
         anim.comets = [];
         anim.ripples = [];
+        anim.heartbeats = [];
         ctx.restore();
         return;
+      }
+
+      const wireDoneCol = getCachedVar("--wire-done");
+      if (wireDoneCol && anim.heartbeats.length > 0) {
+        for (const hb of anim.heartbeats) {
+          hb.t = (hb.t + dt * 0.24) % 1;
+          const pt = samplePoly(hb.track.pts, hb.t);
+          ctx.save();
+          ctx.globalAlpha = 0.42;
+          ctx.fillStyle = wireDoneCol;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
       anim.emitAcc += dt * rateMult;
@@ -504,7 +535,10 @@ export function useKineticFlowCanvas(params: {
       if (animRef.current.reduced) return false;
       const hasActiveTrack = geomRef.current.tracks.some((t) => t.state === "active");
       return (
-        hasActiveTrack || animRef.current.comets.length > 0 || animRef.current.ripples.length > 0
+        hasActiveTrack ||
+        animRef.current.comets.length > 0 ||
+        animRef.current.ripples.length > 0 ||
+        animRef.current.heartbeats.length > 0
       );
     };
 
