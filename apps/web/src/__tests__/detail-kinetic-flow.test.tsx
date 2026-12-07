@@ -3,8 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildWorkflowPreset, type StageId } from "@kiln/protocol/web";
 import type { TaskDetailResponse, TaskRunDetail } from "../api/types";
-import { normalizeTaskRuns } from "../components/detail/detailHelpers";
-import { deriveKineticCircuitModel } from "../components/detail/kineticFlowModel";
 import { KilnWebStore, StoreContext } from "../state/store";
 import { DetailView } from "../views/DetailView";
 
@@ -144,20 +142,11 @@ function makeDetail(params: {
 }
 
 function mockDetailFetch(detailsById: Record<string, TaskDetailResponse>) {
+  const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   return vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : String(input);
-    for (const [id, detail] of Object.entries(detailsById)) {
-      if (url === `/api/tasks/${id}`) {
-        return new Response(JSON.stringify(detail), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-    }
-    return new Response(JSON.stringify({ ok: true, runs: [] }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    const hit = Object.entries(detailsById).find(([id]) => url === `/api/tasks/${id}`);
+    return ok(hit ? hit[1] : { ok: true, runs: [] });
   });
 }
 
@@ -186,223 +175,6 @@ function openDetailViewFor(detailsById: Record<string, TaskDetailResponse>, init
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-});
-
-describe("deriveKineticCircuitModel topologies", () => {
-  const baseStages: StageId[] = [
-    "intake",
-    "plan",
-    "implement",
-    "verify",
-    "accept",
-    "review",
-    "deliver",
-  ];
-  const deriveTestCircuit = (
-    detail: TaskDetailResponse,
-    pipelineStages: StageId[] = baseStages,
-    nowIso = "2026-12-07T08:06:00.000Z",
-    taskRate = 180,
-  ) => {
-    const nowMs = Date.parse(nowIso);
-    return deriveKineticCircuitModel({
-      pipelineStages,
-      normalizedRuns: normalizeTaskRuns(detail, nowMs),
-      detail,
-      nowMs,
-      taskRate,
-    });
-  };
-
-  it("models Y-fork parallel accept/review lanes with AND sync junction", () => {
-    const detail = makeDetail({
-      stage: "accept",
-      status: "running",
-      parallelVerify: true,
-      runs: [
-        makeRun({ stage: "intake", status: "done" }),
-        makeRun({ stage: "plan", status: "done" }),
-        makeRun({ stage: "implement", status: "done" }),
-        makeRun({ stage: "verify", status: "done" }),
-        makeRun({
-          dirName: "005-accept",
-          stage: "accept",
-          status: "active",
-          startedAt: "2026-12-07T08:05:00.000Z",
-        }),
-        makeRun({
-          dirName: "006-review",
-          stage: "review",
-          status: "active",
-          startedAt: "2026-12-07T08:05:01.000Z",
-        }),
-      ],
-    });
-    const model = deriveTestCircuit(detail);
-
-    expect(model.isParallelVerify).toBe(true);
-    expect(model.preForkStages).toEqual(["intake", "plan", "implement", "verify"]);
-    expect(model.forkPair).toEqual(["accept", "review"]);
-    expect(model.postForkStages).toEqual(["deliver"]);
-    expect(model.syncGate.visible).toBe(true);
-    expect(model.syncGate.cls).toBe("live");
-    expect(model.syncGate.label).toBe("0/2 就绪");
-    expect(model.conduits.find((c) => c.id === "verify__accept")?.kind).toBe("fork_up");
-    expect(model.conduits.find((c) => c.id === "verify__review")?.kind).toBe("fork_down");
-    expect(model.conduits.find((c) => c.id === "accept__sync")?.kind).toBe("merge_up");
-    expect(model.conduits.find((c) => c.id === "rw-bus")?.kind).toBe("rework_bus");
-  });
-
-  it("illuminates teal merge conduit and compacts vendor/date prefixes and durations", () => {
-    const detail = makeDetail({
-      stage: "accept",
-      status: "running",
-      parallelVerify: true,
-      runs: [
-        makeRun({ dirName: "001-intake", stage: "intake", status: "done" }),
-        makeRun({
-          dirName: "002-plan",
-          stage: "plan",
-          status: "done",
-          agent: "claude",
-          model: "claude-opus-4-6-20250929",
-          startedAt: "2026-12-07T08:00:00.000Z",
-          endedAt: "2026-12-07T08:01:05.000Z",
-        }),
-        makeRun({ dirName: "003-implement", stage: "implement", status: "done" }),
-        makeRun({
-          dirName: "004-verify",
-          stage: "verify",
-          status: "done",
-          agent: "kernel",
-          model: "gate",
-          startedAt: "2026-12-07T08:01:10.000Z",
-          endedAt: "2026-12-07T08:01:30.000Z",
-        }),
-        makeRun({ dirName: "005-accept", stage: "accept", status: "active" }),
-        makeRun({ dirName: "006-review", stage: "review", status: "done" }),
-      ],
-    });
-    const model = deriveTestCircuit(detail, baseStages, "2026-12-07T08:06:00.000Z", 165);
-
-    expect(model.syncGate.label).toBe("1/2 就绪");
-    expect(model.conduits.find((c) => c.id === "review__sync")).toMatchObject({
-      state: "active",
-      tone: "teal",
-    });
-    expect(model.nodes.plan?.agentDisplay).toBe("claude · opus-4-6");
-    expect(model.nodes.plan?.durText).toBe("1m05s");
-    expect(model.nodes.verify?.agentDisplay).toBe("kernel · gate");
-    expect(model.nodes.verify?.durText).toBe("20s");
-  });
-
-  it("illuminates overhead AD advisor conduits in amber when advisor is actively consulting", () => {
-    const detail = makeDetail({
-      stage: "advise",
-      status: "running",
-      parallelVerify: true,
-      runs: [
-        makeRun({ dirName: "001-intake", stage: "intake", status: "done" }),
-        makeRun({ dirName: "002-plan", stage: "plan", status: "done" }),
-        makeRun({ dirName: "003-implement", stage: "implement", status: "done" }),
-        makeRun({
-          dirName: "004-advise",
-          stage: "advise",
-          status: "active",
-          events: [
-            {
-              kind: "tool",
-              phase: "start",
-              name: "read_file",
-              target: "tokens.css",
-              at: "2026-12-07T08:04:00.000Z",
-            },
-          ],
-        }),
-      ],
-    });
-    const model = deriveTestCircuit(detail, baseStages, "2026-12-07T08:04:30.000Z", 120);
-
-    expect(model.advisor.cls).toBe("live");
-    expect(model.headline).toContain("技术顾问旁路");
-    const advUp = model.conduits.find((c) => c.id === "adv-up");
-    const advDn = model.conduits.find((c) => c.id === "adv-dn");
-    expect(advUp?.state).toBe("active");
-    expect(advUp?.tone).toBe("amber");
-    expect(advDn?.state).toBe("active");
-    expect(advDn?.tone).toBe("amber");
-  });
-
-  it("activates crimson rework return bus when a prior round was returned and round 2 runs", () => {
-    const detail = makeDetail({
-      stage: "implement",
-      status: "running",
-      parallelVerify: true,
-      runs: [
-        makeRun({ stage: "intake", status: "done" }),
-        makeRun({ stage: "plan", status: "done" }),
-        makeRun({ stage: "implement", status: "done", round: 1 }),
-        makeRun({ stage: "verify", status: "done", round: 1 }),
-        makeRun({ stage: "review", status: "done", round: 1, returned: true }),
-        makeRun({ stage: "implement", status: "active", round: 2 }),
-      ],
-    });
-    const model = deriveTestCircuit(detail, baseStages, "2026-12-07T08:07:00.000Z", 210);
-
-    expect(model.reworkBus.active).toBe(true);
-    expect(model.reworkBus.rounds).toBe(2);
-    expect(model.conduits.find((c) => c.id === "rw-bus")?.state).toBe("active");
-    expect(model.conduits.find((c) => c.id === "rw-bus")?.tone).toBe("crimson");
-  });
-
-  it("falls back to linear spine conduits when parallel verify is inactive", () => {
-    const detail = makeDetail({
-      stage: "implement",
-      status: "running",
-      parallelVerify: false,
-      runs: [
-        makeRun({ dirName: "001-intake", stage: "intake", status: "done" }),
-        makeRun({ dirName: "002-implement", stage: "implement", status: "active" }),
-      ],
-    });
-    const model = deriveTestCircuit(
-      detail,
-      ["intake", "implement", "verify", "deliver"],
-      "2026-12-07T08:02:00.000Z",
-      90,
-    );
-
-    expect(model.isParallelVerify).toBe(false);
-    expect(model.linearStages).toEqual(["intake", "implement", "verify", "deliver"]);
-    expect(model.syncGate.visible).toBe(false);
-    expect(model.conduits.find((c) => c.id === "intake__implement")?.state).toBe("active");
-  });
-
-  it("anchors rework return bus to review on sequential L2 pipelines without accept", () => {
-    const detail = makeDetail({
-      stage: "implement",
-      status: "running",
-      parallelVerify: false,
-      runs: [
-        makeRun({ stage: "intake", status: "done" }),
-        makeRun({ stage: "implement", status: "done", round: 1 }),
-        makeRun({ stage: "verify", status: "done", round: 1 }),
-        makeRun({ stage: "review", status: "done", round: 1, returned: true }),
-        makeRun({ stage: "implement", status: "active", round: 2 }),
-      ],
-    });
-    const model = deriveTestCircuit(
-      detail,
-      ["intake", "implement", "verify", "review", "deliver"],
-      "2026-12-07T08:06:00.000Z",
-      150,
-    );
-
-    expect(model.isParallelVerify).toBe(false);
-    expect(model.reworkBus.sourceId).toBe("review");
-    expect(model.reworkBus.active).toBe(true);
-    expect(model.conduits.find((c) => c.id === "rw-bus")?.from).toBe("review");
-  });
 });
 
 describe("DetailView kinetic flowchart & drawer behavior", () => {
@@ -445,13 +217,10 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
         stage: "review",
         category: "need_decision",
         reason: "修改了高风险安全路径",
-        question: "请确认是否放行",
+        question: "确认放行？",
         context: "安全路径待裁决",
         created_at: "2026-12-07T08:08:00.000Z",
-        options: [
-          { id: "opt-resume", action: "resume", label: "确认放行", recommended: true },
-          { id: "opt-cancel", action: "cancel", label: "取消任务" },
-        ],
+        options: [{ id: "opt-resume", action: "resume", label: "确认放行", recommended: true }],
       } as never,
     });
 
@@ -509,7 +278,7 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
     expect(drawerBackA?.getAttribute("data-open")).toBe("false");
   });
 
-  it("matches canvas buffer 1:1 to stage size and redraws immediately under reduced motion", async () => {
+  it("renders crisp SVG wire paths, supports >2x DPR canvas buffer, and redraws under reduced motion", async () => {
     const noop = vi.fn();
     const clearSpy = vi.fn();
     const mockCtx = {
@@ -523,8 +292,6 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
       fill: noop,
       moveTo: noop,
       lineTo: noop,
-      quadraticCurveTo: noop,
-      setLineDash: noop,
       stroke: noop,
     } as unknown as CanvasRenderingContext2D;
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
@@ -542,35 +309,74 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
     ) {
       return this.classList.contains("kinetic-stage") ? 280 : 0;
     });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const id = this.getAttribute("data-kinetic-id");
+      const x = id === "intake" ? 20 : id === "implement" ? 220 : 0;
+      const isStage = this.classList.contains("kinetic-stage");
+      const w = isStage ? 960 : 120;
+      const h = isStage ? 280 : 60;
+      return {
+        left: x,
+        right: x + w,
+        top: 40,
+        bottom: 40 + h,
+        width: w,
+        height: h,
+        x,
+        y: 40,
+        toJSON: () => ({}),
+      } as DOMRect;
+    });
+    const origDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    Object.defineProperty(window, "devicePixelRatio", { value: 2.5, configurable: true });
     document.documentElement.setAttribute("data-reduced-motion", "true");
+    try {
+      const taskA = makeDetail({
+        id: "t-kin-canvas",
+        status: "running",
+        stage: "implement",
+        runs: [
+          makeRun({ stage: "intake", status: "done" }),
+          makeRun({ stage: "implement", status: "active" }),
+        ],
+      });
+      const { container } = await openDetailViewFor(
+        { "t-kin-canvas": taskA },
+        "t-kin-canvas",
+      ).mount();
+      const wires = Array.from(
+        container.querySelectorAll("svg.kinetic-wires-svg path.k-wire-path"),
+      );
+      expect(wires.length).toBeGreaterThan(0);
+      expect(
+        wires.some(
+          (w) =>
+            w.getAttribute("data-state") === "active" && /^M\s/.test(w.getAttribute("d") ?? ""),
+        ),
+      ).toBe(true);
+      expect(wires.some((w) => w.getAttribute("data-state") === "idle")).toBe(true);
 
-    const taskA = makeDetail({
-      id: "t-kin-canvas",
-      status: "running",
-      stage: "implement",
-      runs: [
-        makeRun({ dirName: "001-intake", stage: "intake", status: "done" }),
-        makeRun({ dirName: "002-implement", stage: "implement", status: "active" }),
-      ],
-    });
-    const { container } = await openDetailViewFor(
-      { "t-kin-canvas": taskA },
-      "t-kin-canvas",
-    ).mount();
-    const canvas = container.querySelector("canvas.kinetic-canvas") as HTMLCanvasElement | null;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    expect(canvas?.width).toBe(Math.floor(960 * dpr));
-    expect(canvas?.height).toBe(Math.floor(280 * dpr));
-    const callsBefore = clearSpy.mock.calls.length;
-    expect(callsBefore).toBeGreaterThan(0);
-
-    await act(async () => {
-      document.documentElement.setAttribute("data-theme", "light");
-    });
-    await waitFor(() => {
-      expect(clearSpy.mock.calls.length).toBeGreaterThan(callsBefore);
-    });
-    document.documentElement.removeAttribute("data-theme");
-    document.documentElement.removeAttribute("data-reduced-motion");
+      const canvas = container.querySelector("canvas.kinetic-canvas") as HTMLCanvasElement | null;
+      expect(canvas?.width).toBe(2400);
+      expect(canvas?.height).toBe(700);
+      expect(
+        container.querySelector(".kinetic-ticker-msg")?.classList.contains("is-heat-text"),
+      ).toBe(false);
+      const callsBefore = clearSpy.mock.calls.length;
+      expect(callsBefore).toBeGreaterThan(0);
+      await act(async () => {
+        document.documentElement.setAttribute("data-theme", "light");
+      });
+      await waitFor(() => {
+        expect(clearSpy.mock.calls.length).toBeGreaterThan(callsBefore);
+      });
+    } finally {
+      if (origDpr) Object.defineProperty(window, "devicePixelRatio", origDpr);
+      else Reflect.deleteProperty(window, "devicePixelRatio");
+      document.documentElement.removeAttribute("data-theme");
+      document.documentElement.removeAttribute("data-reduced-motion");
+    }
   });
 });

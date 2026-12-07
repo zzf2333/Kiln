@@ -1,5 +1,12 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ConduitTone, KineticCircuitModel } from "./kineticFlowModel";
+
+export interface SvgWireTrack {
+  id: string;
+  d: string;
+  state: "idle" | "done" | "active";
+  tone: ConduitTone;
+}
 
 interface Point {
   x: number;
@@ -89,10 +96,9 @@ function samplePoly(pts: Point[], u: number): Point {
   return pts[pts.length - 1]!;
 }
 
-function traceRounded(ctx: CanvasRenderingContext2D, pts: Point[], radius: number): void {
-  if (pts.length < 2) return;
-  ctx.beginPath();
-  ctx.moveTo(pts[0]!.x, pts[0]!.y);
+export function buildRoundedSvgPath(pts: Point[], radius = 10): string {
+  if (pts.length < 2) return "";
+  const cmds = [`M ${pts[0]!.x} ${pts[0]!.y}`];
   for (let i = 1; i < pts.length - 1; i += 1) {
     const prev = pts[i - 1]!;
     const cur = pts[i]!;
@@ -100,19 +106,19 @@ function traceRounded(ctx: CanvasRenderingContext2D, pts: Point[], radius: numbe
     const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y);
     const d2 = Math.hypot(next.x - cur.x, next.y - cur.y);
     if (d1 < 0.5 || d2 < 0.5) {
-      ctx.lineTo(cur.x, cur.y);
+      cmds.push(`L ${cur.x} ${cur.y}`);
       continue;
     }
     const r = Math.min(radius, d1 * 0.45, d2 * 0.45);
-    const ax = cur.x - ((cur.x - prev.x) / d1) * r;
-    const ay = cur.y - ((cur.y - prev.y) / d1) * r;
-    const bx = cur.x + ((next.x - cur.x) / d2) * r;
-    const by = cur.y + ((next.y - cur.y) / d2) * r;
-    ctx.lineTo(ax, ay);
-    ctx.quadraticCurveTo(cur.x, cur.y, bx, by);
+    const ax = +(cur.x - ((cur.x - prev.x) / d1) * r).toFixed(2);
+    const ay = +(cur.y - ((cur.y - prev.y) / d1) * r).toFixed(2);
+    const bx = +(cur.x + ((next.x - cur.x) / d2) * r).toFixed(2);
+    const by = +(cur.y + ((next.y - cur.y) / d2) * r).toFixed(2);
+    cmds.push(`L ${ax} ${ay} Q ${cur.x} ${cur.y} ${bx} ${by}`);
   }
   const last = pts[pts.length - 1]!;
-  ctx.lineTo(last.x, last.y);
+  cmds.push(`L ${last.x} ${last.y}`);
+  return cmds.join(" ");
 }
 
 function buildRoutePoints(
@@ -200,8 +206,10 @@ export function useKineticFlowCanvas(params: {
   model: KineticCircuitModel;
   taskRate: number;
   reducedMotion: boolean;
-}): void {
+}): SvgWireTrack[] {
   const { canvasRef, stageRef, model, taskRate, reducedMotion } = params;
+  const [svgTracks, setSvgTracks] = useState<SvgWireTrack[]>([]);
+  const lastSigRef = useRef("");
   const geomRef = useRef<{ tracks: TrackGeom[]; spotlights: SpotlightGeom[] }>({
     tracks: [],
     spotlights: [],
@@ -244,7 +252,7 @@ export function useKineticFlowCanvas(params: {
   animRef.current.rate = taskRate;
   animRef.current.reduced = reducedMotion;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const syncGeometry = () => {
       const stage = stageRef.current;
       if (!stage) return;
@@ -257,9 +265,11 @@ export function useKineticFlowCanvas(params: {
       });
 
       const nextTracks: TrackGeom[] = [];
+      const nextSvgTracks: SvgWireTrack[] = [];
       for (const spec of model.conduits) {
-        const pts = buildRoutePoints(boxes, spec.kind, spec.from, spec.to, stageH);
-        if (!pts) continue;
+        const rawPts = buildRoutePoints(boxes, spec.kind, spec.from, spec.to, stageH);
+        if (!rawPts) continue;
+        const pts = rawPts.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
         nextTracks.push({
           id: spec.id,
           pts,
@@ -267,6 +277,17 @@ export function useKineticFlowCanvas(params: {
           state: spec.state,
           tone: spec.tone,
         });
+        nextSvgTracks.push({
+          id: spec.id,
+          d: buildRoundedSvgPath(pts, 10),
+          state: spec.state,
+          tone: spec.tone,
+        });
+      }
+      const sig = nextSvgTracks.map((t) => `${t.id}:${t.state}:${t.tone}:${t.d}`).join("|");
+      if (sig !== lastSigRef.current) {
+        lastSigRef.current = sig;
+        setSvgTracks(nextSvgTracks);
       }
 
       const nextSpots: SpotlightGeom[] = [];
@@ -335,7 +356,6 @@ export function useKineticFlowCanvas(params: {
     const paletteOf = (tone: ConduitTone) => {
       if (tone === "teal") {
         return {
-          wire: getCachedVar("--wire-done") || "currentColor",
           head: getCachedVar("--comet-teal-head") || "currentColor",
           tail: getCachedVar("--comet-teal-tail") || "transparent",
           glow: getCachedVar("--comet-teal-glow") || "transparent",
@@ -343,7 +363,6 @@ export function useKineticFlowCanvas(params: {
       }
       if (tone === "amber") {
         return {
-          wire: getCachedVar("--wire-amber") || "currentColor",
           head: getCachedVar("--comet-amber-head") || "currentColor",
           tail: getCachedVar("--comet-amber-tail") || "transparent",
           glow: getCachedVar("--comet-amber-glow") || "transparent",
@@ -351,14 +370,12 @@ export function useKineticFlowCanvas(params: {
       }
       if (tone === "crimson") {
         return {
-          wire: getCachedVar("--wire-crimson") || "currentColor",
           head: getCachedVar("--comet-crimson-head") || "currentColor",
           tail: getCachedVar("--comet-crimson-tail") || "transparent",
           glow: getCachedVar("--comet-crimson-glow") || "transparent",
         };
       }
       return {
-        wire: getCachedVar("--wire-copper") || "currentColor",
         head: getCachedVar("--comet-copper-head") || "currentColor",
         tail: getCachedVar("--comet-copper-tail") || "transparent",
         glow: getCachedVar("--comet-copper-glow") || "transparent",
@@ -371,11 +388,11 @@ export function useKineticFlowCanvas(params: {
       if (!stageEl || !canvasEl || !ctx) return;
 
       const stageRect = stageEl.getBoundingClientRect();
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const w = Math.max(1, stageEl.clientWidth || stageRect.width || 1);
-      const h = Math.max(1, stageEl.clientHeight || stageRect.height || 1);
-      const pxW = Math.floor(w * dpr);
-      const pxH = Math.floor(h * dpr);
+      const dpr = Math.min(4, Math.max(1, window.devicePixelRatio || 1));
+      const w = Math.max(1, stageRect.width || stageEl.clientWidth || 1);
+      const h = Math.max(1, stageRect.height || stageEl.clientHeight || 1);
+      const pxW = Math.max(1, Math.round(w * dpr));
+      const pxH = Math.max(1, Math.round(h * dpr));
       if (canvasEl.width !== pxW || canvasEl.height !== pxH) {
         canvasEl.width = pxW;
         canvasEl.height = pxH;
@@ -387,7 +404,7 @@ export function useKineticFlowCanvas(params: {
       const rateMult = Math.max(0.55, Math.min(2.2, effectiveRate / 150));
 
       ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.scale(pxW / w, pxH / h);
       ctx.clearRect(0, 0, w, h);
 
       const spotClear = getCachedVar("--spot-clear") || "transparent";
@@ -402,46 +419,6 @@ export function useKineticFlowCanvas(params: {
         ctx.beginPath();
         ctx.arc(sp.box.cx, sp.box.cy, r, 0, Math.PI * 2);
         ctx.fill();
-      }
-
-      const trackBed = getCachedVar("--track-bed");
-      if (!trackBed) {
-        ctx.restore();
-        return;
-      }
-      const trackEdge = getCachedVar("--track-edge") || trackBed;
-      const wireIdle = getCachedVar("--wire-idle") || trackEdge;
-      const wireDone = getCachedVar("--wire-done") || wireIdle;
-
-      for (const tr of tracks) {
-        ctx.save();
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        traceRounded(ctx, tr.pts, 12);
-        ctx.strokeStyle = trackBed;
-        ctx.lineWidth = tr.state === "idle" ? 4.5 : 6;
-        ctx.stroke();
-
-        ctx.strokeStyle = trackEdge;
-        ctx.lineWidth = tr.state === "idle" ? 2 : 3.2;
-        ctx.stroke();
-
-        const pal = paletteOf(tr.tone);
-        if (tr.state === "idle") {
-          ctx.strokeStyle = wireIdle;
-          ctx.lineWidth = 1.4;
-          ctx.setLineDash([4, 5]);
-          ctx.stroke();
-        } else if (tr.state === "done") {
-          ctx.strokeStyle = wireDone;
-          ctx.lineWidth = 2;
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = pal.wire;
-          ctx.lineWidth = 2.2;
-          ctx.stroke();
-        }
-        ctx.restore();
       }
 
       if (anim.reduced) {
@@ -575,4 +552,6 @@ export function useKineticFlowCanvas(params: {
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [canvasRef, stageRef, reducedMotion]);
+
+  return svgTracks;
 }

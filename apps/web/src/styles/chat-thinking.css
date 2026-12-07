@@ -314,6 +314,12 @@
     }
   }
 
+  :root[data-reduced-motion="true"] .is-heat-text {
+    animation: none !important;
+    background: none;
+    color: var(--t1) !important;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .is-heat-text,
     .kiln-hearth-glow,

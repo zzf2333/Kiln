@@ -138,13 +138,11 @@
   /* Kinetic CAD Blueprint Grid & 2D Canvas Conduits (Dark) */
   --grid-minor: rgba(255, 255, 255, 0.03);
   --grid-major: rgba(255, 255, 255, 0.06);
-  --track-bed: rgba(9, 10, 13, 0.92);
-  --track-edge: rgba(255, 255, 255, 0.1);
-  --wire-idle: rgba(255, 255, 255, 0.14);
-  --wire-done: rgba(75, 179, 164, 0.72);
-  --wire-copper: rgba(227, 167, 118, 0.86);
-  --wire-amber: rgba(236, 198, 120, 0.88);
-  --wire-crimson: rgba(241, 144, 135, 0.9);
+  --wire-idle: rgba(255, 255, 255, 0.24);
+  --wire-done: #3ea697;
+  --wire-copper: #d9935f;
+  --wire-amber: #dfb053;
+  --wire-crimson: #e47368;
   --comet-copper-head: rgba(255, 242, 210, 1);
   --comet-copper-tail: rgba(212, 132, 74, 0);
   --comet-copper-glow: rgba(218, 142, 86, 0.45);
@@ -258,16 +256,14 @@
   --scroll-thumb-hover: rgba(16, 19, 26, 0.36);
   --scroll-thumb-active: rgba(16, 19, 26, 0.5);
 
-  /* Kinetic CAD Blueprint Grid & 2D Canvas Conduits (Light) */
+  /* Kinetic CAD Blueprint Grid & 2D Conduits (Light) */
   --grid-minor: rgba(16, 19, 26, 0.035);
   --grid-major: rgba(16, 19, 26, 0.07);
-  --track-bed: rgba(214, 219, 228, 0.9);
-  --track-edge: rgba(16, 19, 26, 0.14);
-  --wire-idle: rgba(16, 19, 26, 0.2);
-  --wire-done: rgba(31, 138, 124, 0.78);
-  --wire-copper: rgba(181, 112, 63, 0.88);
-  --wire-amber: rgba(168, 116, 18, 0.88);
-  --wire-crimson: rgba(201, 68, 58, 0.9);
+  --wire-idle: rgba(16, 19, 26, 0.26);
+  --wire-done: #1f8a7c;
+  --wire-copper: #b5703f;
+  --wire-amber: #a87412;
+  --wire-crimson: #c9443a;
   --comet-copper-head: rgba(160, 74, 20, 1);
   --comet-copper-tail: rgba(181, 112, 63, 0);
   --comet-copper-glow: rgba(181, 112, 63, 0.32);
@@ -378,13 +374,11 @@
 
     --grid-minor: rgba(16, 19, 26, 0.035);
     --grid-major: rgba(16, 19, 26, 0.07);
-    --track-bed: rgba(214, 219, 228, 0.9);
-    --track-edge: rgba(16, 19, 26, 0.14);
-    --wire-idle: rgba(16, 19, 26, 0.2);
-    --wire-done: rgba(31, 138, 124, 0.78);
-    --wire-copper: rgba(181, 112, 63, 0.88);
-    --wire-amber: rgba(168, 116, 18, 0.88);
-    --wire-crimson: rgba(201, 68, 58, 0.9);
+    --wire-idle: rgba(16, 19, 26, 0.26);
+    --wire-done: #1f8a7c;
+    --wire-copper: #b5703f;
+    --wire-amber: #a87412;
+    --wire-crimson: #c9443a;
     --comet-copper-head: rgba(160, 74, 20, 1);
     --comet-copper-tail: rgba(181, 112, 63, 0);
     --comet-copper-glow: rgba(181, 112, 63, 0.32);

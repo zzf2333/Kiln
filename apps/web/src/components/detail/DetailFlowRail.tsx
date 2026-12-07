@@ -19,8 +19,18 @@ export interface DetailFlowRailProps {
   onSelectRun: (idx: number) => void;
 }
 
+function readReducedMotion(): boolean {
+  if (typeof document === "undefined") return false;
+  const rootReduced = document.documentElement.getAttribute("data-reduced-motion") === "true";
+  const mq =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+  return Boolean(mq?.matches || rootReduced);
+}
+
 function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
+  const [reduced, setReduced] = useState(readReducedMotion);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -28,10 +38,7 @@ function usePrefersReducedMotion(): boolean {
       typeof window !== "undefined" && typeof window.matchMedia === "function"
         ? window.matchMedia("(prefers-reduced-motion: reduce)")
         : null;
-    const sync = () => {
-      const rootReduced = document.documentElement.getAttribute("data-reduced-motion") === "true";
-      setReduced(Boolean(mq?.matches || rootReduced));
-    };
+    const sync = () => setReduced(readReducedMotion());
     sync();
     mq?.addEventListener?.("change", sync);
     const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(sync) : null;
@@ -235,7 +242,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
     [pipelineStages, normalizedRuns, detail, nowMs, taskRate],
   );
 
-  useKineticFlowCanvas({
+  const svgTracks = useKineticFlowCanvas({
     canvasRef,
     stageRef,
     model,
@@ -340,6 +347,18 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
 
         <div className="kinetic-board-scroll">
           <div className="kinetic-stage" ref={stageRef}>
+            <svg className="kinetic-wires-svg" aria-hidden="true">
+              {svgTracks.map((tr) => (
+                <path
+                  key={tr.id}
+                  className="k-wire-path"
+                  data-wire-id={tr.id}
+                  data-state={tr.state}
+                  data-tone={tr.tone}
+                  d={tr.d}
+                />
+              ))}
+            </svg>
             <canvas ref={canvasRef} className="kinetic-canvas" aria-hidden="true" />
 
             {advisor.visible ? (
@@ -436,7 +455,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
             ) : null}
             <span className="kinetic-ticker-stage mono">{model.dockTicker.badge}</span>
             <span
-              className={`kinetic-ticker-msg mono${model.isFlowActive ? " is-heat-text" : ""}`}
+              className={`kinetic-ticker-msg mono${model.isFlowActive && !reducedMotion ? " is-heat-text" : ""}`}
               title={model.dockTicker.text}
             >
               &gt; {model.dockTicker.text}

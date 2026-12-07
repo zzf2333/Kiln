@@ -105,6 +105,7 @@
     gap: 22px;
   }
 
+  .kinetic-wires-svg,
   .kinetic-canvas {
     position: absolute;
     inset: 0;
@@ -112,6 +113,41 @@
     height: 100%;
     pointer-events: none;
     z-index: 1;
+  }
+  .kinetic-wires-svg {
+    overflow: visible;
+  }
+  .k-wire-path {
+    fill: none;
+    stroke: var(--wire-idle);
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+    stroke-linecap: butt;
+    transition: stroke 0.16s var(--ease);
+  }
+  .k-wire-path[data-state="idle"] {
+    stroke-dasharray: 4.5 4;
+  }
+  .k-wire-path[data-state="done"],
+  .k-wire-path[data-state="active"][data-tone="teal"] {
+    stroke: var(--wire-done);
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+  .k-wire-path[data-state="active"][data-tone="copper"] {
+    stroke: var(--wire-copper);
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+  .k-wire-path[data-state="active"][data-tone="amber"] {
+    stroke: var(--wire-amber);
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+  .k-wire-path[data-state="active"][data-tone="crimson"] {
+    stroke: var(--wire-crimson);
+    stroke-width: 2;
+    stroke-linecap: round;
   }
 
   .k-row-top {
@@ -467,7 +503,8 @@
     border-color: var(--ask);
     background: var(--ask);
   }
-  .station.returned .k-pin {
+  .station.returned .k-pin,
+  .kinetic-advisor-node[data-status="returned"] .k-pin {
     border-color: var(--bad);
     background: var(--bad);
   }
@@ -588,7 +625,8 @@
     background: var(--ask-soft);
     color: var(--ask-fg);
   }
-  .station.returned .k-badge-ring {
+  .station.returned .k-badge-ring,
+  .kinetic-advisor-node[data-status="returned"] .k-badge-ring {
     background: var(--bad-soft);
     color: var(--bad-fg);
   }
@@ -633,170 +671,6 @@
   }
   .k-eq-bar:nth-child(6) {
     animation-delay: 0.36s;
-  }
-
-  .kinetic-dock {
-    padding: 9px 14px;
-    background: var(--side);
-    border-top: 1px solid var(--line);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .flow-dock-ticker {
-    flex: 1 1 320px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    font-size: 12px;
-  }
-  .kinetic-flame-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-  .kinetic-flame-badge .kiln-step-flame-svg,
-  .detail-v2-ledger .kiln-step-flame-svg {
-    position: static;
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-  }
-  .kinetic-ticker-stage {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--panel);
-    border: 1px solid var(--line-2);
-    color: var(--t1);
-    flex-shrink: 0;
-  }
-  .flow-dock-ticker[data-dock-tone="live"] .kinetic-ticker-stage {
-    color: var(--acc-2);
-    border-color: var(--acc-line);
-    background: var(--acc-soft);
-  }
-  .flow-dock-ticker[data-dock-tone="done"] .kinetic-ticker-stage {
-    color: var(--ok-fg);
-    border-color: var(--ok-line);
-    background: var(--ok-soft);
-  }
-  .flow-dock-ticker[data-dock-tone="blocked"] .kinetic-ticker-stage {
-    color: var(--ask-fg);
-    border-color: var(--ask-line);
-    background: var(--ask-soft);
-  }
-  .flow-dock-ticker[data-dock-tone="returned"] .kinetic-ticker-stage {
-    color: var(--bad-fg);
-    border-color: var(--bad-line);
-    background: var(--bad-soft);
-  }
-  .kinetic-ticker-msg {
-    flex: 1 1 auto;
-    min-width: 0;
-    color: var(--t1);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .kinetic-drawer-btn {
-    min-height: 29px;
-    flex-shrink: 0;
-  }
-
-  .flow-runs-nav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 0;
-    border-right: 0;
-    overflow: visible;
-  }
-  .kinetic-runs-strip .flow-runs-nav .run {
-    width: auto;
-    min-width: 0;
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
-    border-radius: 7px;
-    border: 1px solid var(--line-2);
-    background: var(--side);
-    color: var(--t1);
-    font-size: 11.5px;
-    cursor: pointer;
-  }
-  .flow-runs-nav .run[data-selected="true"] {
-    border-color: var(--acc);
-    background: var(--acc-soft);
-  }
-  .flow-runs-nav .r-verdict.ok {
-    color: var(--ok-fg);
-  }
-  .flow-runs-nav .r-verdict.bad {
-    color: var(--bad-fg);
-  }
-  .flow-runs-nav .r-verdict.ask {
-    color: var(--ask-fg);
-  }
-  .flow-runs-nav .r-verdict.live {
-    color: var(--acc-2);
-  }
-
-  .flow-mini-gantt {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .flow-mini-gantt .g-row {
-    display: grid;
-    grid-template-columns: 52px minmax(0, 1fr);
-    align-items: center;
-    gap: 8px;
-    font-size: 11px;
-  }
-  .flow-mini-gantt .g-label {
-    color: var(--t2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .flow-mini-gantt .g-track {
-    position: relative;
-    height: 12px;
-    border-radius: 4px;
-    background: var(--sunken);
-    border: 1px solid var(--line);
-  }
-  .kinetic-runs-strip {
-    padding: 10px 14px 12px;
-    background: var(--panel);
-    border-top: 1px solid var(--line);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .kinetic-runs-strip[data-open="false"] {
-    display: none;
-  }
-  .flow-mini-gantt .bar {
-    position: absolute;
-    top: 1px;
-    bottom: 1px;
-    height: auto;
-    transform: none;
-    border-radius: 3px;
-    cursor: pointer;
-  }
-  .flow-mini-gantt .bar[data-selected="true"] {
-    outline: 1.5px solid var(--t1);
-    outline-offset: 1px;
   }
 
   @keyframes kiln-spin {
@@ -852,14 +726,12 @@
 
   :root[data-reduced-motion="true"] .kinetic-flow-card *,
   :root[data-reduced-motion="true"] .k-orbit-svg,
-  :root[data-reduced-motion="true"] .kinetic-flow-rail .is-heat-text,
   :root[data-reduced-motion="true"] .kinetic-flame-badge .kiln-step-flame-svg {
     animation: none !important;
   }
   @media (prefers-reduced-motion: reduce) {
     .kinetic-flow-card *,
     .k-orbit-svg,
-    .kinetic-flow-rail .is-heat-text,
     .kinetic-flame-badge .kiln-step-flame-svg {
       animation: none !important;
     }
