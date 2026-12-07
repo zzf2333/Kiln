@@ -125,18 +125,16 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
     }
   }
 
+  const hasBody = Boolean(prFeedback || prError || prStatusNote);
+
   return (
-    <section className="pr-feedback-panel" aria-label="GitHub PR 与 CI 反馈">
-      <div
-        className="row"
-        style={{
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: "8px",
-          flexWrap: "wrap",
-        }}
-      >
-        <div className="row" style={{ gap: "6px", alignItems: "center" }}>
+    <section
+      className="pr-feedback-panel"
+      data-has-body={hasBody ? "true" : "false"}
+      aria-label="GitHub PR 与 CI 反馈"
+    >
+      <div className="v7-pr-head">
+        <div className="v7-pr-title">
           <GitPrIcon />
           <strong>GitHub PR 与 CI 反馈</strong>
           {prFeedback ? (
@@ -156,15 +154,12 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
         </button>
       </div>
 
-      {prError ? <div className="alert-err">{prError}</div> : null}
-      {prStatusNote ? <div className="chip chip-ok">{prStatusNote}</div> : null}
+      {prError ? <div className="alert-err v7-pr-feedback-note">{prError}</div> : null}
+      {prStatusNote ? <div className="chip chip-ok v7-pr-feedback-note">{prStatusNote}</div> : null}
 
       {prFeedback ? (
-        <div className="col" style={{ gap: "8px" }}>
-          <div
-            className="row"
-            style={{ gap: "8px", flexWrap: "wrap", alignItems: "center", fontSize: "12.5px" }}
-          >
+        <div className="v7-pr-body">
+          <div className="v7-pr-meta">
             {isSafeHttpUrl(prFeedback.url) ? (
               <a href={prFeedback.url} target="_blank" rel="noreferrer" className="mono">
                 {prFeedback.title}
@@ -180,9 +175,7 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
 
           {prFeedback.checks.length > 0 ? (
             <div className="pr-feedback-list">
-              <div className="muted" style={{ fontSize: "12px" }}>
-                CI Checks
-              </div>
+              <div className="v7-pr-section-label">CI Checks</div>
               {prFeedback.checks.map((chk) => {
                 const checked = selectedCheckNames.includes(chk.name);
                 const verdict = chk.conclusion ?? chk.status;
@@ -210,16 +203,12 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
               })}
             </div>
           ) : (
-            <div className="muted" style={{ fontSize: "12px" }}>
-              暂无 CI Check 记录
-            </div>
+            <div className="muted v7-pr-empty">暂无 CI Check 记录</div>
           )}
 
           {prFeedback.comments.length > 0 ? (
             <div className="pr-feedback-list">
-              <div className="muted" style={{ fontSize: "12px" }}>
-                PR 评论 / Review（[外部不可信参考文本]）
-              </div>
+              <div className="v7-pr-section-label">PR 评论 / Review（[外部不可信参考文本]）</div>
               {prFeedback.comments.map((cm) => {
                 const checked = selectedCommentIds.includes(cm.id);
                 return (
@@ -234,8 +223,8 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
                         );
                       }}
                     />
-                    <div className="col" style={{ gap: "2px", minWidth: 0 }}>
-                      <div className="row" style={{ gap: "6px", flexWrap: "wrap" }}>
+                    <div className="v7-pr-comment-body">
+                      <div className="v7-pr-comment-head">
                         <span className="mono">@{cm.author}</span>
                         <span className="chip">
                           {cm.kind}
@@ -243,25 +232,20 @@ export function DetailPrFeedbackSection({ detail, store }: DetailPrFeedbackSecti
                         </span>
                         <span className="muted">[外部不可信参考文本]</span>
                       </div>
-                      <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                        {cm.body}
-                      </div>
+                      <div className="v7-pr-comment-text">{cm.body}</div>
                     </div>
                   </label>
                 );
               })}
             </div>
           ) : (
-            <div className="muted" style={{ fontSize: "12px" }}>
-              暂无 PR 评论或 Review
-            </div>
+            <div className="muted v7-pr-empty">暂无 PR 评论或 Review</div>
           )}
 
-          <div className="row" style={{ gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+          <div className="v7-pr-rework-bar">
             <input
               type="text"
-              className="input input-sm"
-              style={{ flex: 1, minWidth: "200px" }}
+              className="input input-sm v7-pr-note-input"
               placeholder="可选：补充给 Agent 的返工指示"
               aria-label="补充 PR 返工说明"
               value={prExtraNote}

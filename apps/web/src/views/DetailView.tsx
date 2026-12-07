@@ -671,7 +671,7 @@ export function DetailView() {
               花费 <b>{fmtUsd(taskCostUsd)}</b>
             </span>
             {taskSavedUsd > 0 ? (
-              <span style={{ color: "var(--ok-fg)" }}>净省 {fmtUsd(taskSavedUsd)}</span>
+              <span className="d-kpi-saved">净省 {fmtUsd(taskSavedUsd)}</span>
             ) : null}
           </div>
         </div>
@@ -740,7 +740,7 @@ export function DetailView() {
                   aria-label="临时沙盒产物目录"
                   data-scratch-workspace="true"
                 >
-                  <div className="ledger-align-head" style={{ flexWrap: "wrap" }}>
+                  <div className="ledger-align-head">
                     <b>沙盒产物目录</b>
                     <span className="ledger-align-headline mono" title={scratchWorkspaceDir}>
                       {scratchWorkspaceDir}
@@ -770,7 +770,7 @@ export function DetailView() {
                     </button>
                   </div>
                   {scratchWorkspaceFiles.length > 0 ? (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                    <div className="v7-scratch-files">
                       {scratchWorkspaceFiles.map((relFile) => (
                         <button
                           key={relFile}
@@ -801,15 +801,10 @@ export function DetailView() {
                     {childTasks.map((child) => {
                       const childChip = STATUS_CHIP[child.status];
                       return (
-                        <div
-                          key={child.id}
-                          className="log-item"
-                          style={{ gridTemplateColumns: "auto 1fr", alignItems: "center" }}
-                        >
+                        <div key={child.id} className="log-item v7-child-row">
                           <button
                             type="button"
-                            className="link mono"
-                            style={{ whiteSpace: "nowrap" }}
+                            className="link mono v7-nowrap"
                             onClick={() => store.openTask(child.id)}
                           >
                             {child.id}
@@ -912,28 +907,29 @@ export function DetailView() {
                 }}
               />
 
-              <DetailSessionOverviewFold
-                detail={detail}
-                normalizedRuns={normalizedRuns}
-                selectedIdx={selectedIdx}
-                nowMs={nowMs}
-                isRemote={state.authMode === "remote"}
-                rosterNames={state.roster.roster}
-                onSelectRun={(idx) => {
-                  const target = stageModel.runIdxToTarget[idx];
-                  if (target) {
-                    focusStageInLedger(target.stageId, target.itemId, idx);
-                  } else {
-                    store.selectRun(idx);
-                  }
-                }}
-                onOpenRunTui={(tid, dir) => void store.openRunTui(tid, dir)}
-              />
-
               <DetailTaskDocsSection
                 detail={detail}
                 hasAnyRuns={normalizedRuns.length > 0}
                 onOpenAttachment={(att) => setLightboxAttachment(att)}
+                leadingFold={
+                  <DetailSessionOverviewFold
+                    detail={detail}
+                    normalizedRuns={normalizedRuns}
+                    selectedIdx={selectedIdx}
+                    nowMs={nowMs}
+                    isRemote={state.authMode === "remote"}
+                    rosterNames={state.roster.roster}
+                    onSelectRun={(idx) => {
+                      const target = stageModel.runIdxToTarget[idx];
+                      if (target) {
+                        focusStageInLedger(target.stageId, target.itemId, idx);
+                      } else {
+                        store.selectRun(idx);
+                      }
+                    }}
+                    onOpenRunTui={(tid, dir) => void store.openRunTui(tid, dir)}
+                  />
+                }
               />
 
               <DetailRetroBudgetSection

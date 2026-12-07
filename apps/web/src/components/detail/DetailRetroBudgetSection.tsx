@@ -69,9 +69,9 @@ export function DetailRetroBudgetSection({
   return (
     <section className="ledger-section ledger-governance-tail">
       <div className="ledger-budget-strip">
-        <div className="ledger-sec-bar">
-          <span className="ledger-sec-title">资源水位与预算治理</span>
-          <span className="mono muted">
+        <div className="v7-sec-bar">
+          <span className="v7-sec-title">资源水位与预算治理</span>
+          <span className="v7-sec-sub mono">
             执行 {runsCount} 次 · 返工 {returnedCount} / {card.limits.review_rounds} · 累计{" "}
             {fmtTokens(detail.usage.totalTokens)} tok ({fmtUsd(taskCostUsd)})
           </span>
@@ -151,15 +151,14 @@ export function DetailRetroBudgetSection({
                 />
               </div>
             ) : null}
-            <div style={{ display: "flex", gap: "6px", marginTop: "6px", alignItems: "center" }}>
+            <div className="v7-budget-controls">
               <input
                 type="number"
                 step="0.01"
                 min={0.01}
                 placeholder="不限 (USD)"
                 aria-label="单卡 USD 预算上限"
-                className="input mono input-sm"
-                style={{ width: "120px" }}
+                className="input mono input-sm v7-budget-input"
                 value={budgetInput}
                 onChange={(e) => setBudgetInput((e.currentTarget as HTMLInputElement).value)}
               />
@@ -210,7 +209,7 @@ export function DetailRetroBudgetSection({
       taskState.status === "external" ? (
         <section className="retro-card" aria-label="任务复盘（RETRO）">
           <div className="retro-card-head">
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div className="v7-retro-head-left">
               <h4>任务复盘（RETRO）</h4>
               {detail.retro?.report.high_signal ? (
                 <span className="chip chip-warn">高信号任务</span>
@@ -223,7 +222,7 @@ export function DetailRetroBudgetSection({
                 </span>
               ) : null}
             </div>
-            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            <div className="v7-retro-head-actions">
               <button
                 type="button"
                 className="btn btn-sm"
@@ -285,16 +284,18 @@ export function DetailRetroBudgetSection({
 
           {detail.retro ? (
             <>
-              <p className="retro-summary">{detail.retro.report.summary}</p>
-              {detail.retro.report.signals.length > 0 ? (
-                <div className="retro-signals">
-                  {detail.retro.report.signals.map((sig) => (
-                    <span key={sig} className="chip">
-                      {sig}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
+              <div className="v7-retro-body-head">
+                <p className="retro-summary">{detail.retro.report.summary}</p>
+                {detail.retro.report.signals.length > 0 ? (
+                  <div className="retro-signals">
+                    {detail.retro.report.signals.map((sig) => (
+                      <span key={sig} className="chip">
+                        {sig}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
 
               <div className="retro-metrics">
                 <span>
@@ -365,7 +366,7 @@ export function DetailRetroBudgetSection({
                     {showRetroMd ? "收起 RETRO.md 全文" : "展开 RETRO.md 全文"}
                   </button>
                   {showRetroMd ? (
-                    <div className="ledger-doc-sheet" style={{ marginTop: "8px" }}>
+                    <div className="v7-retro-md-sheet">
                       <MarkdownContent text={detail.retro.markdown} />
                     </div>
                   ) : null}
@@ -373,7 +374,7 @@ export function DetailRetroBudgetSection({
               ) : null}
             </>
           ) : (
-            <p className="muted" style={{ fontSize: "12.5px" }}>
+            <p className="muted v7-retro-empty">
               尚未生成复盘报告，点击上方按钮可立即生成 0-Token 确定性归因或冷只读 AI 深度分析。
             </p>
           )}

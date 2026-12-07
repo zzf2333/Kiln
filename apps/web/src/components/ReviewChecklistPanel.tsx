@@ -6,6 +6,7 @@ import type {
   StageId,
   TaskStatus,
 } from "@kiln/protocol/web";
+import { ChevronDownGlyph } from "./detail/DetailStageIcons";
 import { resolveTaskChecklist } from "../api/client";
 
 export interface ReviewChecklistPanelProps {
@@ -54,12 +55,14 @@ export function ReviewChecklistPanel({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
 
   useEffect(() => {
     setDrafts({});
     setExtraNote("");
     setErrorMsg(null);
     setStatusMsg(null);
+    setArchivedOpen(false);
   }, [taskId]);
 
   if (items.length === 0) {
@@ -199,7 +202,7 @@ export function ReviewChecklistPanel({
           const draft = drafts[item.id];
           const activeDisp = draft?.disposition;
           return (
-            <div key={item.id} className="checklist-row">
+            <div key={item.id} className="checklist-row" data-sev={item.severity}>
               <div className="checklist-row-head">
                 <div className="checklist-row-main">
                   <span className={severityBadgeClass(item.severity)}>
@@ -276,44 +279,75 @@ export function ReviewChecklistPanel({
     );
   };
 
-  return (
-    <section
-      className="checklist-panel"
-      aria-label={allPassed ? "真实验收场景核验明细" : "审查与验收缺陷交互清单"}
-    >
-      <div className="checklist-head">
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <h4>
-            {allPassed
-              ? `验收场景明细（全部通过 · ${items.length}）`
-              : `审查与验收缺陷清单（${items.length}）`}
-          </h4>
-          <span className="muted" style={{ fontSize: "12px" }}>
-            {allPassed
-              ? "所有真实验收场景均已核验通过"
-              : readOnly
-                ? "任务已归档，以下为审查与验收核验记录"
-                : "可逐条选择「打回修复」或「确认豁免（需附理由）」"}
-          </span>
-        </div>
-      </div>
+  const headingNode = (
+    <div className="checklist-head-main">
+      <h4>
+        {allPassed
+          ? `验收场景明细（全部通过 · ${items.length}）`
+          : `审查与验收缺陷清单（${items.length}）`}
+      </h4>
+      <span className="checklist-subtitle">
+        {allPassed
+          ? "所有真实验收场景均已核验通过"
+          : readOnly
+            ? "任务已归档，以下为审查与验收核验记录"
+            : "可逐条选择「打回修复」或「确认豁免（需附理由）」"}
+      </span>
+    </div>
+  );
 
+  const bodyNodes = (
+    <>
       {errorMsg ? (
-        <div className="alert-err" role="alert">
+        <div className="alert-err checklist-feedback" role="alert">
           {errorMsg}
         </div>
       ) : null}
-      {statusMsg ? <div className="chip chip-ok">{statusMsg}</div> : null}
+      {statusMsg ? <div className="chip chip-ok checklist-feedback">{statusMsg}</div> : null}
 
       {renderGroup(`独立审查缺陷（Reviewer · ${reviewItems.length}）`, reviewItems)}
       {renderGroup(`真实验收场景（Verifier · ${acceptItems.length}）`, acceptItems)}
+    </>
+  );
+
+  return (
+    <section
+      className="checklist-panel"
+      data-readonly={effectiveReadOnly ? "true" : "false"}
+      data-tone={allPassed ? "ok" : effectiveReadOnly ? "muted" : "ask"}
+      aria-label={allPassed ? "真实验收场景核验明细" : "审查与验收缺陷交互清单"}
+    >
+      {effectiveReadOnly ? (
+        <details className="v7-checklist-fold" open={archivedOpen}>
+          <summary
+            className="checklist-head v7-checklist-summary"
+            onClick={(e) => {
+              e.preventDefault();
+              setArchivedOpen((v) => !v);
+            }}
+          >
+            {headingNode}
+            <span className="v7-checklist-toggle mono">
+              <span>{archivedOpen ? "收起明细" : "展开明细"}</span>
+              <span className="v7-fold-chevron" aria-hidden="true">
+                <ChevronDownGlyph />
+              </span>
+            </span>
+          </summary>
+          {bodyNodes}
+        </details>
+      ) : (
+        <>
+          <div className="checklist-head">{headingNode}</div>
+          {bodyNodes}
+        </>
+      )}
 
       {!effectiveReadOnly && selectedEntries.length > 0 ? (
         <div className="checklist-foot">
           <input
             type="text"
-            className="input input-sm"
-            style={{ flex: 1, minWidth: "200px" }}
+            className="input input-sm checklist-note-input"
             aria-label="清单总补充说明（可选）"
             placeholder="可选：补充整体返工或豁免说明"
             value={extraNote}
