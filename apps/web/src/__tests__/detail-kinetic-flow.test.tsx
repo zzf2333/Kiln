@@ -228,11 +228,22 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
     const { store } = harness;
     const { container } = await harness.mount();
 
-    const drawer = container.querySelector('[data-detail-drawer="true"]') as HTMLElement | null;
-    expect(drawer).toBeTruthy();
-    expect(drawer?.getAttribute("data-open")).toBe("false");
+    const stageLedger = container.querySelector('[data-stage-ledger="true"]') as HTMLElement | null;
+    expect(stageLedger).toBeTruthy();
 
     const flowRail = screen.getByLabelText("实况执行流程轨");
+    const stationCount = flowRail.querySelectorAll(
+      ".kinetic-row-main [data-node-kind], .kinetic-stations [data-node-kind]",
+    ).length;
+    const ledgerRows = container.querySelectorAll('[data-stage-ledger="true"] .stage-row');
+    expect(ledgerRows.length).toBe(stationCount);
+    expect(
+      container.querySelectorAll('[data-stage-ledger="true"] .stage-row[data-open="true"]').length,
+    ).toBe(1);
+
+    const timelineStrip = flowRail.querySelector(".kinetic-runs-strip") as HTMLElement | null;
+    expect(timelineStrip?.getAttribute("data-open")).toBe("false");
+
     const intakeStation = flowRail.querySelector('[data-kinetic-id="intake"]');
     const deliverStation = flowRail.querySelector('[data-kinetic-id="deliver"]');
     expect(intakeStation?.querySelector(".k-pin.in")).toBeNull();
@@ -246,15 +257,28 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
     fireEvent.click(planBtn!);
 
     await waitFor(() => {
-      expect(drawer?.getAttribute("data-open")).toBe("true");
+      const openRows = container.querySelectorAll(
+        '[data-stage-ledger="true"] .stage-row[data-open="true"]',
+      );
+      expect(openRows.length).toBe(1);
+      expect(openRows[0]?.getAttribute("data-stage-id")).toBe("plan");
       expect(screen.getByLabelText("步骤台账工作台").textContent).toContain("任务 A 方案输入");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "收起详情台账" }));
-    expect(drawer?.getAttribute("data-open")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "收起当前阶段" }));
+    expect(
+      container.querySelectorAll('[data-stage-ledger="true"] .stage-row[data-open="true"]').length,
+    ).toBe(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "展开查看执行记录与证据" }));
-    expect(drawer?.getAttribute("data-open")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "展开核心阶段" }));
+    expect(
+      container.querySelectorAll('[data-stage-ledger="true"] .stage-row[data-open="true"]').length,
+    ).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "展开轮次时间轴" }));
+    expect(timelineStrip?.getAttribute("data-open")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "收起时间轴" }));
+    expect(timelineStrip?.getAttribute("data-open")).toBe("false");
 
     await act(async () => {
       store.openTask("t-kin-b");
@@ -263,19 +287,22 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
       expect(store.getState().taskDetails["t-kin-b"]).toBeTruthy();
     });
 
-    const drawerB = container.querySelector('[data-detail-drawer="true"]') as HTMLElement | null;
-    expect(drawerB?.getAttribute("data-open")).toBe("false");
+    const ledgerB = container.querySelector('[data-stage-ledger="true"]') as HTMLElement | null;
+    expect(ledgerB?.querySelectorAll('.stage-row[data-open="true"]').length).toBe(1);
     const alertsBand = container.querySelector(".detail-alerts-band");
     expect(alertsBand?.textContent).toContain("修改了高风险安全路径");
-    expect(drawerB?.contains(alertsBand)).toBe(false);
+    expect(ledgerB?.contains(alertsBand)).toBe(false);
 
     await act(async () => {
       store.openTask("t-kin-a");
     });
-    const drawerBackA = container.querySelector(
-      '[data-detail-drawer="true"]',
-    ) as HTMLElement | null;
-    expect(drawerBackA?.getAttribute("data-open")).toBe("false");
+    await waitFor(() => {
+      expect(
+        container
+          .querySelectorAll('[data-stage-ledger="true"] .stage-row[data-open="true"]')[0]
+          ?.getAttribute("data-stage-id"),
+      ).toBe("implement");
+    });
   });
 
   it("renders crisp SVG wire paths, supports >2x DPR canvas buffer, and redraws under reduced motion", async () => {
