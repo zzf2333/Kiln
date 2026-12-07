@@ -8,6 +8,7 @@ import "./styles/detail-ledger.css";
 import "./styles/detail-stage-ledger.css";
 import "./styles/detail-sections-v7.css";
 import "./styles/detail-archive-tail-v7.css";
+import "./styles/usage-ledger-v7.css";
 import "./styles/v010-orchestration.css";
 import { App } from "./app";
 import { applyThemeToDocument, readStoredThemePreference } from "./state/theme";
