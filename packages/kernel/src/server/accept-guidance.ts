@@ -432,19 +432,14 @@ export function countConsecutiveAcceptFailures(
   return streak;
 }
 
-/**
- * Forces a fresh cold session for `implement` after consecutive gate/accept rework failures
- * or deep rework rounds (`round >= 4`) to prevent long-session context fatigue.
- */
-export function shouldForceColdImplementSession(input: {
-  round: number;
-  hasConsecutiveGateFailure: boolean;
-  consecutiveAcceptFailures: number;
-}): boolean {
-  return (
-    input.hasConsecutiveGateFailure || input.consecutiveAcceptFailures >= 2 || input.round >= 4
-  );
-}
+export {
+  DEFAULT_COLD_RESET_CONTEXT_PERCENT,
+  DEFAULT_COLD_RESET_FALLBACK_ROUND,
+  isReceiptSchemaOnlyGateFailure,
+  shouldForceColdImplementSession,
+  shouldPreferSequentialAcceptBeforeReview,
+  type ShouldForceColdImplementSessionInput,
+} from "./hot-rework-policy.js";
 
 /**
  * Formats operator escalation prompt when subtask-barrier integration verify fails.

@@ -324,7 +324,7 @@ describe("frozen accept probes E2E, cold implement reset, and evidence guidance"
     expect(implGates[2]?.probes_ok).toBe(true);
   }, 15_000);
 
-  it("forces cold implement session on >=2 consecutive accept failures or round >= 4 while preserving warm round <= 3", () => {
+  it("forces cold implement session on >=2 consecutive accept failures, high context (>=75%), or fallback round >= 8 while preserving healthy warm rounds", () => {
     const root = makeTempDir("kiln-cold-");
     tempDirs.push(root);
     const store = new KilnStore({ kilnHome: path.join(root, "kiln-home") });
@@ -391,6 +391,21 @@ describe("frozen accept probes E2E, cold implement reset, and evidence guidance"
     expect(
       shouldForceColdImplementSession({
         round: 4,
+        hasConsecutiveGateFailure: false,
+        consecutiveAcceptFailures: 0,
+      }),
+    ).toBe(false);
+    expect(
+      shouldForceColdImplementSession({
+        round: 4,
+        hasConsecutiveGateFailure: false,
+        consecutiveAcceptFailures: 0,
+        contextPercent: 75,
+      }),
+    ).toBe(true);
+    expect(
+      shouldForceColdImplementSession({
+        round: 8,
         hasConsecutiveGateFailure: false,
         consecutiveAcceptFailures: 0,
       }),
