@@ -32,6 +32,7 @@ import {
 import {
   appendTaskBoardEntryBestEffort,
   compactBoardText,
+  extractLatestImplementDecidedNotes,
   getTaskBoardDiskPath,
   readRecentTaskBoardEntriesSafe,
   recordAcceptBoardEntry,
@@ -249,7 +250,8 @@ export function decideWarmImplementPrompt(input: {
     ...(entry.refs && entry.refs.length > 0 ? { refs: entry.refs } : {}),
   }));
 
-  const decisionNotes: string[] = [];
+  const decidedNotes = extractLatestImplementDecidedNotes(store, card.id);
+  const decisionNotes: string[] = decidedNotes.slice(-3);
   if (probeCheckHint) {
     decisionNotes.push(probeCheckHint);
   }
@@ -261,6 +263,14 @@ export function decideWarmImplementPrompt(input: {
     decisionNotes.push(`纠偏指令 (${note.at}): ${note.message}`);
   }
 
+  // Never let receipt-only repair swallow fresh human/advisor /decide(resume) instructions.
+  const effectiveLastGate =
+    decidedNotes.length > 0 &&
+    reworkContext.lastGate !== null &&
+    isReceiptSchemaOnlyGateFailure(reworkContext.lastGate)
+      ? null
+      : reworkContext.lastGate;
+
   return decideImplementSessionMode({
     round,
     hasWarmSession: true,
@@ -271,7 +281,7 @@ export function decideWarmImplementPrompt(input: {
     reuseCount: warmEntry.reuseCount,
     hasConsecutiveGateFailure,
     consecutiveAcceptFailures,
-    lastGate: reworkContext.lastGate,
+    lastGate: effectiveLastGate,
     delta: {
       taskId: card.id,
       runId,
@@ -281,7 +291,7 @@ export function decideWarmImplementPrompt(input: {
       mcpEnabled,
       ...(receiptPath !== undefined ? { receiptPath } : {}),
       ...(boardRefs.length > 0 ? { boardRefs } : {}),
-      ...(reworkContext.lastGate !== null ? { lastGate: reworkContext.lastGate } : {}),
+      ...(effectiveLastGate !== null ? { lastGate: effectiveLastGate } : {}),
       ...(reworkContext.lastAcceptReport !== null
         ? { lastAcceptReport: reworkContext.lastAcceptReport }
         : {}),

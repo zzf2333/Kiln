@@ -13,6 +13,7 @@ import {
   NOOP_DELIVER_STEP,
   findRunDir,
   initGitRepo,
+  initSpaceAndConfigs,
   makeLimits,
   makeRoster,
   makeSeqParallelMockBackend,
@@ -403,5 +404,115 @@ describe("Phase 1-3 efficiency integration: hot rework, cold reset, #seq board, 
     expect(parBoard.map((e) => e.kind)).toEqual(
       expect.arrayContaining(["plan", "accept", "review"]),
     );
+  }, 30_000);
+
+  it("preserves human /decide(resume) rationale in warm_rework delta after worker need_decision", async () => {
+    const root = mkTempRoot("kiln-eff-decide-", tempDirs);
+    const { repoPath, baseCommit } = initGitRepo(root);
+    const acceptCmd =
+      "node -e \"process.exit(require('fs').readFileSync('src/app.ts','utf8').includes('poolSize = 10') ? 0 : 1)\"";
+    const snap = computeFrozenSnapshot(repoPath, [], acceptCmd);
+    const backend = makeWarmMultiBackend(false);
+
+    const server = new KilndServer({
+      kilnHome: path.join(root, "kiln-home"),
+      port: 0,
+      publicDir: null,
+      enableOrchestrator: true,
+      tokenSecret: "eff-decide-warm-secret-0123456789a",
+      deliverHandler: () => ({ status: "done", deliverRef: "ok" }),
+      approvalHandler: async (req, ctx) => {
+        const wt = path.join(server.store.paths.workspaceDir(ctx.taskId), "worktree");
+        if (req.action === "ask_human") {
+          writeFileAtomic(
+            resolveWorkerDropboxReceiptPath(server.store, ctx.runId),
+            `---\nrun_id: "${ctx.runId}"\ncontract_version: 1\noutcome: need_decision\ncategory: scope_clarification\nquestion: "Postgres 连接池大小应设多少？"\ninput_ref: ${baseCommit}\noutput_ref: HEAD\nchanged_paths: []\naccept_result: skipped\nis_bugfix: false\ncomplexity_escalate: false\n---\n## 改动说明\n待确认连接池参数\n\n## 验证命令与真实输出\nskipped\n\n## 未完成或待决问题\n请确认 Postgres 连接池大小\n`,
+          );
+        } else if (req.action === "apply_decision") {
+          fs.writeFileSync(path.join(wt, "src", "app.ts"), "export const poolSize = 10;\n");
+          writeFileAtomic(
+            resolveWorkerDropboxReceiptPath(server.store, ctx.runId),
+            workerReceipt(ctx.runId, baseCommit, ["src/app.ts"]),
+          );
+        }
+        await ctx.backend.answer(req.id, true);
+      },
+    });
+    servers.push(server);
+    server.backendRegistry.register(backend);
+    initSpaceAndConfigs(server, repoPath);
+
+    backend.enqueueScript(
+      [
+        { kind: "context_window", usedTokens: 25_000, contextWindowTokens: 100_000, percent: 25 },
+        { kind: "approval", action: "ask_human", detail: "r1" },
+        { kind: "exit", reason: "completed" },
+      ],
+      { taskId: "t-warm-decide", role: "worker", turnNumber: 1 },
+    );
+    backend.enqueueScript(
+      [
+        { kind: "approval", action: "apply_decision", detail: "r2" },
+        { kind: "exit", reason: "completed" },
+      ],
+      { taskId: "t-warm-decide", role: "worker", turnNumber: 2 },
+    );
+
+    server.stateMachine.createTask(
+      mkCard({
+        id: "t-warm-decide",
+        track: "L1",
+        workflow: buildWorkflowPreset("quick"),
+        goal: "Configure Postgres connection pool",
+        end: "src/app.ts exports poolSize = 10",
+        acceptCmd,
+        acceptFilesHash: snap.hash,
+        scope: ["src/app.ts"],
+      }),
+      "# Warm Decide Brief",
+    );
+    await server.start();
+    await waitUntil(
+      () => server.store.getTaskIndex("t-warm-decide")?.status === "waiting",
+      "t-warm-decide waiting",
+    );
+
+    const pending = server.pendingDecisions.get("t-warm-decide")!;
+    const resumeOpt = pending.options.find((o) => o.action === "resume")!;
+    const humanRationale = "使用 Postgres 连接池 10，保持单连接超时 5s";
+    const res = await server.app.request(
+      new Request("http://127.0.0.1/api/tasks/t-warm-decide/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision_id: pending.id,
+          option_id: resumeOpt.id,
+          rationale: humanRationale,
+          apply_ledger_rule: false,
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+
+    await waitUntil(
+      () => server.store.getTaskIndex("t-warm-decide")?.status === "done",
+      "t-warm-decide done",
+    );
+
+    const run1Meta = readYamlOptional(
+      server.store.paths.runYaml("t-warm-decide", "001-implement"),
+      RunMetaSchema,
+    );
+    const run2Meta = readYamlOptional(
+      server.store.paths.runYaml("t-warm-decide", "002-implement"),
+      RunMetaSchema,
+    );
+    expect(run2Meta?.session_reused).toBe(true);
+    expect(run2Meta?.session_resume_mode).toBe("warm_memory");
+    expect(run2Meta?.session_ref.sessionId).toBe(run1Meta?.session_ref.sessionId);
+
+    const sends = backend.getRecordedSends();
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.message).toContain(humanRationale);
   }, 30_000);
 });

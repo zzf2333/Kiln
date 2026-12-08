@@ -1,6 +1,7 @@
 import {
   AcceptVerificationReportSchema,
   parseAndValidateReceipt,
+  parseFrontmatterMarkdown,
   type AcceptVerificationReport,
   type GateReport,
   type RunMeta,
@@ -273,4 +274,146 @@ export function recordSubtaskWaveBoardEntry(input: {
     details: waveSummaryLines.slice(0, 6),
   });
   return waveSummaryLines;
+}
+
+interface ParsedDecisionBlock {
+  id: string;
+  decider: string;
+  decidedAt: string;
+  rationale: string;
+  selectedLabel: string;
+  chosenApproach: string;
+}
+
+function parseDecisionBlocks(rawDecisions: string): ParsedDecisionBlock[] {
+  const trimmed = rawDecisions.trim();
+  if (!trimmed) return [];
+  const lines = trimmed.split(/\r?\n/);
+  const starts: number[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const isStart = lines[i] === "---" && (i === 0 || lines[i - 1]?.trim() === "");
+    if (isStart) {
+      let closeIdx = -1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j] === "---") {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx > i + 1) {
+        const fmLines = lines.slice(i + 1, closeIdx);
+        if (fmLines.some((l) => /^(?:decider|decided_at|schema_version):/.test(l))) {
+          starts.push(i);
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+
+  const blocks: ParsedDecisionBlock[] = [];
+  for (let idx = 0; idx < starts.length; idx += 1) {
+    const start = starts[idx]!;
+    const end = idx + 1 < starts.length ? starts[idx + 1]! : lines.length;
+    const rawBlock = lines.slice(start, end).join("\n").trim();
+    try {
+      const parsed = parseFrontmatterMarkdown(rawBlock);
+      const fm = parsed.frontmatter;
+      const id = typeof fm.id === "string" ? fm.id.trim() : "";
+      if (!id) continue;
+      const decider = typeof fm.decider === "string" ? fm.decider.trim() : "human";
+      const decidedAt = typeof fm.decided_at === "string" ? fm.decided_at.trim() : "";
+      const fmRationale = typeof fm.rationale === "string" ? fm.rationale.trim() : "";
+      const bodyLines = parsed.body.split(/\r?\n/).map((l) => l.trim());
+      const bodyRationale =
+        bodyLines
+          .find((l) => l.startsWith("- 说明:"))
+          ?.slice("- 说明:".length)
+          .trim() ?? "";
+      const selectedRaw =
+        bodyLines
+          .find((l) => l.startsWith("- 选中项:"))
+          ?.slice("- 选中项:".length)
+          .trim() ?? "";
+      const selectedLabel = selectedRaw.replace(/^`[^`]+`\s*[—-]\s*/, "").trim();
+      const chosenApproach =
+        bodyLines
+          .find((l) => l.startsWith("- 选定方案:"))
+          ?.slice("- 选定方案:".length)
+          .trim() ?? "";
+      blocks.push({
+        id,
+        decider,
+        decidedAt,
+        rationale: fmRationale || bodyRationale,
+        selectedLabel,
+        chosenApproach,
+      });
+    } catch {
+      // Ignore malformed historical block; never block warm dispatch.
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Extracts concise human/advisor `/decide(action="resume")` rationale lines recorded after
+ * the latest `running(implement)` event so warm `backend.send()` resumes never drop user guidance.
+ */
+export function extractLatestImplementDecidedNotes(store: KilnStore, taskId: string): string[] {
+  const stateEvents = store.readStateEvents(taskId);
+  let lastImplRunIdx = -1;
+  for (let idx = stateEvents.length - 1; idx >= 0; idx -= 1) {
+    const ev = stateEvents[idx]!;
+    if (ev.type === "running" && ev.stage === "implement") {
+      lastImplRunIdx = idx;
+      break;
+    }
+  }
+  const lastImplRunAt = lastImplRunIdx >= 0 ? stateEvents[lastImplRunIdx]!.at : "";
+  const resumedDecisions = stateEvents
+    .slice(lastImplRunIdx + 1)
+    .filter(
+      (ev): ev is Extract<(typeof stateEvents)[number], { type: "decided" }> =>
+        ev.type === "decided" && ev.action === "resume",
+    );
+
+  const rawDecisions = readOptionalText(store.paths.decisionsMd(taskId)) ?? "";
+  const blocks = rawDecisions ? parseDecisionBlocks(rawDecisions) : [];
+  const blockById = new Map(blocks.map((b) => [b.id, b]));
+  const seenIds = new Set<string>();
+  const notes: string[] = [];
+
+  for (const ev of resumedDecisions) {
+    seenIds.add(ev.decision_id);
+    const block = blockById.get(ev.decision_id);
+    if (block) {
+      const mainText = block.rationale || block.chosenApproach || block.selectedLabel;
+      const optSuffix =
+        block.selectedLabel && mainText && !mainText.includes(block.selectedLabel)
+          ? ` [选中: ${block.selectedLabel}]`
+          : "";
+      if (mainText) {
+        notes.push(`裁决(${block.decider}): ${mainText}${optSuffix}`);
+        continue;
+      }
+    }
+    notes.push(
+      `裁决(resume): decision=${ev.decision_id}${ev.target_stage ? ` -> ${ev.target_stage}` : ""}`,
+    );
+  }
+
+  for (const block of blocks) {
+    if (seenIds.has(block.id)) continue;
+    if (block.decider === "advisor" && lastImplRunAt && block.decidedAt > lastImplRunAt) {
+      const mainText = block.chosenApproach || block.rationale;
+      if (mainText) {
+        notes.push(`顾问裁决: ${mainText}`);
+      }
+    }
+  }
+
+  return notes;
 }

@@ -423,8 +423,8 @@ export function buildWarmReworkDeltaMessage(input: WarmReworkDeltaInput): string
   const notes = (input.decisionNotes ?? [])
     .map((n) => n.trim())
     .filter(Boolean)
-    .slice(0, 5)
-    .map((n) => `- ${headOf(n, 260)}`);
+    .slice(0, 6)
+    .map((n) => `- ${headOf(n, 500)}`);
   return assembleBounded(
     header,
     [
