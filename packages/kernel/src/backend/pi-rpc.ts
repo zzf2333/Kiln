@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { type ProviderEntry, type RunEvent, type SessionRef } from "@kiln/protocol";
 import { buildPiPromptPayload } from "./attachment-input.js";
-import { buildPiSessionArgs } from "./pi-rpc-args.js";
 import {
   PI_RPC_CAPABILITIES,
   extractPiRawUsage,
@@ -28,6 +29,7 @@ import {
 } from "./stdio-rpc.js";
 import { DEFAULT_INTERRUPT_TURN_TIMEOUT_MS, waitForQueueFinishWithin } from "./turn-interrupt.js";
 import {
+  SessionResumeUnavailableError,
   assertRoleAgentEligible,
   isReadOnlyRole,
   type ApprovalHandler,
@@ -351,14 +353,75 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
   }
 
   private buildSessionArgs(runSpec: BackendRunSpec, isReadOnly: boolean): string[] {
-    return buildPiSessionArgs({
-      providerId: this.provider.id,
-      providerArgs: this.provider.args,
-      discoveredModels: this.discoveredModels,
-      kilnHome: this.kilnHome,
-      runSpec,
-      isReadOnly,
-    });
+    const args = stripConflictingPiFlags(
+      this.provider.args.length > 0 ? this.provider.args : ["--mode", "rpc"],
+    );
+
+    const matched = this.discoveredModels?.find(
+      (m) => m.fullId === runSpec.model || m.modelId === runSpec.model,
+    );
+    if (matched?.provider) {
+      args.push("--provider", matched.provider, "--model", matched.modelId);
+    } else if (runSpec.model.includes("/")) {
+      const slash = runSpec.model.indexOf("/");
+      const prov = runSpec.model.slice(0, slash).trim();
+      const mod = runSpec.model.slice(slash + 1).trim();
+      if (prov && mod) {
+        args.push("--provider", prov, "--model", mod);
+      } else {
+        args.push("--model", runSpec.model);
+      }
+    } else {
+      args.push("--model", runSpec.model);
+    }
+
+    if (runSpec.reasoningEffort) {
+      args.push("--thinking", runSpec.reasoningEffort);
+    }
+
+    if (isReadOnly) {
+      args.push("--tools", "read,grep,find,ls", "--no-mcp");
+    } else if (runSpec.role === "verifier") {
+      args.push("--exclude-tools", "edit");
+    }
+
+    const hasExplicitSessionFlag =
+      this.provider.args.includes("--session") ||
+      this.provider.args.includes("--session-dir") ||
+      this.provider.args.includes("--no-session");
+    if (!hasExplicitSessionFlag) {
+      const resumePath = runSpec.resumeSession?.providerSessionPath?.trim();
+      const resumeId = runSpec.resumeSession?.providerSessionId?.trim();
+      if (resumePath) {
+        if (!fs.existsSync(resumePath)) {
+          throw new SessionResumeUnavailableError(
+            this.provider.id,
+            `Pi session file does not exist: ${resumePath}`,
+          );
+        }
+        args.push("--session", resumePath);
+      } else if (resumeId) {
+        args.push("--session", resumeId);
+      } else if (runSpec.persistSession === true || !runSpec.freshContext) {
+        if (this.kilnHome) {
+          const sessionDir = path.join(
+            path.resolve(this.kilnHome),
+            "agent-homes",
+            "pi",
+            "sessions",
+          );
+          fs.mkdirSync(sessionDir, {
+            recursive: true,
+            ...(process.platform !== "win32" ? { mode: 0o700 } : {}),
+          });
+          args.push("--session-dir", sessionDir);
+        }
+      } else {
+        args.push("--no-session");
+      }
+    }
+
+    return args;
   }
 
   async start(runSpec: BackendRunSpec): Promise<SessionRef> {
