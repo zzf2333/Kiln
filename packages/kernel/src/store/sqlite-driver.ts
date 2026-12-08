@@ -25,6 +25,7 @@ export interface SqliteDatabase {
 
 export interface OpenSqliteOptions {
   driver?: SqliteRuntimeKind;
+  readOnly?: boolean;
 }
 
 interface RawRunResult {
@@ -46,13 +47,16 @@ interface RawSqliteDatabase {
 }
 
 interface BunSqliteModule {
-  Database: new (path: string, options?: { strict?: boolean }) => RawSqliteDatabase;
+  Database: new (
+    path: string,
+    options?: { strict?: boolean; readonly?: boolean },
+  ) => RawSqliteDatabase;
 }
 
 interface NodeSqliteModule {
   DatabaseSync: new (
     path: string,
-    options?: { allowUnknownNamedParameters?: boolean },
+    options?: { allowUnknownNamedParameters?: boolean; readOnly?: boolean },
   ) => RawSqliteDatabase;
 }
 
@@ -237,7 +241,10 @@ export function openSqliteDatabase(
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`Failed to load built-in "bun:sqlite": ${msg}`, { cause: err });
     }
-    const raw = new bunMod.Database(dbPath, { strict: true });
+    const raw = new bunMod.Database(
+      dbPath,
+      options.readOnly ? { readonly: true, strict: true } : { strict: true },
+    );
     return new DualSqliteDatabase("bun:sqlite", raw);
   }
 
@@ -251,6 +258,11 @@ export function openSqliteDatabase(
       { cause: err },
     );
   }
-  const raw = new nodeMod.DatabaseSync(dbPath, { allowUnknownNamedParameters: true });
+  const raw = new nodeMod.DatabaseSync(
+    dbPath,
+    options.readOnly
+      ? { readOnly: true, allowUnknownNamedParameters: true }
+      : { allowUnknownNamedParameters: true },
+  );
   return new DualSqliteDatabase("node:sqlite", raw);
 }

@@ -8,6 +8,7 @@ export {
   isGateReportPassed,
   type GateReportPassFields,
 } from "./constants.js";
+export * from "./diagnose.js";
 export * from "./events.js";
 export * from "./express.js";
 export * from "./mcp.js";

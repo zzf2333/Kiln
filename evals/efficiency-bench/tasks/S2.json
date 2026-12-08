@@ -1,0 +1,17 @@
+{
+  "tier": "S2",
+  "id": "s2-rework",
+  "title": "S2: RGBA raster canvas, 32-bit PNG, character encoders, and BlockRenderer compat",
+  "preset": "standard_dev",
+  "autonomy": "cruise",
+  "priority": "P1",
+  "accept_cmd": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+  "scope": [
+    "src/render/image/**",
+    "src/render/charEncoders.ts",
+    "src/core/block.ts",
+    "src/index.ts",
+    "test/render/**"
+  ],
+  "prompt": "Implement the RGBA raster-to-character and 32-bit RGBA PNG pipeline in ink-hud, preserving all existing `RgbCanvas`, `createRgbPng`, `createRgbPngFromBuffer`, `BlockRenderer` glyph tests (`test/core/block.test.ts`, `test/core/blockLUT.test.ts`), and component snapshot tests:\n\n1. RGBA Canvas (`src/render/image/canvas.ts`, re-exported from `src/index.ts`):\n   - Export `type RGBA = [number, number, number, number]` and `class RgbaCanvas`.\n   - `constructor(width: number, height: number, bgColor: RGBA = [0, 0, 0, 0])` using a contiguous `Uint8Array(width * height * 4)`.\n   - Methods: `clear(bgColor?: RGBA): void`, `setPixel(x: number, y: number, color: RGB | RGBA, alpha?: number): void` (alpha-blending over existing RGBA pixel; out-of-bounds and non-finite coordinates ignored), `getPixel(x: number, y: number): RGBA | undefined`, `toBuffer(): Uint8Array`, `toPng(): Buffer | null`, `drawLine(...)`, `drawRect(...)`.\n\n2. 32-bit RGBA PNG encoder (`src/render/image/png.ts`, re-exported from `src/index.ts`):\n   - Export `createRgbaPngFromBuffer(rgbaBytes: Uint8Array, width: number, height: number): Buffer` producing a valid 8-bit RGBA (`colorType = 6`) PNG buffer.\n\n3. Character Encoders (`src/render/charEncoders.ts`, re-exported from `src/index.ts`):\n   - Export `encodeRgbaToHalfBlock(rgba: Uint8Array, width: number, height: number): RenderedLine[]` mapping `1x2` pixel cells to Unicode half-block characters (`' '`, `'▀'`, `'▄'`, `'█'`) with `#rrggbb` foreground/background colors.\n   - Export `encodeRgbaToBraille(rgba: Uint8Array, width: number, height: number): RenderedLine[]` mapping `2x4` pixel cells to Unicode Braille (`U+2800..U+28FF`) with dominant `#rrggbb` foreground color.\n\n4. `BlockRenderer` transparent-terminal compatibility (`src/core/block.ts`):\n   - Preserve `BLOCK_LUT` glyph choices so existing unit tests (`test/core/block.test.ts`, `test/core/blockLUT.test.ts`) and `PieChart` snapshots remain intact.\n   - Ensure top-heavy rendering works cleanly on transparent terminal backgrounds without relying on a hardcoded `'black'` foreground hole.\n\n5. Unit tests (`test/render/**`):\n   - Add comprehensive unit tests under `test/render/` covering `RgbaCanvas`, `createRgbaPngFromBuffer`, `encodeRgbaToHalfBlock`, and `encodeRgbaToBraille` (without referencing `process.env` in any new test file)."
+}

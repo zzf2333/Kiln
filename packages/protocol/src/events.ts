@@ -110,6 +110,13 @@ const RunEventBaseUnionSchema = z.discriminatedUnion("kind", [
     percent: z.number().finite().min(0).max(100).optional(),
   }),
   z.object({
+    kind: z.literal("compaction"),
+    at: z.string().min(1),
+    tokensBefore: z.number().int().nonnegative().optional(),
+    tokensAfter: z.number().int().nonnegative().optional(),
+    source: z.enum(["provider", "inferred"]).optional(),
+  }),
+  z.object({
     kind: z.literal("rate_limited"),
     at: z.string().min(1),
     provider: z.string().min(1),

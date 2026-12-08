@@ -1,0 +1,21 @@
+{
+  "tier": "S3",
+  "id": "s3-cross-layer",
+  "title": "S3: Cross-layer capability, RGBA raster, dual-mode chart & examples upgrade",
+  "preset": "full_delivery",
+  "autonomy": "cruise",
+  "priority": "P1",
+  "accept_cmd": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+  "scope": [
+    "src/detect/**",
+    "src/core/**",
+    "src/render/**",
+    "src/components/common/**",
+    "src/components/PieChart.tsx",
+    "src/components/LineChart.tsx",
+    "src/index.ts",
+    "examples/**",
+    "test/**"
+  ],
+  "prompt": "Deliver a cohesive cross-layer upgrade across detection/core/render, dual-mode chart plumbing/components, and examples in ink-hud (preserving all existing architecture invariants `I1`–`I13` in `test/architecture/`):\n\n1. Detection & Protocol Layer (`src/detect/**`, `src/render/capabilities.ts`, `src/core/braille.ts`):\n   - Default `supportsBraille` to `true` for UTF-8 terminals except explicit non-Braille `Apple_Terminal` or `dumb`/`vt100`, with `INK_HUD_BRAILLE` (`1|true|0|false`) and `INK_HUD_RENDERER` (`braille|block`) overrides.\n   - Allow `RendererSelector.selectBest()` to select `BrailleRenderer` on UTF-8 + `supportsBraille` terminals even without `COLORTERM`, while keeping `BrailleRenderer.getMetadata().minScore === 80`.\n   - Support `INK_HUD_IMAGE_PROTOCOL` (preserving `INKHU_IMAGE_PROTOCOL` fallback), route `$TERM` `'xterm-ghostty'` and `'wezterm'` to `'kitty'`, and add `TerminalDetector.prototype.getDiagnostics()` (`TerminalDiagnostics`).\n\n2. Core & RGBA Raster Layer (`src/render/image/**`, `src/render/charEncoders.ts`, `src/core/block.ts`, `src/index.ts`):\n   - Export `RGBA` and `RgbaCanvas` (`width`, `height`, `clear`, `setPixel`, `getPixel`, `toBuffer`, `toPng`, `drawLine`, `drawRect`).\n   - Export `createRgbaPngFromBuffer(rgbaBytes, width, height)` generating CRC-valid 32-bit RGBA PNG (`colorType = 6`, rejecting invalid/non-finite/non-positive dimensions or undersized buffers).\n   - Export `encodeRgbaToHalfBlock` and `encodeRgbaToBraille` returning `RenderedLine[]` (transparent `alpha === 0` pixels emit `' '` with no color/backgroundColor; single active subpixel in `1x2` half-block uses `'▀'`/`'▄'` with foreground color and no backgroundColor).\n   - Fix `BlockRenderer` top-heavy rendering so it never emits `color: 'black'` on non-black pixels while preserving `BLOCK_LUT` glyphs.\n\n3. Chart & Examples Layer (`src/components/common/**`, `src/components/PieChart.tsx`, `src/components/LineChart.tsx`, `src/index.ts`, `examples/**`):\n   - Extend `createImageBackend(widthPx, heightPx, bg?)` in `src/components/common/rasterChart.ts` (and `usePlotCanvases.ts`, re-exporting `createImageBackend` from `src/index.ts`) to accept `{ transparent?: boolean }` (or `bg === null`) backed by `RgbaCanvas` so `toPng()` emits a 32-bit RGBA PNG (`colorType = 6`) when transparent.\n   - Add `transparent?: boolean` prop to `LineChart` (`src/components/LineChart.tsx`) and optional `title?: string` prop to `PieChart` (`src/components/PieChart.tsx`), preserving existing default snapshots and `DEFAULT_CHART_RENDERERS.pie === 'block'`.\n   - Update `examples/pages/image.tsx` and `examples/pages/charts.tsx` to reference `INK_HUD_IMAGE_PROTOCOL` and exercise the upgraded chart options cleanly (`examples/demo.tsx` smoke must pass).\n\n4. Tests (`test/**`):\n   - Update affected legacy tests under `test/detect/**` and add new tests covering every layer (never referencing `process.env` in new test files per `I13`, and keeping `I1`–`I12` green)."
+}

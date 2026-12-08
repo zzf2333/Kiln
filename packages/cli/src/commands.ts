@@ -55,6 +55,7 @@ import {
   type UsageSnapshot,
 } from "@kiln/kernel";
 import { runStdioMcpServer, type RunStdioMcpServerOptions } from "@kiln/mcp";
+import { DIAGNOSE_COMMAND_HELP, handleDiagnose, type CliDiagnoseDeps } from "./cli-diagnose.js";
 import {
   DISPATCH_COMMAND_HELP,
   checkDoctorProviders,
@@ -227,6 +228,7 @@ const GLOBAL_HELP = [
   '  run "<prompt>" [--space <id>] [--preset <p>]      Quickly dispatch a task from terminal',
   "  dispatch [--file <path>] [--json]                 Batch dispatch task JSON/DAG via stdin or file",
   "  watch <task-id...> [--json]                       Stream/wait until tasks complete or need decision",
+  "  diagnose <task-id> [--json] [--no-children]       Offline read-only task telemetry & root-cause report",
   "  probe-check <task-id> [--fast] [--full] [--json]  Run read-only frozen acceptance probes for a task",
   '  draft "<idea>" [--space <id>] [--priority <P0-P3>] Create a draft card',
   "        [--track <L1|L2>] [--mode <mode>] [--id <id>]",
@@ -248,6 +250,7 @@ const GLOBAL_HELP = [
 
 const COMMAND_HELP: Record<string, string> = {
   ...DISPATCH_COMMAND_HELP,
+  diagnose: DIAGNOSE_COMMAND_HELP,
   up: "Usage: kiln up [--port <port>] [--host <host>] [--kiln-home <dir>] [--foreground]",
   down: "Usage: kiln down [--kiln-home <dir>]",
   open: "Usage: kiln open [--port <port>] [--host <host>] [--kiln-home <dir>]",
@@ -2869,6 +2872,14 @@ function createDispatchDeps(): CliDispatchDeps {
   };
 }
 
+function createDiagnoseDeps(): CliDiagnoseDeps {
+  return {
+    usageError: (msg, help) => new CliUsageError(msg, help),
+    applyCliKilnHomeOverride,
+    resolveCliKilnHome,
+  };
+}
+
 async function handleDoctor(
   args: readonly string[],
   options: CliRuntimeOptions,
@@ -3435,6 +3446,8 @@ export async function runCli(
         return await handleDispatch(rest, effectiveOptions, io, createDispatchDeps());
       case "watch":
         return await handleWatch(rest, effectiveOptions, io, createDispatchDeps());
+      case "diagnose":
+        return await handleDiagnose(rest, effectiveOptions, io, createDiagnoseDeps());
       case "probe-check":
         return await handleProbeCheck(rest, effectiveOptions, io);
       case "draft":

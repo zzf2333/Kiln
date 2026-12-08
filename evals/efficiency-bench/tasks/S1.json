@@ -1,0 +1,17 @@
+{
+  "tier": "S1",
+  "id": "s1-narrow",
+  "title": "S1: UTF-8 Braille capability defaults, protocol routing, and diagnostics",
+  "preset": "standard_dev",
+  "autonomy": "cruise",
+  "priority": "P1",
+  "accept_cmd": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+  "scope": [
+    "src/detect/**",
+    "src/core/braille.ts",
+    "src/render/capabilities.ts",
+    "test/detect/**",
+    "test/render/**"
+  ],
+  "prompt": "Implement a narrow, backward-compatible upgrade to terminal capability detection and image protocol routing in ink-hud:\n\n1. UTF-8 Braille default (`src/detect/terminal.ts`, `src/detect/types.ts`, `src/detect/selector.ts`, `src/core/braille.ts`):\n   - In `TerminalDetector`: when `supportsUtf8` is `true` (e.g. `LANG=en_US.UTF-8` or `WT_SESSION`), default `supportsBraille` to `true` even without `TERM_PROGRAM` or `COLORTERM`, EXCEPT for explicit legacy non-Braille terminals (`TERM_PROGRAM` containing `Apple_Terminal` or `TERM` equal to `dumb`/`vt100`) unless overridden.\n   - Support env-injected overrides via the `env` argument passed to `new TerminalDetector(env)` (never reading ambient `process.env` in `test/detect/**`):\n     - `INK_HUD_BRAILLE`: `'1'` / `'true'` forces `supportsBraille: true`; `'0'` / `'false'` forces `supportsBraille: false`.\n     - `INK_HUD_RENDERER`: `'braille'` or `'block'` exposes a preferred renderer hint in `RendererSelector.selectBest()` (honoring capability checks for `'braille'` unless UTF-8 is supported).\n   - In `RendererSelector.selectBest()`: when `supportsUtf8 && supportsBraille`, allow selecting `BrailleRenderer` even on minimal UTF-8 terminals without `COLORTERM` (such as `{ LANG: 'en_US.UTF-8', TERM: 'xterm' }`). Keep `BrailleRenderer.getMetadata().minScore === 80` intact so `test/core/braille.test.ts` remains green.\n   - Add `getDiagnostics(): TerminalDiagnostics` on `TerminalDetector` (and export `TerminalDiagnostics` from `src/detect/types.ts`) returning `{ capabilities, env, imageProtocol, recommendedRenderer, reasons }` with zero `console.warn` calls.\n\n2. Image protocol routing & `INK_HUD_*` overrides (`src/render/capabilities.ts`):\n   - Support `INK_HUD_IMAGE_PROTOCOL` (`'kitty' | 'iterm2' | 'none'`) as primary override while keeping `INKHU_IMAGE_PROTOCOL` as a backward-compatible fallback.\n   - Route `$TERM` values `'xterm-ghostty'` and `'wezterm'` (case-insensitive, in addition to `'xterm-kitty'` and `'ghostty'`, and `TERM_PROGRAM` `'WezTerm'` / `'Ghostty'`) to `'kitty'` when not inside `tmux`/`screen` without an explicit override.\n   - Add `getImageProtocolDiagnostics(env?: NodeJS.ProcessEnv)` returning `{ protocol, source, multiplexer }` with zero `console.warn` calls.\n\n3. Tests (`test/detect/**`, `test/render/**`):\n   - Update legacy expectations in `test/detect/terminal.test.ts` and `test/detect/selector.test.ts` that previously assumed plain UTF-8 lacked Braille, while keeping `Apple_Terminal` (`test/components/InkHudProvider.test.tsx`) and `test/core/braille.test.ts` compatible.\n   - Add tests for `INK_HUD_*` overrides, `xterm-ghostty`/`wezterm` `$TERM` routing, and `getDiagnostics()` (without using `process.env` inside `test/detect/**` or new test files)."
+}

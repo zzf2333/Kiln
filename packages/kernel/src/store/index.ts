@@ -5,4 +5,5 @@ export * from "./kiln-store.js";
 export * from "./paths.js";
 export * from "./sqlite-driver.js";
 export * from "./sqlite.js";
+export * from "./task-diagnose-store.js";
 export * from "./task-projection.js";

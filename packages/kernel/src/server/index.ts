@@ -323,6 +323,7 @@ export {
   verifyRunToken,
   type RunTokenAuthErrorReason,
 } from "./token.js";
+export { diagnoseTask, diagnoseTaskFromBundle, type DiagnoseTaskOptions } from "./task-diagnose.js";
 export {
   NATIVE_TUI_SUPPORTED_AGENTS,
   buildRunOverviewSummary,
