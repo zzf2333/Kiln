@@ -227,6 +227,7 @@ const GLOBAL_HELP = [
   '  run "<prompt>" [--space <id>] [--preset <p>]      Quickly dispatch a task from terminal',
   "  dispatch [--file <path>] [--json]                 Batch dispatch task JSON/DAG via stdin or file",
   "  watch <task-id...> [--json]                       Stream/wait until tasks complete or need decision",
+  "  probe-check <task-id> [--fast] [--full] [--json]  Run read-only frozen acceptance probes for a task",
   '  draft "<idea>" [--space <id>] [--priority <P0-P3>] Create a draft card',
   "        [--track <L1|L2>] [--mode <mode>] [--id <id>]",
   "  decide [task-id] [--option <id>] [--rationale <t>] List or submit pending decisions",
@@ -274,6 +275,8 @@ const COMMAND_HELP: Record<string, string> = {
   ].join("\n"),
   doctor: "Usage: kiln doctor [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
   rm: "Usage: kiln rm <task-id> [--purge-usage] [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
+  "probe-check":
+    "Usage: kiln probe-check <task-id> [--fast] [--full] [--probe <id>] [--timeout-ms <ms>] [--port <port>] [--host <host>] [--kiln-home <dir>] [--json]",
   service:
     "Usage: kiln service <install|uninstall|status> [--platform <darwin|linux|win32>] [--label <label>] [--service-name <name>] [--kiln-home <dir>]",
   uninstall:
@@ -2184,6 +2187,211 @@ async function handleRm(
   }
 }
 
+interface CliProbeCheckResponse {
+  ok: boolean;
+  fast: boolean;
+  total_probes: number;
+  passed_probes: number;
+  failed_probes: number;
+  results: Array<{
+    id: string;
+    name: string;
+    passed: boolean;
+    exit_code: number;
+    duration_ms: number;
+    failing_lines: string[];
+    output_tail: string;
+  }>;
+  accept_cmd?: {
+    passed: boolean;
+    exit_code: number;
+    duration_ms: number;
+    timed_out: boolean;
+    failing_lines: string[];
+    output_tail: string;
+  };
+}
+
+async function handleProbeCheck(
+  args: readonly string[],
+  options: CliRuntimeOptions,
+  io: ReturnType<typeof createOutputCollector>,
+): Promise<CliRunResult> {
+  const helpText = COMMAND_HELP["probe-check"]!;
+  const parsed = parseArgs({
+    args: [...args],
+    options: {
+      fast: { type: "boolean", default: false },
+      full: { type: "boolean", default: false },
+      "no-fast": { type: "boolean", default: false },
+      probe: { type: "string", multiple: true },
+      "timeout-ms": { type: "string" },
+      port: { type: "string", short: "p" },
+      host: { type: "string" },
+      "kiln-home": { type: "string" },
+      json: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+    strict: true,
+    allowPositionals: true,
+  });
+
+  if (parsed.values.help) {
+    io.out(helpText);
+    return { exitCode: 0, stdout: io.getStdout(), stderr: io.getStderr() };
+  }
+
+  if (parsed.positionals.length !== 1) {
+    throw new CliUsageError("probe-check requires <task-id>", helpText);
+  }
+  const taskId = parseSafeCliSegment(parsed.positionals[0]!, "taskId", helpText);
+
+  const wantsFull = Boolean(parsed.values.full || parsed.values["no-fast"]);
+  if (parsed.values.fast && wantsFull) {
+    throw new CliUsageError("Cannot combine --fast with --full or --no-fast", helpText);
+  }
+  const fast = !wantsFull;
+
+  let timeoutMs: number | undefined;
+  if (parsed.values["timeout-ms"] !== undefined) {
+    const rawTimeout = parsed.values["timeout-ms"].trim();
+    if (!/^\d+$/.test(rawTimeout)) {
+      throw new CliUsageError(`Invalid --timeout-ms "${rawTimeout}": expected integer`, helpText);
+    }
+    const numeric = Number(rawTimeout);
+    if (!Number.isSafeInteger(numeric) || numeric < 1_000 || numeric > 300_000) {
+      throw new CliUsageError(
+        `Invalid --timeout-ms "${rawTimeout}": expected integer between 1000 and 300000`,
+        helpText,
+      );
+    }
+    timeoutMs = numeric;
+  }
+
+  const probeIds = (parsed.values.probe ?? [])
+    .flatMap((entry) => entry.split(","))
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  const overriddenOptions = applyCliKilnHomeOverride(options, parsed.values["kiln-home"], helpText);
+  const kilnHome = resolveCliKilnHome(overriddenOptions);
+  const host = parseHostValue(parsed.values.host, overriddenOptions.host);
+  const port = parsePortValue(
+    parsed.values.port,
+    overriddenOptions.port ?? DEFAULT_KILND_PORT,
+    false,
+  );
+  const baseUrl = buildBaseUrl(host, port);
+  const fetchImpl = overriddenOptions.fetchImpl ?? globalThis.fetch;
+
+  const targetDaemon = await resolveTargetDaemonRunning(
+    overriddenOptions,
+    kilnHome,
+    baseUrl,
+    fetchImpl,
+  );
+  if (targetDaemon.foreignInstanceId) {
+    io.err(
+      `kilnd at ${baseUrl} belongs to another KILN_HOME instance (${targetDaemon.foreignInstanceId}); pass --port <port>.`,
+    );
+    return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
+  }
+
+  const requestBody: Record<string, unknown> = {
+    fast,
+    ...(probeIds.length > 0 ? { probe_ids: probeIds } : {}),
+    ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
+  };
+
+  const clientTimeoutMs =
+    timeoutMs !== undefined ? (fast ? timeoutMs : timeoutMs * 2) + 15_000 : fast ? 60_000 : 180_000;
+
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      fetchImpl,
+      `${baseUrl}/api/tasks/${encodeURIComponent(taskId)}/probe-check`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestBody),
+      },
+      clientTimeoutMs,
+    );
+  } catch (err) {
+    io.err(
+      `Failed to run probe-check via ${baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
+  }
+
+  if (!res.ok) {
+    const rawErr = await res.text();
+    let parsedErr: unknown = null;
+    try {
+      parsedErr = rawErr ? (JSON.parse(rawErr) as unknown) : null;
+    } catch {
+      parsedErr = null;
+    }
+    if (parsed.values.json && parsedErr !== null) {
+      io.out(JSON.stringify(parsedErr, null, 2));
+    } else {
+      const msg =
+        parsedErr &&
+        typeof parsedErr === "object" &&
+        "message" in parsedErr &&
+        typeof (parsedErr as { message: unknown }).message === "string"
+          ? (parsedErr as { message: string }).message
+          : rawErr.trim() || `HTTP ${res.status}`;
+      io.err(`Probe check failed (${res.status}): ${msg}`);
+    }
+    return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr(), data: parsedErr };
+  }
+
+  const body = (await res.json()) as CliProbeCheckResponse;
+  if (parsed.values.json) {
+    io.out(JSON.stringify(body, null, 2));
+  } else {
+    const mode = body.fast ? "fast" : "full";
+    const printFail = (failingLines: readonly string[], outputTail: string): void => {
+      const lines = failingLines.length > 0 ? failingLines : outputTail ? [outputTail] : [];
+      for (const line of lines) io.out(`  ${line}`);
+    };
+    if (body.accept_cmd) {
+      io.out(
+        `[${body.accept_cmd.passed ? "PASS" : "FAIL"}] accept_cmd (exit=${body.accept_cmd.exit_code}, ${body.accept_cmd.duration_ms}ms)`,
+      );
+      if (!body.accept_cmd.passed) {
+        printFail(body.accept_cmd.failing_lines, body.accept_cmd.output_tail);
+      }
+    }
+
+    if (body.results.length === 0) {
+      io.out(
+        `[${body.ok ? "PASS" : "FAIL"}] No frozen probes registered for ${taskId} (mode=${mode})`,
+      );
+    } else {
+      for (const item of body.results) {
+        io.out(
+          `[${item.passed ? "PASS" : "FAIL"}] ${item.id} ${item.name} (exit=${item.exit_code}, ${item.duration_ms}ms)`,
+        );
+        if (!item.passed) printFail(item.failing_lines, item.output_tail);
+      }
+    }
+
+    io.out(
+      `Summary: [${body.ok ? "PASS" : "FAIL"}] ${body.passed_probes}/${body.total_probes} probes passed (mode=${mode})`,
+    );
+  }
+
+  return {
+    exitCode: body.ok ? 0 : 1,
+    stdout: io.getStdout(),
+    stderr: io.getStderr(),
+    data: body,
+  };
+}
+
 async function fetchLocalRemoteApi(
   fetchImpl: typeof fetch,
   url: string,
@@ -3227,6 +3435,8 @@ export async function runCli(
         return await handleDispatch(rest, effectiveOptions, io, createDispatchDeps());
       case "watch":
         return await handleWatch(rest, effectiveOptions, io, createDispatchDeps());
+      case "probe-check":
+        return await handleProbeCheck(rest, effectiveOptions, io);
       case "draft":
         return await handleDraft(rest, effectiveOptions, io);
       case "decide":

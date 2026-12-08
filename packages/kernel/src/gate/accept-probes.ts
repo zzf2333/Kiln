@@ -230,6 +230,253 @@ export function archiveVerifierProbes(input: {
   return { archived, rejected };
 }
 
+export interface FrozenProbeDetail extends GateProbeResult {
+  id: string;
+  passed: boolean;
+  integrity_ok: boolean;
+}
+
+export interface FrozenProbeTransformContext {
+  entry: AcceptProbeEntry;
+  absProbePath: string;
+  realProbePath: string;
+  sourceContent: string;
+}
+
+export interface RunFrozenAcceptProbesDetailedInput {
+  store: KilnStore;
+  taskId: string;
+  contractVersion: number;
+  cwd: string;
+  probeIds?: readonly string[];
+  integrityOnly?: boolean;
+  timeoutMs?: number;
+  maxOutputChars?: number;
+  preserveTail?: boolean;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  transformOutput?: (rawOutput: string, ctx: FrozenProbeTransformContext) => string;
+}
+
+function makeProbeFailure(
+  id: string,
+  name: string,
+  output: string,
+  integrityOk: boolean,
+): FrozenProbeDetail {
+  return {
+    id,
+    name,
+    exit_code: -1,
+    duration_ms: 0,
+    timed_out: false,
+    passed: false,
+    integrity_ok: integrityOk,
+    output,
+  };
+}
+
+/**
+ * Verifies SHA256 integrity of EVERY entry in `accept_probes/manifest.yaml` (fail-closed on any
+ * tamper), then executes frozen probes (optionally filtered by `probeIds`) inside the isolated
+ * workspace with `shell: false` and credential stripping.
+ */
+export async function runFrozenAcceptProbesDetailed(
+  input: RunFrozenAcceptProbesDetailedInput,
+): Promise<{
+  hasProbes: boolean;
+  probesOk: boolean;
+  integrityOk: boolean;
+  results: FrozenProbeDetail[];
+}> {
+  const failIntegrity = (id: string, name: string, reason: string): FrozenProbeDetail =>
+    makeProbeFailure(id, name, `probe integrity check failed: ${reason}`, false);
+  const requestedIds = (input.probeIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0);
+  let manifest: AcceptProbeManifest | null = null;
+  try {
+    manifest = readYamlOptional(
+      input.store.paths.acceptProbeManifestYaml(input.taskId),
+      AcceptProbeManifestSchema,
+    );
+  } catch {
+    return {
+      hasProbes: true,
+      probesOk: false,
+      integrityOk: false,
+      results: [failIntegrity("manifest", "manifest.yaml", "invalid manifest")],
+    };
+  }
+  if (
+    !manifest ||
+    manifest.contract_version !== input.contractVersion ||
+    manifest.entries.length === 0
+  ) {
+    if (requestedIds.length > 0) {
+      return {
+        hasProbes: false,
+        probesOk: false,
+        integrityOk: true,
+        results: requestedIds.map((id) =>
+          makeProbeFailure(
+            id,
+            id,
+            "probe not found: no frozen probes registered for this task",
+            true,
+          ),
+        ),
+      };
+    }
+    return { hasProbes: false, probesOk: true, integrityOk: true, results: [] };
+  }
+
+  const probesDir = input.store.paths.acceptProbesDir(input.taskId);
+  if (!fs.existsSync(probesDir)) {
+    return {
+      hasProbes: true,
+      probesOk: false,
+      integrityOk: false,
+      results: manifest.entries.map((entry) =>
+        failIntegrity(entry.id, entry.filename, "frozen probe directory missing"),
+      ),
+    };
+  }
+
+  const canonicalProbesDir = realpathCanonical(probesDir);
+  const failures: FrozenProbeDetail[] = [];
+  const verified: Array<{
+    entry: AcceptProbeEntry;
+    absProbePath: string;
+    realProbePath: string;
+    sourceContent: string;
+  }> = [];
+
+  for (const entry of manifest.entries) {
+    if (!SAFE_BASENAME_RE.test(entry.filename)) {
+      failures.push(failIntegrity(entry.id, entry.filename, "unsafe filename"));
+      continue;
+    }
+
+    const absProbePath = path.resolve(canonicalProbesDir, entry.filename);
+    let realProbePath: string;
+    try {
+      realProbePath = realpathCanonical(absProbePath);
+    } catch {
+      failures.push(failIntegrity(entry.id, entry.filename, "file missing"));
+      continue;
+    }
+
+    if (!isInsideDir(realProbePath, canonicalProbesDir)) {
+      failures.push(failIntegrity(entry.id, entry.filename, "path escape"));
+      continue;
+    }
+
+    let rawBytes: Buffer;
+    let actualSha: string;
+    try {
+      const stat = fs.statSync(realProbePath);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_PROBE_FILE_BYTES) {
+        failures.push(failIntegrity(entry.id, entry.filename, "invalid probe file size or type"));
+        continue;
+      }
+      rawBytes = fs.readFileSync(realProbePath);
+      actualSha = crypto.createHash("sha256").update(rawBytes).digest("hex");
+    } catch {
+      failures.push(failIntegrity(entry.id, entry.filename, "unable to read probe file"));
+      continue;
+    }
+    if (actualSha !== entry.sha256) {
+      failures.push(
+        failIntegrity(
+          entry.id,
+          entry.filename,
+          `sha256 mismatch (expected ${entry.sha256}, got ${actualSha})`,
+        ),
+      );
+      continue;
+    }
+
+    verified.push({ entry, absProbePath, realProbePath, sourceContent: rawBytes.toString("utf8") });
+  }
+
+  if (failures.length > 0) {
+    return { hasProbes: true, probesOk: false, integrityOk: false, results: failures };
+  }
+  if (input.integrityOnly) {
+    return { hasProbes: true, probesOk: true, integrityOk: true, results: [] };
+  }
+
+  let selected = verified;
+  const results: FrozenProbeDetail[] = [];
+  let probesOk = true;
+  if (requestedIds.length > 0) {
+    const requestedSet = new Set(requestedIds);
+    selected = verified.filter(
+      (item) => requestedSet.has(item.entry.id) || requestedSet.has(item.entry.filename),
+    );
+    const matched = new Set(selected.flatMap((item) => [item.entry.id, item.entry.filename]));
+    for (const reqId of requestedIds) {
+      if (!matched.has(reqId)) {
+        probesOk = false;
+        results.push(makeProbeFailure(reqId, reqId, "probe not found in manifest", true));
+      }
+    }
+  }
+
+  const maxOutputChars = input.maxOutputChars ?? 1500;
+  for (const { entry, absProbePath, realProbePath, sourceContent } of selected) {
+    if (entry.runner === "sh" && process.platform === "win32") {
+      probesOk = false;
+      results.push(
+        makeProbeFailure(
+          entry.id,
+          entry.filename,
+          "shell probe (.sh) is not supported on win32",
+          true,
+        ),
+      );
+      continue;
+    }
+
+    const runnerBin = entry.runner === "node" ? process.execPath : "/bin/sh";
+    const execRes = await runIsolatedExecFile(runnerBin, [realProbePath], {
+      cwd: input.cwd,
+      timeoutMs: input.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+      ...(input.env !== undefined ? { env: input.env } : {}),
+      extraSafeEnv: { KILN_PROBE_WORKSPACE: input.cwd, KILN_TASK_ID: input.taskId },
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    });
+
+    const rawCombined = [execRes.stdout, execRes.stderr]
+      .filter((part) => part.length > 0)
+      .join("\n");
+    const transformed = input.transformOutput
+      ? input.transformOutput(rawCombined, { entry, absProbePath, realProbePath, sourceContent })
+      : rawCombined;
+    const bounded =
+      transformed.length > maxOutputChars
+        ? input.preserveTail
+          ? transformed.slice(-maxOutputChars)
+          : transformed.slice(0, maxOutputChars)
+        : transformed;
+    const passed = execRes.exitCode === 0 && !execRes.timedOut && !execRes.aborted;
+    if (!passed) {
+      probesOk = false;
+    }
+    results.push({
+      id: entry.id,
+      name: entry.filename,
+      exit_code: execRes.exitCode,
+      duration_ms: execRes.durationMs,
+      timed_out: execRes.timedOut,
+      passed,
+      integrity_ok: true,
+      ...(bounded.length > 0 ? { output: bounded } : {}),
+    });
+  }
+
+  return { hasProbes: true, probesOk, integrityOk: true, results };
+}
+
 /**
  * Verifies SHA256 integrity of frozen task acceptance probes and runs them inside the
  * isolated workspace with `shell: false` and credential stripping. Fails closed on tamper.
@@ -247,175 +494,18 @@ export async function runFrozenAcceptProbes(input: {
   probesOk: boolean;
   results: GateProbeResult[];
 }> {
-  let manifest: AcceptProbeManifest | null = null;
-  try {
-    manifest = readYamlOptional(
-      input.store.paths.acceptProbeManifestYaml(input.taskId),
-      AcceptProbeManifestSchema,
-    );
-  } catch {
-    return {
-      hasProbes: true,
-      probesOk: false,
-      results: [
-        {
-          name: "manifest.yaml",
-          exit_code: -1,
-          duration_ms: 0,
-          timed_out: false,
-          output: "probe integrity check failed: invalid manifest",
-        },
-      ],
-    };
-  }
-  if (
-    !manifest ||
-    manifest.contract_version !== input.contractVersion ||
-    manifest.entries.length === 0
-  ) {
-    return { hasProbes: false, probesOk: true, results: [] };
-  }
-
-  const probesDir = input.store.paths.acceptProbesDir(input.taskId);
-  if (!fs.existsSync(probesDir)) {
-    return {
-      hasProbes: true,
-      probesOk: false,
-      results: manifest.entries.map((entry) => ({
-        name: entry.filename,
-        exit_code: -1,
-        duration_ms: 0,
-        timed_out: false,
-        output: "probe integrity check failed: accept_probes directory missing",
-      })),
-    };
-  }
-
-  const canonicalProbesDir = realpathCanonical(probesDir);
-  const results: GateProbeResult[] = [];
-  let probesOk = true;
-
-  for (const entry of manifest.entries) {
-    if (!SAFE_BASENAME_RE.test(entry.filename)) {
-      probesOk = false;
-      results.push({
-        name: entry.filename,
-        exit_code: -1,
-        duration_ms: 0,
-        timed_out: false,
-        output: "probe integrity check failed: unsafe filename",
-      });
-      continue;
-    }
-
-    const absProbePath = path.resolve(canonicalProbesDir, entry.filename);
-    let realProbePath: string;
-    try {
-      realProbePath = realpathCanonical(absProbePath);
-    } catch {
-      probesOk = false;
-      results.push({
-        name: entry.filename,
-        exit_code: -1,
-        duration_ms: 0,
-        timed_out: false,
-        output: "probe integrity check failed: file missing",
-      });
-      continue;
-    }
-
-    if (!isInsideDir(realProbePath, canonicalProbesDir)) {
-      probesOk = false;
-      results.push({
-        name: entry.filename,
-        exit_code: -1,
-        duration_ms: 0,
-        timed_out: false,
-        output: "probe integrity check failed: path escape",
-      });
-      continue;
-    }
-
-    let actualSha: string;
-    try {
-      const stat = fs.statSync(realProbePath);
-      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_PROBE_FILE_BYTES) {
-        probesOk = false;
-        results.push({
-          name: entry.filename,
-          exit_code: -1,
-          duration_ms: 0,
-          timed_out: false,
-          output: "probe integrity check failed: invalid probe file size or type",
-        });
-        continue;
-      }
-      actualSha = crypto.createHash("sha256").update(fs.readFileSync(realProbePath)).digest("hex");
-    } catch {
-      probesOk = false;
-      results.push({
-        name: entry.filename,
-        exit_code: -1,
-        duration_ms: 0,
-        timed_out: false,
-        output: "probe integrity check failed: unable to read probe file",
-      });
-      continue;
-    }
-    if (actualSha !== entry.sha256) {
-      probesOk = false;
-      results.push({
-        name: entry.filename,
-        exit_code: -1,
-        duration_ms: 0,
-        timed_out: false,
-        output: `probe integrity check failed: sha256 mismatch (expected ${entry.sha256}, got ${actualSha})`,
-      });
-      continue;
-    }
-
-    if (entry.runner === "sh" && process.platform === "win32") {
-      probesOk = false;
-      results.push({
-        name: entry.filename,
-        exit_code: -1,
-        duration_ms: 0,
-        timed_out: false,
-        output: "shell probe (.sh) is not supported on win32",
-      });
-      continue;
-    }
-
-    const runnerBin = entry.runner === "node" ? process.execPath : "/bin/sh";
-    const execRes = await runIsolatedExecFile(runnerBin, [realProbePath], {
-      cwd: input.cwd,
-      timeoutMs: input.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      ...(input.env !== undefined ? { env: input.env } : {}),
-      extraSafeEnv: {
-        KILN_PROBE_WORKSPACE: input.cwd,
-        KILN_TASK_ID: input.taskId,
-      },
-      ...(input.signal !== undefined ? { signal: input.signal } : {}),
-    });
-
-    const combinedOut = [execRes.stdout, execRes.stderr]
-      .filter((part) => part.length > 0)
-      .join("\n")
-      .slice(0, 1500);
-    const passed = execRes.exitCode === 0 && !execRes.timedOut && !execRes.aborted;
-    if (!passed) {
-      probesOk = false;
-    }
-    results.push({
-      name: entry.filename,
-      exit_code: execRes.exitCode,
-      duration_ms: execRes.durationMs,
-      timed_out: execRes.timedOut,
-      ...(combinedOut.length > 0 ? { output: combinedOut } : {}),
-    });
-  }
-
-  return { hasProbes: true, probesOk, results };
+  const detailed = await runFrozenAcceptProbesDetailed({ ...input, maxOutputChars: 1500 });
+  return {
+    hasProbes: detailed.hasProbes,
+    probesOk: detailed.probesOk,
+    results: detailed.results.map((r) => ({
+      name: r.name,
+      exit_code: r.exit_code,
+      duration_ms: r.duration_ms,
+      timed_out: r.timed_out,
+      ...(r.output !== undefined ? { output: r.output } : {}),
+    })),
+  };
 }
 
 /**

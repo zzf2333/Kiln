@@ -200,6 +200,7 @@ import {
 } from "./tui-launcher.js";
 import { extractActiveSteerNotes } from "./orchestrator-handoff.js";
 import { buildUpsertedSpaceConfig } from "./accept-guidance.js";
+import { ProbeCheckRequestSchema, runReadOnlyProbeCheck } from "./probe-check-proxy.js";
 
 export type HttpApiListenerMode = "local" | "remote";
 
@@ -3684,6 +3685,18 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
       checkpoint_ref: rolled.checkpointRef,
       commit_sha: rolled.commitSha,
     });
+  });
+
+  app.post("/api/tasks/:id/probe-check", async (c) => {
+    const taskId = requireExistingTask(c.req.param("id"));
+    const body = ProbeCheckRequestSchema.parse(await readJsonBodyOptional(c));
+    const result = await runReadOnlyProbeCheck(store, {
+      taskId,
+      ...(body.fast !== undefined ? { fast: body.fast } : {}),
+      ...(body.probe_ids !== undefined ? { probeIds: body.probe_ids } : {}),
+      ...(body.timeout_ms !== undefined ? { timeoutMs: body.timeout_ms } : {}),
+    });
+    return c.json(result);
   });
 
   app.post("/api/spaces/:id/scripts/run", async (c) => {

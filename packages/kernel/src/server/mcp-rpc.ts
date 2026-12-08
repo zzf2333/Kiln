@@ -59,6 +59,7 @@ import {
   readTaskCardOptional,
 } from "./pending-decisions.js";
 import { upsertDraftFromAgentPatch } from "./draft-upsert.js";
+import { WbProbeCheckInputSchema, runReadOnlyProbeCheck } from "./probe-check-proxy.js";
 import type { SseHub } from "./sse.js";
 import { RunTokenAuthError, verifyRunToken } from "./token.js";
 
@@ -369,8 +370,8 @@ export class McpRpcServer {
     if (useNetTransport) {
       const netHandle = createNetHttpServer({
         maxBodyBytes: this.maxBodyBytes,
-        onRequest: (req) => {
-          const { response, shouldTriggerShutdown } = this.dispatchHttpRequestInternal(
+        onRequest: async (req) => {
+          const { response, shouldTriggerShutdown } = await this.dispatchHttpRequestInternal(
             {
               method: req.method,
               url: req.url,
@@ -539,10 +540,10 @@ export class McpRpcServer {
     });
   }
 
-  private dispatchHttpRequestInternal(
+  private async dispatchHttpRequestInternal(
     input: McpRpcHttpRequest,
     deferShutdownCallback: boolean,
-  ): { response: McpRpcHttpResponse; shouldTriggerShutdown: boolean } {
+  ): Promise<{ response: McpRpcHttpResponse; shouldTriggerShutdown: boolean }> {
     try {
       const url = new URL(input.url, "http://kilnd.local");
       const method = input.method.toUpperCase();
@@ -603,6 +604,29 @@ export class McpRpcServer {
 
       const claims = this.authenticateHeaders(input.headers);
 
+      if (toolSegment === "wb_probe_check") {
+        if (claims.role !== "worker") {
+          return {
+            response: {
+              status: 403,
+              body: {
+                code: "role_forbidden",
+                role: claims.role,
+                tool: "wb_probe_check",
+                message: `Role "${claims.role}" is not allowed to invoke "wb_probe_check"`,
+              },
+            },
+            shouldTriggerShutdown: false,
+          };
+        }
+        const rawBody = parseRawJsonBody(input.rawBody, this.maxBodyBytes);
+        const result = await this.handleProbeCheck(rawBody, claims);
+        return {
+          response: { status: 200, body: result },
+          shouldTriggerShutdown: false,
+        };
+      }
+
       const parsedTool = McpToolNameSchema.safeParse(toolSegment);
       if (!parsedTool.success) {
         return {
@@ -652,13 +676,13 @@ export class McpRpcServer {
    * 7-tool whitelist, and role allowlist rules (shared by live local IPC and in-process tests).
    */
   async dispatchHttpRequest(input: McpRpcHttpRequest): Promise<McpRpcHttpResponse> {
-    return this.dispatchHttpRequestInternal(input, false).response;
+    return (await this.dispatchHttpRequestInternal(input, false)).response;
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const rawBody = await readRawBody(req, this.maxBodyBytes);
-      const { response, shouldTriggerShutdown } = this.dispatchHttpRequestInternal(
+      const { response, shouldTriggerShutdown } = await this.dispatchHttpRequestInternal(
         {
           method: req.method ?? "GET",
           url: req.url ?? "/",
@@ -1393,5 +1417,39 @@ export class McpRpcServer {
       rule: input.rule,
       rationale: input.rationale,
     };
+  }
+
+  private async handleProbeCheck(
+    rawBody: unknown,
+    claims: RunTokenClaims,
+  ): Promise<Record<string, unknown>> {
+    const input = WbProbeCheckInputSchema.parse(rawBody);
+    if (input.task_id !== undefined) {
+      const requestedTaskId = assertSafeSegment(input.task_id, "task_id");
+      if (requestedTaskId !== claims.taskId) {
+        throw new ServerHttpError(403, {
+          error: "task_scope_forbidden",
+          taskId: requestedTaskId,
+          boundTaskId: claims.taskId,
+          message: `Role "${claims.role}" bound to task "${claims.taskId}" cannot run wb_probe_check for "${requestedTaskId}"`,
+        });
+      }
+    }
+    const card = this.requireCard(claims.taskId);
+    if (card.contract_version !== claims.contractVersion) {
+      throw new ServerHttpError(409, {
+        error: "contract_version_mismatch",
+        expectedContractVersion: card.contract_version,
+        tokenContractVersion: claims.contractVersion,
+        message: `Run token contractVersion (${claims.contractVersion}) does not match current card contract_version (${card.contract_version})`,
+      });
+    }
+    const result = await runReadOnlyProbeCheck(this.store, {
+      taskId: claims.taskId,
+      fast: input.fast ?? true,
+      ...(input.probe_ids !== undefined ? { probeIds: input.probe_ids } : {}),
+      ...(input.timeout_ms !== undefined ? { timeoutMs: input.timeout_ms } : {}),
+    });
+    return { ...result };
   }
 }
