@@ -433,6 +433,7 @@ export interface ChatMessage {
   text: string;
   at?: string;
   toolName?: string;
+  attachments?: TaskAttachment[];
   questions?: ChatOptionQuestion[];
   actionLabel?: string;
   actionView?: "settings_providers" | "lineup";

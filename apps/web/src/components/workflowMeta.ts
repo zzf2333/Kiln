@@ -1,14 +1,18 @@
 import {
   createDefaultWorkflowTemplates,
   ensureWorkflowAcceptStep,
+  flattenWorkflowSteps,
   normalizeWorkflowBlueprintSafety,
+  type AutonomyMode,
   type StageId,
   type VerifierCapability,
+  type WorkflowAgentNode,
   type WorkflowAgentRole,
   type WorkflowAgentStage,
   type WorkflowAtomicNode,
   type WorkflowBindingKey,
   type WorkflowBlueprint,
+  type WorkflowLoopNode,
   type WorkflowNodeBinding,
   type WorkflowNodeOnFail,
   type WorkflowStep,
@@ -31,8 +35,7 @@ export interface SlotSpec {
 
 export type SelectedTarget =
   | { kind: "stage"; key: WorkflowBindingKey }
-  | { kind: "blueprint_node"; scope: "top"; index: number }
-  | { kind: "blueprint_node"; scope: "loop"; loopIndex: number; innerIndex: number }
+  | { kind: "blueprint_node"; nodeId: string }
   | { kind: "deliver" }
   | { kind: "slot"; slot: SlotSpec };
 
@@ -87,7 +90,7 @@ export const STAGE_META: Record<WorkflowBindingKey, StageUiMeta> = {
     subtitle: "从真实入口与产物端到端验证目标，失败自动回炉实施",
     permLabel: "只读+验收入口",
     permTone: "accept",
-    badge: "必选验收",
+    badge: "验收",
   },
   advisor: {
     title: "技术顾问",
@@ -133,6 +136,29 @@ export const VERIFIER_CAPABILITY_LABELS: Record<VerifierCapability, string> = {
 
 export const LOOP_ROUNDS_OPTIONS = [1, 2, 3, 5] as const;
 
+export const ADVISOR_FIVE_REDLINES: readonly string[] = [
+  "修改产品目标、验收标准或交付契约（requires_contract_change）",
+  "扩大允许修改的文件范围（requires_scope_expansion）",
+  "推送远程、发布上线或删除重要数据等不可逆操作（requires_human_approval）",
+  "安装常驻系统服务或跨项目/生产环境写入",
+  "在只读顾问阶段触碰任务工作区源码",
+];
+
+export const AUTONOMY_BLUEPRINT_COPY: Record<AutonomyMode, { label: string; summary: string }> = {
+  copilot: {
+    label: "领航",
+    summary: "领航 · PLAN.md 定稿后与合并交付前暂停等待人类确认",
+  },
+  cruise: {
+    label: "巡航",
+    summary: "巡航 · 常规阶段自动流转，仅高危操作与五条硬红线停下问人",
+  },
+  overnight: {
+    label: "夜航",
+    summary: "夜航 · 低风险等待超时按保守策略代决，绝不无人直合主分支",
+  },
+};
+
 export interface SlotPresetOption {
   label: string;
   stage: "research" | "plan" | "implement" | "review";
@@ -168,9 +194,10 @@ export function getSlotPresets(zone: SlotZone): SlotPresetOption[] {
       },
       {
         label: "实现后自查",
-        stage: "research",
+        stage: "review",
         perm: "read_only",
-        instructions: "只读核对改动与契约一致性，补充运行自检清单。",
+        onFail: "continue",
+        instructions: "只读核对改动与契约一致性，记录检查结论，不阻断后续推进。",
       },
     ];
   }
@@ -256,6 +283,179 @@ export function withStageBindingUpdated(
   };
 }
 
+export function withAdvisorEnabledToggled(
+  prev: WorkflowsConfig,
+  enabled: boolean,
+  restoreBinding?: WorkflowNodeBinding,
+): WorkflowsConfig {
+  const { disabled_stages: prevDisabled, ...rest } = prev;
+  const nextDisabled = { ...(prevDisabled ?? {}) };
+  const nextBindings = { ...prev.stage_bindings };
+  if (enabled) {
+    delete nextDisabled.advisor;
+    if (!nextBindings.advisor && restoreBinding) {
+      nextBindings.advisor = { ...restoreBinding };
+    }
+  } else {
+    nextDisabled.advisor = true;
+    delete nextBindings.advisor;
+  }
+  return {
+    ...rest,
+    stage_bindings: nextBindings,
+    ...(Object.keys(nextDisabled).length > 0 ? { disabled_stages: nextDisabled } : {}),
+  };
+}
+
+export function findBuiltinStageNode(
+  bp: WorkflowBlueprint,
+  stage: WorkflowAgentStage,
+): WorkflowAgentNode | null {
+  for (const step of bp.steps) {
+    if (step.kind === "agent" && !step.id && step.stage === stage) {
+      return step;
+    }
+    if (step.kind === "loop") {
+      for (const inner of step.steps) {
+        if (inner.kind === "agent" && !inner.id && inner.stage === stage) {
+          return inner;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function updateBuiltinStageNode(
+  bp: WorkflowBlueprint,
+  stage: WorkflowAgentStage,
+  updater: (node: WorkflowAgentNode) => WorkflowAgentNode,
+): WorkflowBlueprint {
+  const mapAtomic = (node: WorkflowAtomicNode): WorkflowAtomicNode =>
+    node.kind === "agent" && !node.id && node.stage === stage ? updater(node) : node;
+  return {
+    ...bp,
+    steps: bp.steps.map((step) =>
+      step.kind === "loop" ? { ...step, steps: step.steps.map(mapAtomic) } : mapAtomic(step),
+    ),
+  };
+}
+
+export function canUseParallelVerify(loop: WorkflowLoopNode | null | undefined): boolean {
+  if (!loop) return false;
+  return loop.steps.some((n, idx) => {
+    const next = loop.steps[idx + 1];
+    return (
+      n.kind === "agent" &&
+      n.stage === "accept" &&
+      n.role === "verifier" &&
+      next?.kind === "agent" &&
+      next.stage === "review" &&
+      next.role === "reviewer"
+    );
+  });
+}
+
+export function hasTestFirstLockStep(bp: WorkflowBlueprint): boolean {
+  return flattenWorkflowSteps(bp).some(
+    (n) => n.kind === "agent" && n.stage === "implement" && n.mode === "test_first_lock",
+  );
+}
+
+export function toggleTestFirstLockInBlueprint(
+  bp: WorkflowBlueprint,
+  enabled: boolean,
+): WorkflowBlueprint {
+  const stripTestFirst = (steps: WorkflowStep[]): WorkflowStep[] =>
+    steps.flatMap((s): WorkflowStep[] => {
+      if (s.kind === "agent" && s.stage === "implement" && s.mode === "test_first_lock") {
+        return [];
+      }
+      if (s.kind === "loop") {
+        return [
+          {
+            ...s,
+            steps: s.steps.filter(
+              (inner) =>
+                !(
+                  inner.kind === "agent" &&
+                  inner.stage === "implement" &&
+                  inner.mode === "test_first_lock"
+                ),
+            ),
+          },
+        ];
+      }
+      return [s];
+    });
+
+  const cleanSteps = stripTestFirst(bp.steps);
+  if (!enabled) {
+    return { ...bp, steps: cleanSteps };
+  }
+  if (
+    flattenWorkflowSteps({ ...bp, steps: cleanSteps }).some(
+      (n) => n.kind === "agent" && n.stage === "implement" && n.mode === "dry_run_only",
+    )
+  ) {
+    return bp;
+  }
+  const lockNode: WorkflowAgentNode = {
+    kind: "agent",
+    stage: "implement",
+    role: "worker",
+    fresh_context: true,
+    mode: "test_first_lock",
+  };
+  const insertAt = cleanSteps.findIndex(
+    (s) => s.kind === "loop" || (s.kind === "agent" && s.stage === "implement"),
+  );
+  const nextSteps = [...cleanSteps];
+  nextSteps.splice(insertAt >= 0 ? insertAt : 0, 0, lockNode);
+  return { ...bp, steps: nextSteps };
+}
+
+function sanitizeAtomicNode(node: WorkflowAtomicNode): WorkflowAtomicNode {
+  if (node.kind !== "agent") return node;
+  const next = { ...node };
+  if (next.label !== undefined) {
+    const trimmed = next.label.trim();
+    if (trimmed) next.label = trimmed;
+    else if (next.id) next.label = "自定义步骤";
+    else delete next.label;
+  }
+  if (next.instructions !== undefined) {
+    const trimmed = next.instructions.trim();
+    if (trimmed) next.instructions = trimmed;
+    else delete next.instructions;
+  }
+  return next;
+}
+
+export function normalizeBlueprintSafetyOnly(bp: WorkflowBlueprint): WorkflowBlueprint {
+  const normalized = normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(bp));
+  return {
+    ...normalized,
+    steps: normalized.steps.map((step): WorkflowStep => {
+      if (step.kind === "loop" && step.parallel_verify && !canUseParallelVerify(step)) {
+        const { parallel_verify: _omit, ...rest } = step;
+        return rest;
+      }
+      return step;
+    }),
+  };
+}
+
+export function sanitizeBlueprintForSave(bp: WorkflowBlueprint): WorkflowBlueprint {
+  const cleanedSteps = bp.steps.map((step): WorkflowStep => {
+    if (step.kind === "loop") {
+      return { ...step, steps: step.steps.map(sanitizeAtomicNode) };
+    }
+    return sanitizeAtomicNode(step);
+  });
+  return normalizeBlueprintSafetyOnly({ ...bp, steps: cleanedSteps });
+}
+
 export function cloneWorkflowsConfig(src: WorkflowsConfig): WorkflowsConfig {
   const stage_bindings: WorkflowsConfig["stage_bindings"] = {};
   for (const [k, v] of Object.entries(src.stage_bindings ?? {})) {
@@ -273,9 +473,11 @@ export function cloneWorkflowsConfig(src: WorkflowsConfig): WorkflowsConfig {
     src.templates && src.templates.length > 0
       ? src.templates.map((t) => ({
           ...t,
-          blueprint: normalizeWorkflowBlueprintSafety(
-            ensureWorkflowAcceptStep(cloneBlueprint(t.blueprint)),
-          ),
+          name:
+            t.builtin && t.id === "standard_dev" && t.name === "标准开发（含 3↔4 循环与真实验收）"
+              ? "标准开发（闭环审查与真实验收）"
+              : t.name,
+          blueprint: normalizeBlueprintSafetyOnly(cloneBlueprint(t.blueprint)),
         }))
       : createDefaultWorkflowTemplates();
   return {

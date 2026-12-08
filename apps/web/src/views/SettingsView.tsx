@@ -2,7 +2,6 @@ import { Accordion, Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import {
   type LimitsConfig,
-  type PricingSyncSource,
   type ProviderEntry,
   type ProvidersConfig,
   type TuiTerminalId,
@@ -20,6 +19,7 @@ import { ProviderAvatar, formatAdapterLabel } from "../components/ProviderAvatar
 import { RemoteSettingsPanel } from "../components/RemoteSettingsPanel";
 import { ViewFrame } from "../components/ViewFrame";
 import { fmtTime } from "../state/format";
+import { formatPricingSyncSource } from "../state/pricing";
 import { planSingleProviderWorkflowInit } from "../state/readiness";
 import { isProjectSpace, useKilnStore, type SettingsTab } from "../state/store";
 
@@ -477,8 +477,8 @@ export function SettingsView() {
         ) : null}
         <div className="sync-line">
           <span>
-            自动检测本机已安装 CLI 并开关对应订阅底座（无则关闭）；点击项标题可折叠或展开详细参数与
-            `custom_models`。
+            自动检测本机已安装 CLI
+            并开关对应订阅底座（无则关闭）；点击项标题可折叠或展开详细参数与自定义模型（custom_models）。
           </span>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <button
@@ -536,7 +536,7 @@ export function SettingsView() {
         </div>
 
         {providersDraft.providers.length === 0 ? (
-          <div className="empty">正在读取 `config/providers.yaml`，或点击上方「重新探测」。</div>
+          <div className="empty">正在读取 providers.yaml，或点击上方「重新探测」。</div>
         ) : (
           <Accordion.Root
             type="single"
@@ -1100,16 +1100,18 @@ export function SettingsView() {
           </button>
         </div>
 
-        <div className="setting-row">
-          <div>
-            <span>
-              本机与临时 <span className="mono muted">local</span>
-            </span>
-            <p>内置空间：用于本机配置修改（host_scoped）与临时沙盒任务（scratch_dir），不可删除</p>
+        <div className="v7-settings-card">
+          <div className="setting-row">
+            <div>
+              <span>
+                本机与临时 <span className="mono muted">local</span>
+              </span>
+              <p>
+                内置空间：用于本机配置修改（host_scoped）与临时沙盒任务（scratch_dir），不可删除
+              </p>
+            </div>
+            <span className="chip setting-chip-end">内置</span>
           </div>
-          <span className="chip" style={{ justifySelf: "end" }}>
-            内置
-          </span>
         </div>
 
         {customSpaces.length === 0 ? (
@@ -1118,100 +1120,87 @@ export function SettingsView() {
             <span className="mono">kiln space add .</span>。
           </div>
         ) : (
-          <table className="t" style={{ marginTop: "8px" }}>
-            <thead>
-              <tr>
-                <th style={{ width: "22%" }}>空间</th>
-                <th>仓库路径</th>
-                <th style={{ width: "96px" }}>默认分支</th>
-                <th style={{ width: "160px" }}>验收 / 脚本</th>
-                <th style={{ width: "176px" }}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {customSpaces.map((sp) => {
-                const validRepo = isProjectSpace(sp);
-                const scriptKeys = sp.scripts
-                  ? Object.entries(sp.scripts)
-                      .filter(([, cmd]) => Boolean(cmd && cmd.trim()))
-                      .map(([k]) => k)
-                  : [];
-                return (
-                  <tr key={sp.id}>
-                    <td>
-                      <div
-                        className="role-name"
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "6px",
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <span>{sp.name}</span>
-                        {sp.pinned ? (
-                          <span
-                            className="chip chip-live"
-                            style={{ height: "18px", fontSize: "10.5px" }}
-                          >
-                            置顶
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="role-desc mono">{sp.id}</div>
-                    </td>
-                    <td className="mono" style={{ fontSize: "12px", wordBreak: "break-all" }}>
-                      {validRepo ? (
-                        sp.repo_path
-                      ) : (
-                        <span className="warn-line" style={{ marginTop: "0" }}>
-                          缺少 repo_path，请点击编辑绑定本地 Git 仓库
-                        </span>
-                      )}
-                    </td>
-                    <td className="mono">{sp.default_branch}</td>
-                    <td className="mono" style={{ fontSize: "12px" }}>
-                      <div>{sp.default_accept_cmd || <span className="muted">—</span>}</div>
-                      {scriptKeys.length > 0 ? (
-                        <div className="muted" style={{ fontSize: "11px", marginTop: "2px" }}>
-                          脚本: {scriptKeys.join(" · ")}
+          <div className="v7-table-frame">
+            <table className="t spaces-table">
+              <thead>
+                <tr>
+                  <th style={{ width: "22%" }}>空间</th>
+                  <th>仓库路径</th>
+                  <th style={{ width: "96px" }}>默认分支</th>
+                  <th style={{ width: "160px" }}>验收 / 脚本</th>
+                  <th style={{ width: "176px" }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {customSpaces.map((sp) => {
+                  const validRepo = isProjectSpace(sp);
+                  const scriptKeys = sp.scripts
+                    ? Object.entries(sp.scripts)
+                        .filter(([, cmd]) => Boolean(cmd && cmd.trim()))
+                        .map(([k]) => k)
+                    : [];
+                  return (
+                    <tr key={sp.id}>
+                      <td>
+                        <div className="role-name">
+                          <span>{sp.name}</span>
+                          {sp.pinned ? <span className="chip chip-live">置顶</span> : null}
                         </div>
-                      ) : null}
-                    </td>
-                    <td>
-                      <div style={{ display: "flex", gap: "6px" }}>
+                        <div className="role-desc mono">{sp.id}</div>
+                      </td>
+                      <td className="mono" style={{ fontSize: "12px", wordBreak: "break-all" }}>
                         {validRepo ? (
+                          sp.repo_path
+                        ) : (
+                          <span className="warn-line" style={{ marginTop: "0" }}>
+                            缺少 repo_path，请点击编辑绑定本地 Git 仓库
+                          </span>
+                        )}
+                      </td>
+                      <td className="mono">{sp.default_branch}</td>
+                      <td className="mono" style={{ fontSize: "12px" }}>
+                        <div>{sp.default_accept_cmd || <span className="muted">—</span>}</div>
+                        {scriptKeys.length > 0 ? (
+                          <div className="muted" style={{ fontSize: "11px", marginTop: "2px" }}>
+                            脚本: {scriptKeys.join(" · ")}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                          {validRepo ? (
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${sp.pinned ? "on" : ""}`}
+                              title={sp.pinned ? "取消置顶" : "置顶"}
+                              aria-label={sp.pinned ? `取消置顶 ${sp.name}` : `置顶 ${sp.name}`}
+                              onClick={() => void store.toggleSpacePin(sp.id)}
+                            >
+                              <PinIcon />
+                            </button>
+                          ) : null}
                           <button
                             type="button"
-                            className={`btn btn-sm ${sp.pinned ? "on" : ""}`}
-                            title={sp.pinned ? "取消置顶" : "置顶"}
-                            aria-label={sp.pinned ? `取消置顶 ${sp.name}` : `置顶 ${sp.name}`}
-                            onClick={() => void store.toggleSpacePin(sp.id)}
+                            className="btn btn-sm"
+                            onClick={() => store.openEditSpaceModal(sp.id)}
                           >
-                            <PinIcon />
+                            编辑
                           </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => store.openEditSpaceModal(sp.id)}
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => setPendingDeleteSpaceId(sp.id)}
-                        >
-                          删除
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={() => setPendingDeleteSpaceId(sp.id)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {pendingDeleteSpaceId ? (
@@ -1305,211 +1294,217 @@ export function SettingsView() {
 
     return (
       <>
-        {numFields.map((f) => (
-          <div key={f.key} className="setting-row">
+        <div className="v7-settings-card">
+          {numFields.map((f) => (
+            <div key={f.key} className="setting-row">
+              <div>
+                <span>{f.label}</span>
+                <p>{f.desc}</p>
+              </div>
+              <input
+                type="number"
+                className="input mono"
+                aria-label={f.label}
+                min={f.min}
+                value={limitsDraft[f.key]}
+                onChange={(e) => {
+                  const raw = Number((e.currentTarget as HTMLInputElement).value);
+                  if (Number.isFinite(raw)) {
+                    setLimitsDraft({
+                      ...limitsDraft,
+                      [f.key]: Math.max(f.min, Math.trunc(raw)),
+                    });
+                  }
+                }}
+              />
+            </div>
+          ))}
+
+          <div className="setting-row">
             <div>
-              <span>{f.label}</span>
-              <p>{f.desc}</p>
+              <span>P0 紧急任务允许临时多占 1 个执行槽</span>
+              <p>插到队首立即启动，但不强杀正在运行的他卡阶段</p>
+            </div>
+            <label className="switch setting-chip-end">
+              <input
+                type="checkbox"
+                aria-label="P0 紧急任务允许临时多占 1 个执行槽"
+                checked={limitsDraft.p0_extra_slot}
+                onChange={(e) =>
+                  setLimitsDraft({
+                    ...limitsDraft,
+                    p0_extra_slot: (e.currentTarget as HTMLInputElement).checked,
+                  })
+                }
+              />
+              <span />
+            </label>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <span>高信号终态自动 AI 归因复盘</span>
+              <p>
+                默认关闭；0-Token
+                确定性复盘始终自动落盘。开启后仅对失败、取消或发生返工/升级/验收打回的高信号任务自动唤起冷只读复盘分析
+              </p>
+            </div>
+            <label className="switch setting-chip-end">
+              <input
+                type="checkbox"
+                aria-label="高信号终态自动 AI 归因复盘"
+                checked={Boolean(limitsDraft.auto_retro_high_signal)}
+                onChange={(e) =>
+                  setLimitsDraft({
+                    ...limitsDraft,
+                    auto_retro_high_signal: (e.currentTarget as HTMLInputElement).checked,
+                  })
+                }
+              />
+              <span />
+            </label>
+          </div>
+        </div>
+
+        <h3 className="v7-section-head">USD 金额级预算熔断</h3>
+
+        <div className="v7-settings-card">
+          {(
+            [
+              {
+                key: "max_card_cost_usd",
+                label: "单卡默认 USD 消费上限",
+                desc: "单张新任务默认继承的美元软/硬熔断阈值；留空不限",
+              },
+              {
+                key: "daily_budget_usd",
+                label: "全局每日 USD 预算上限",
+                desc: "按本地自然日 00:00 起算；触顶后拦截新派发并等待审批追加",
+              },
+              {
+                key: "monthly_budget_usd",
+                label: "全局每月 USD 预算上限",
+                desc: "按本地自然月 1 日起算；触顶后拦截新派发并等待审批追加",
+              },
+            ] as const
+          ).map((bf) => (
+            <div key={bf.key} className="setting-row">
+              <div>
+                <span>{bf.label}</span>
+                <p>{bf.desc}</p>
+              </div>
+              <input
+                type="number"
+                step="0.01"
+                min={0.01}
+                placeholder="不限制"
+                className="input mono"
+                aria-label={bf.label}
+                value={limitsDraft[bf.key] ?? ""}
+                onChange={(e) => {
+                  const rawStr = (e.currentTarget as HTMLInputElement).value.trim();
+                  const next = { ...limitsDraft };
+                  if (!rawStr) {
+                    delete next[bf.key];
+                  } else {
+                    const val = Number(rawStr);
+                    if (Number.isFinite(val) && val > 0) {
+                      next[bf.key] = val;
+                    }
+                  }
+                  setLimitsDraft(next);
+                }}
+              />
+            </div>
+          ))}
+
+          <div className="setting-row">
+            <div>
+              <span>预算软预警触发比例（%）</span>
+              <p>达到阈值（默认 80%）时按日/月/卡去重推送提醒，不中断当前运行</p>
             </div>
             <input
               type="number"
+              min={10}
+              max={99}
+              step={1}
               className="input mono"
-              aria-label={f.label}
-              min={f.min}
-              value={limitsDraft[f.key]}
+              aria-label="预算软预警触发比例"
+              value={Math.round((limitsDraft.budget_soft_warning_ratio ?? 0.8) * 100)}
               onChange={(e) => {
                 const raw = Number((e.currentTarget as HTMLInputElement).value);
                 if (Number.isFinite(raw)) {
+                  const clamped = Math.min(99, Math.max(10, Math.round(raw)));
                   setLimitsDraft({
                     ...limitsDraft,
-                    [f.key]: Math.max(f.min, Math.trunc(raw)),
+                    budget_soft_warning_ratio: Number((clamped / 100).toFixed(2)),
                   });
                 }
               }}
             />
           </div>
-        ))}
 
-        <div className="setting-row">
-          <div>
-            <span>P0 紧急任务允许临时多占 1 个执行槽</span>
-            <p>插到队首立即启动，但不强杀正在运行的他卡阶段</p>
-          </div>
-          <label className="switch" style={{ justifySelf: "end" }}>
-            <input
-              type="checkbox"
-              aria-label="P0 紧急任务允许临时多占 1 个执行槽"
-              checked={limitsDraft.p0_extra_slot}
-              onChange={(e) =>
-                setLimitsDraft({
-                  ...limitsDraft,
-                  p0_extra_slot: (e.currentTarget as HTMLInputElement).checked,
-                })
-              }
-            />
-            <span />
-          </label>
-        </div>
-
-        <div className="setting-row">
-          <div>
-            <span>高信号终态自动 AI 归因复盘</span>
-            <p>
-              默认关闭；0-Token
-              确定性复盘始终自动落盘。开启后仅对失败、取消或发生返工/升级/验收打回的高信号任务自动唤起冷只读复盘分析
-            </p>
-          </div>
-          <label className="switch" style={{ justifySelf: "end" }}>
-            <input
-              type="checkbox"
-              aria-label="高信号终态自动 AI 归因复盘"
-              checked={Boolean(limitsDraft.auto_retro_high_signal)}
-              onChange={(e) =>
-                setLimitsDraft({
-                  ...limitsDraft,
-                  auto_retro_high_signal: (e.currentTarget as HTMLInputElement).checked,
-                })
-              }
-            />
-            <span />
-          </label>
-        </div>
-
-        <h3 style={{ fontSize: "13.5px", margin: "22px 0 8px" }}>USD 金额级预算熔断</h3>
-
-        {(
-          [
-            {
-              key: "max_card_cost_usd",
-              label: "单卡默认 USD 消费上限",
-              desc: "单张新任务默认继承的美元软/硬熔断阈值；留空不限",
-            },
-            {
-              key: "daily_budget_usd",
-              label: "全局每日 USD 预算上限",
-              desc: "按本地自然日 00:00 起算；触顶后拦截新派发并等待审批追加",
-            },
-            {
-              key: "monthly_budget_usd",
-              label: "全局每月 USD 预算上限",
-              desc: "按本地自然月 1 日起算；触顶后拦截新派发并等待审批追加",
-            },
-          ] as const
-        ).map((bf) => (
-          <div key={bf.key} className="setting-row">
+          <div className="setting-row">
             <div>
-              <span>{bf.label}</span>
-              <p>{bf.desc}</p>
+              <span>包月订阅 Provider 不计入 USD 硬熔断</span>
+              <p>开启后仅按量 API Provider 计入金额预算，避免包月 CLI 估算费用误触发硬停</p>
+            </div>
+            <label className="switch setting-chip-end">
+              <input
+                type="checkbox"
+                aria-label="包月订阅 Provider 不计入 USD 硬熔断"
+                checked={Boolean(limitsDraft.budget_exclude_subscription_providers)}
+                onChange={(e) =>
+                  setLimitsDraft({
+                    ...limitsDraft,
+                    budget_exclude_subscription_providers: (e.currentTarget as HTMLInputElement)
+                      .checked,
+                  })
+                }
+              />
+              <span />
+            </label>
+          </div>
+        </div>
+
+        <h3 className="v7-section-head">无人值守看门狗（Witness）</h3>
+
+        <div className="v7-settings-card">
+          <div className="setting-row">
+            <div>
+              <span>Run 心跳停滞静默阈值（秒）</span>
+              <p>
+                当运行中任务超过阈值无新事件时触发一次软告警与探活；若进程已退出或静默达 2
+                倍阈值，将自动中止并按阶段重入/转顾问；设为 0 可关闭巡检（默认 600 秒）
+              </p>
             </div>
             <input
               type="number"
-              step="0.01"
-              min={0.01}
-              placeholder="不限制"
+              min={0}
+              max={86400}
+              step={10}
+              placeholder="600"
               className="input mono"
-              aria-label={bf.label}
-              value={limitsDraft[bf.key] ?? ""}
+              aria-label="Run 心跳停滞静默阈值（秒）"
+              value={limitsDraft.stall_timeout_sec ?? 600}
               onChange={(e) => {
                 const rawStr = (e.currentTarget as HTMLInputElement).value.trim();
                 const next = { ...limitsDraft };
                 if (!rawStr) {
-                  delete next[bf.key];
+                  delete next.stall_timeout_sec;
                 } else {
-                  const val = Number(rawStr);
-                  if (Number.isFinite(val) && val > 0) {
-                    next[bf.key] = val;
+                  const val = Math.round(Number(rawStr));
+                  if (Number.isFinite(val) && val >= 0 && val <= 86400) {
+                    next.stall_timeout_sec = val;
                   }
                 }
                 setLimitsDraft(next);
               }}
             />
           </div>
-        ))}
-
-        <div className="setting-row">
-          <div>
-            <span>预算软预警触发比例（%）</span>
-            <p>达到阈值（默认 80%）时按日/月/卡去重推送提醒，不中断当前运行</p>
-          </div>
-          <input
-            type="number"
-            min={10}
-            max={99}
-            step={1}
-            className="input mono"
-            aria-label="预算软预警触发比例"
-            value={Math.round((limitsDraft.budget_soft_warning_ratio ?? 0.8) * 100)}
-            onChange={(e) => {
-              const raw = Number((e.currentTarget as HTMLInputElement).value);
-              if (Number.isFinite(raw)) {
-                const clamped = Math.min(99, Math.max(10, Math.round(raw)));
-                setLimitsDraft({
-                  ...limitsDraft,
-                  budget_soft_warning_ratio: Number((clamped / 100).toFixed(2)),
-                });
-              }
-            }}
-          />
         </div>
 
-        <div className="setting-row">
-          <div>
-            <span>包月订阅 Provider 不计入 USD 硬熔断</span>
-            <p>开启后仅按量 API Provider 计入金额预算，避免包月 CLI 估算费用误触发硬停</p>
-          </div>
-          <label className="switch" style={{ justifySelf: "end" }}>
-            <input
-              type="checkbox"
-              aria-label="包月订阅 Provider 不计入 USD 硬熔断"
-              checked={Boolean(limitsDraft.budget_exclude_subscription_providers)}
-              onChange={(e) =>
-                setLimitsDraft({
-                  ...limitsDraft,
-                  budget_exclude_subscription_providers: (e.currentTarget as HTMLInputElement)
-                    .checked,
-                })
-              }
-            />
-            <span />
-          </label>
-        </div>
-
-        <h3 style={{ fontSize: "13.5px", margin: "22px 0 8px" }}>无人值守看门狗（Witness）</h3>
-
-        <div className="setting-row">
-          <div>
-            <span>Run 心跳停滞静默阈值（秒）</span>
-            <p>
-              当运行中任务超过阈值无新事件时触发一次软告警与探活；若进程已退出或静默达 2
-              倍阈值，将自动中止并按阶段重入/转顾问；设为 0 可关闭巡检（默认 600 秒）
-            </p>
-          </div>
-          <input
-            type="number"
-            min={0}
-            max={86400}
-            step={10}
-            placeholder="600"
-            className="input mono"
-            aria-label="Run 心跳停滞静默阈值（秒）"
-            value={limitsDraft.stall_timeout_sec ?? 600}
-            onChange={(e) => {
-              const rawStr = (e.currentTarget as HTMLInputElement).value.trim();
-              const next = { ...limitsDraft };
-              if (!rawStr) {
-                delete next.stall_timeout_sec;
-              } else {
-                const val = Math.round(Number(rawStr));
-                if (Number.isFinite(val) && val >= 0 && val <= 86400) {
-                  next.stall_timeout_sec = val;
-                }
-              }
-              setLimitsDraft(next);
-            }}
-          />
-        </div>
-
-        <div style={{ marginTop: "20px" }}>
+        <div className="v7-settings-actions">
           <button
             type="button"
             className="btn btn-light"
@@ -1521,9 +1516,6 @@ export function SettingsView() {
       </>
     );
   };
-
-  const formatPricingSource = (source: PricingSyncSource): string =>
-    source === "models.dev" ? "models.dev" : source === "litellm" ? "LiteLLM" : "内置离线基线";
 
   const renderPricingTab = () => {
     const roleUsageByModel = new Map<string, string[]>();
@@ -1607,14 +1599,13 @@ export function SettingsView() {
       <>
         <div className="sync-line">
           <span>
-            仅展示当前角色已配置使用的模型单价（按 models.dev / LiteLLM /
-            本机模型目录与离线基线自动同步，支持手动覆盖微调，美元 / 百万 Token）。
+            仅展示当前角色已配置使用的模型单价（自动从 OpenRouter 同步，自定义模型可手动填写，美元 /
+            百万 Token）。
             {pricing.sync ? (
               <>
                 {" "}
-                最近同步：<span className="mono">
-                  {formatPricingSource(pricing.sync.source)}
-                </span> ·{" "}
+                最近同步：
+                <span className="mono">{formatPricingSyncSource(pricing.sync.source)}</span> ·{" "}
                 <span className="mono">{fmtTime(pricing.sync.synced_at)}</span>
               </>
             ) : (
@@ -1631,120 +1622,122 @@ export function SettingsView() {
           </button>
         </div>
 
-        <table className="t">
-          <thead>
-            <tr>
-              <th>模型标识</th>
-              <th style={{ width: "120px" }}>输入单价 ($/1M)</th>
-              <th style={{ width: "120px" }}>缓存命中 ($/1M)</th>
-              <th style={{ width: "120px" }}>缓存写 ($/1M)</th>
-              <th style={{ width: "120px" }}>输出单价 ($/1M)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visibleModelIds.map((m) => {
-              const p = pricing.models[m];
-              const isCustom = customModels.has(m);
-              const roleTags = roleUsageByModel.get(m) ?? [];
-              const writePlaceholder = p ? (/claude/i.test(m) ? "默认 1.25×" : "同输入") : "可选";
-              return (
-                <tr key={m}>
-                  <td>
-                    <div className="pricing-model-cell">
-                      <span className="mono">{m}</span>
-                      {roleTags.length > 0 ? (
-                        <span className="pricing-role-tags">
-                          {roleTags.map((tag) => (
-                            <span key={tag} className="chip">
-                              {tag}
-                            </span>
-                          ))}
-                        </span>
-                      ) : usedSet.has(m) ? (
-                        <span className="chip">已计费</span>
-                      ) : null}
-                      {!p ? <span className="chip chip-ask">未匹配</span> : null}
-                      {isCustom ? (
-                        <>
-                          <span className="chip">自定义</span>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-label={`恢复 ${m} 同步单价`}
-                            disabled={pricingSyncBusy}
-                            onClick={() => void store.restoreModelPricing(m)}
-                          >
-                            恢复同步价
-                          </button>
-                        </>
-                      ) : null}
-                    </div>
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      className="input mono"
-                      aria-label={`${m} 输入单价`}
-                      placeholder={p ? undefined : "待填"}
-                      value={p ? p.in : ""}
-                      onChange={(e) =>
-                        handlePriceInput(m, "in", (e.currentTarget as HTMLInputElement).value)
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      step="0.005"
-                      min="0"
-                      className="input mono"
-                      aria-label={`${m} 缓存命中`}
-                      placeholder={p ? undefined : "待填"}
-                      value={p ? p.cached : ""}
-                      onChange={(e) =>
-                        handlePriceInput(m, "cached", (e.currentTarget as HTMLInputElement).value)
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      className="input mono"
-                      aria-label={`${m} 缓存写`}
-                      placeholder={writePlaceholder}
-                      value={p?.cache_write !== undefined ? p.cache_write : ""}
-                      onChange={(e) =>
-                        handlePriceInput(
-                          m,
-                          "cache_write",
-                          (e.currentTarget as HTMLInputElement).value,
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min="0"
-                      className="input mono"
-                      aria-label={`${m} 输出单价`}
-                      placeholder={p ? undefined : "待填"}
-                      value={p ? p.out : ""}
-                      onChange={(e) =>
-                        handlePriceInput(m, "out", (e.currentTarget as HTMLInputElement).value)
-                      }
-                    />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="v7-table-frame">
+          <table className="t pricing-table">
+            <thead>
+              <tr>
+                <th>模型标识</th>
+                <th style={{ width: "120px" }}>输入单价 ($/1M)</th>
+                <th style={{ width: "120px" }}>缓存命中 ($/1M)</th>
+                <th style={{ width: "120px" }}>缓存写 ($/1M)</th>
+                <th style={{ width: "120px" }}>输出单价 ($/1M)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleModelIds.map((m) => {
+                const p = pricing.models[m];
+                const isCustom = customModels.has(m);
+                const roleTags = roleUsageByModel.get(m) ?? [];
+                const writePlaceholder = p ? (/claude/i.test(m) ? "默认 1.25×" : "同输入") : "可选";
+                return (
+                  <tr key={m}>
+                    <td>
+                      <div className="pricing-model-cell">
+                        <span className="mono">{m}</span>
+                        {roleTags.length > 0 ? (
+                          <span className="pricing-role-tags">
+                            {roleTags.map((tag) => (
+                              <span key={tag} className="chip">
+                                {tag}
+                              </span>
+                            ))}
+                          </span>
+                        ) : usedSet.has(m) ? (
+                          <span className="chip">已计费</span>
+                        ) : null}
+                        {!p ? <span className="chip chip-ask">未匹配</span> : null}
+                        {isCustom ? (
+                          <>
+                            <span className="chip">自定义</span>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              aria-label={`恢复 ${m} 同步单价`}
+                              disabled={pricingSyncBusy}
+                              onClick={() => void store.restoreModelPricing(m)}
+                            >
+                              恢复同步价
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        className="input mono"
+                        aria-label={`${m} 输入单价`}
+                        placeholder={p ? undefined : "待填"}
+                        value={p ? p.in : ""}
+                        onChange={(e) =>
+                          handlePriceInput(m, "in", (e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        step="0.005"
+                        min="0"
+                        className="input mono"
+                        aria-label={`${m} 缓存命中`}
+                        placeholder={p ? undefined : "待填"}
+                        value={p ? p.cached : ""}
+                        onChange={(e) =>
+                          handlePriceInput(m, "cached", (e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        className="input mono"
+                        aria-label={`${m} 缓存写`}
+                        placeholder={writePlaceholder}
+                        value={p?.cache_write !== undefined ? p.cache_write : ""}
+                        onChange={(e) =>
+                          handlePriceInput(
+                            m,
+                            "cache_write",
+                            (e.currentTarget as HTMLInputElement).value,
+                          )
+                        }
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        className="input mono"
+                        aria-label={`${m} 输出单价`}
+                        placeholder={p ? undefined : "待填"}
+                        value={p ? p.out : ""}
+                        onChange={(e) =>
+                          handlePriceInput(m, "out", (e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
 
         {extraModelIds.length > 0 ? (
           <div className="pricing-extra-bar">
@@ -1761,14 +1754,7 @@ export function SettingsView() {
           </div>
         ) : null}
 
-        <div
-          style={{
-            marginTop: "14px",
-            display: "flex",
-            gap: "8px",
-            maxWidth: "360px",
-          }}
-        >
+        <div className="v7-add-model-row">
           <input
             type="text"
             className="input mono"
@@ -1781,7 +1767,7 @@ export function SettingsView() {
           </button>
         </div>
 
-        <div style={{ marginTop: "20px" }}>
+        <div className="v7-settings-actions">
           <button
             type="button"
             className="btn btn-light"
@@ -1821,7 +1807,7 @@ export function SettingsView() {
     }
 
     return (
-      <>
+      <div className="v7-settings-card">
         <div className="setting-row">
           <div>
             <span>Kiln 版本与运行模式</span>
@@ -1831,7 +1817,7 @@ export function SettingsView() {
               实时同步
             </p>
           </div>
-          <span className="chip mono" style={{ justifySelf: "end" }}>
+          <span className="chip mono setting-chip-end">
             {state.daemonVersion ? `v${state.daemonVersion}` : "未获取"}
           </span>
         </div>
@@ -1844,12 +1830,7 @@ export function SettingsView() {
               {state.resolvedTheme === "light" ? "浅色" : "深色"}）
             </p>
           </div>
-          <div
-            className="seg"
-            role="radiogroup"
-            aria-label="外观主题设置"
-            style={{ justifySelf: "end" }}
-          >
+          <div className="seg setting-chip-end" role="radiogroup" aria-label="外观主题设置">
             <button
               type="button"
               role="radio"
@@ -1889,7 +1870,7 @@ export function SettingsView() {
                 Terminal），拉起失败时自动回退系统默认
               </p>
             </div>
-            <div style={{ justifySelf: "end", minWidth: "240px" }}>
+            <div className="setting-chip-end" style={{ minWidth: "240px" }}>
               <KilnSelect
                 value={currentPreferred}
                 options={terminalOptions}
@@ -1914,10 +1895,7 @@ export function SettingsView() {
                 <span>{b.backendId ?? b.id ?? "ExecutionBackend"}</span>
                 <p>{b.detail ?? b.url ?? "包在自有 ExecutionBackend 接口之后"}</p>
               </div>
-              <span
-                className={`chip ${b.connected ? "chip-ok" : "chip-bad"}`}
-                style={{ justifySelf: "end" }}
-              >
+              <span className={`chip setting-chip-end ${b.connected ? "chip-ok" : "chip-bad"}`}>
                 {b.connected ? "已连接" : (b.status ?? "未连接")}
               </span>
             </div>
@@ -1928,9 +1906,7 @@ export function SettingsView() {
               <span>ExecutionBackend（多 CLI / ACP 隔离底座）</span>
               <p>当前未上报独立底座健康快照；所有派发经自有 ExecutionBackend 接口隔离</p>
             </div>
-            <span className="chip" style={{ justifySelf: "end" }}>
-              待检测
-            </span>
+            <span className="chip setting-chip-end">待检测</span>
           </div>
         )}
 
@@ -1939,10 +1915,7 @@ export function SettingsView() {
             <span>实时事件流（SSE /api/events）</span>
             <p>支持单调递增 seq 与断线 Last-Event-ID 增量重放</p>
           </div>
-          <span
-            className={`chip ${sseStatus === "connected" ? "chip-ok" : ""}`}
-            style={{ justifySelf: "end" }}
-          >
+          <span className={`chip setting-chip-end ${sseStatus === "connected" ? "chip-ok" : ""}`}>
             {sseStatus === "connected"
               ? "已连接"
               : sseStatus === "reconnecting"
@@ -1959,18 +1932,23 @@ export function SettingsView() {
               推送请在「远程访问」标签页管理
             </p>
           </div>
-          <span className="chip" style={{ justifySelf: "end" }}>
-            后续规划
-          </span>
+          <span className="chip setting-chip-end">后续规划</span>
         </div>
-      </>
+      </div>
     );
   };
 
   return (
-    <ViewFrame left={<h1 className="tb-title">设置</h1>}>
-      <div className="page">
-        <div className="page-inner" style={{ maxWidth: "980px" }}>
+    <ViewFrame
+      left={
+        <>
+          <h1 className="tb-title">设置</h1>
+          <span className="tb-sub">订阅底座、项目空间、预算熔断、单价与远程访问</span>
+        </>
+      }
+    >
+      <div className="page v7-page v7-settings-page">
+        <div className="page-inner">
           <div className="tabs" role="tablist">
             {tabs.map(([k, label]) => (
               <button

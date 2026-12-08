@@ -340,4 +340,111 @@
       opacity: 0;
     }
   }
+
+  /* Sent message image attachments + Draft screenshot summary */
+  .msg-me-atts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .msg-me-atts-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .msg-me-atts-badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ok-fg);
+    background: var(--ok-soft);
+    border: 1px solid var(--ok-line);
+    border-radius: 999px;
+    padding: 1px 8px;
+    line-height: 1.45;
+  }
+
+  .msg-me-atts-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .msg-att-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px 3px 4px;
+    border-radius: 7px;
+    border: 1px solid var(--line-2);
+    background: var(--panel);
+    color: var(--t1);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition:
+      border-color 0.14s var(--ease),
+      background-color 0.14s var(--ease);
+  }
+
+  .msg-att-chip:hover:not(:disabled) {
+    border-color: var(--line-3);
+    background: var(--hover);
+  }
+
+  .msg-att-chip:disabled {
+    opacity: 0.72;
+    cursor: default;
+  }
+
+  .msg-att-chip img {
+    width: 24px;
+    height: 24px;
+    object-fit: cover;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+
+  .msg-att-chip svg {
+    width: 14px;
+    height: 14px;
+    color: var(--t2);
+    flex-shrink: 0;
+  }
+
+  .msg-att-chip-name {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .draft-att-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .draft-att-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--t2);
+  }
+
+  .draft-att-pending {
+    color: var(--t2);
+  }
+
+  .draft-att-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
 }

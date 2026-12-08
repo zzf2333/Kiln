@@ -4,6 +4,7 @@ import {
   resolveEffectiveCacheWritePrice,
   type ModelPricing,
   type PricingConfig,
+  type PricingSyncSource,
 } from "@kiln/protocol/web";
 import type {
   BootstrapTask,
@@ -308,4 +309,18 @@ export function quotaClassName(usedRatio: number): string {
   if (usedRatio >= 0.85) return "bad";
   if (usedRatio >= 0.6) return "warn";
   return "";
+}
+
+export function formatPricingSyncSource(source: PricingSyncSource): string {
+  switch (source) {
+    case "openrouter":
+      return "OpenRouter";
+    case "models.dev":
+      return "models.dev";
+    case "litellm":
+      return "LiteLLM";
+    case "builtin":
+    default:
+      return "内置离线基线";
+  }
 }

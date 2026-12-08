@@ -808,6 +808,9 @@ export function planSingleProviderWorkflowInit(params: {
   };
 
   for (const key of SINGLE_PROVIDER_CORE_STAGE_KEYS) {
+    if (workflows.disabled_stages?.[key] === true) {
+      continue;
+    }
     const existing = workflows.stage_bindings[key];
     const incompatibleReason =
       key === "intake" && noInteractiveChat
@@ -862,10 +865,32 @@ export function planSingleProviderWorkflowInit(params: {
     ...workflows,
     ...(willDisableHeteroReview ? { heterogeneous_review: false } : {}),
     stage_bindings: nextBindings,
-    templates: workflows.templates.map((tpl) => ({
-      ...tpl,
-      blueprint: normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(tpl.blueprint)),
-    })),
+    templates: workflows.templates.map((tpl) => {
+      const normalized = normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(tpl.blueprint));
+      return {
+        ...tpl,
+        blueprint: {
+          ...normalized,
+          steps: normalized.steps.map((step) => {
+            if (step.kind !== "loop" || !step.parallel_verify) return step;
+            const eligible = step.steps.some((n, k) => {
+              const b = step.steps[k + 1];
+              return (
+                n.kind === "agent" &&
+                n.stage === "accept" &&
+                n.role === "verifier" &&
+                b?.kind === "agent" &&
+                b.stage === "review" &&
+                b.role === "reviewer"
+              );
+            });
+            if (eligible) return step;
+            const { parallel_verify: _omit, ...rest } = step;
+            return rest;
+          }),
+        },
+      };
+    }),
   };
 
   return {

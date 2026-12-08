@@ -9030,13 +9030,6 @@
     flex-wrap: wrap;
   }
 
-  .wf-stage-layout {
-    display: grid;
-    grid-template-columns: minmax(286px, 560px) minmax(216px, 310px);
-    gap: 28px;
-    align-items: start;
-    justify-content: center;
-  }
   .wf-flow-col {
     display: flex;
     flex-direction: column;
@@ -9483,18 +9476,7 @@
     color: var(--acc-2);
   }
 
-  /* 独立顾问 & 低频辅助右侧停靠 */
-  .wf-dock-col {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    padding-top: 78px;
-  }
-  .wf-advisor-wrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-  }
+  /* 独立顾问 & 低频辅助样式 */
   .wf-advisor-bridge {
     position: absolute;
     left: -28px;
@@ -9568,33 +9550,6 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--acc) 26%, transparent);
   }
 
-  .wf-aux-dock {
-    border-radius: 10px;
-    border: 1px solid var(--line);
-    background: var(--panel);
-    overflow: hidden;
-  }
-  .wf-aux-toggle {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 12px;
-    border: none;
-    background: var(--side);
-    color: var(--t2);
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    text-align: left;
-  }
-  .wf-aux-toggle[aria-expanded="true"] svg {
-    transform: rotate(90deg);
-  }
-  .wf-aux-list {
-    display: flex;
-    flex-direction: column;
-  }
   .wf-aux-row {
     width: 100%;
     text-align: left;
@@ -9711,12 +9666,6 @@
     .wf-canvas-main {
       overflow: visible;
       padding: 12px;
-    }
-    .wf-stage-layout {
-      grid-template-columns: 1fr;
-    }
-    .wf-dock-col {
-      min-width: 0;
     }
     .wf-advisor-bridge {
       display: none;

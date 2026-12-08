@@ -152,7 +152,7 @@ export function InboxView() {
           </div>
         </div>
       ) : (
-        <div className="page">
+        <div className="page v7-page v7-inbox-page">
           <div className="page-inner">
             <p className="empty">
               没有等你决定的事

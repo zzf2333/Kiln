@@ -18,9 +18,12 @@ import {
 } from "../components/AutonomyModeCapsule";
 import { AttachmentLightbox } from "../components/AttachmentLightbox";
 import { importGithubIssue } from "../api/client";
-import { ChatComposer, type ComposerQuickPrompt } from "../components/ChatComposer";
+import { ChatComposer } from "../components/ChatComposer";
 import { ChatTimeline } from "../components/ChatTimeline";
-import { parseClarificationQuestions } from "../state/clarification-parser";
+import {
+  DraftAttachmentsSummary,
+  buildIntakeQuickPrompts,
+} from "../components/DraftAttachmentsSummary";
 import { CheckIcon, CloseIcon, GitPrIcon } from "../components/Icons";
 import { KilnSelect } from "../components/KilnSelect";
 import { MarkdownContent } from "../components/MarkdownContent";
@@ -32,6 +35,7 @@ import {
   formatAcceptanceModeSummary,
   stageMeta,
 } from "../state/format";
+import { selectPendingIntakeAttachments } from "../state/intake-attachments";
 import {
   diagnoseDualSynthesisFallbackReadiness,
   diagnoseIntakeReadiness,
@@ -144,8 +148,11 @@ export function IntakeView() {
   const agentStepNodes = flattenWorkflowSteps(effectiveWorkflow).filter(
     (node): node is WorkflowAgentNode => node.kind === "agent",
   );
+  const activeAttachmentIds = new Set(intakeForm.attachments.map((att) => att.id));
+  const pendingAttachments = selectPendingIntakeAttachments(intakeForm.attachments, intakeMessages);
+  const pendingAttachmentIds = new Set(pendingAttachments.map((att) => att.id));
   const draftAttachmentUrl = (att: TaskAttachment): string =>
-    intakeDraftId
+    intakeDraftId && activeAttachmentIds.has(att.id)
       ? `/api/drafts/${encodeURIComponent(intakeDraftId)}/attachments/${encodeURIComponent(att.id)}`
       : "";
   const wfToggles = extractWorkflowToggles(effectiveWorkflow);
@@ -229,32 +236,11 @@ export function IntakeView() {
   };
 
   const recentUserMessages = intakeMessages.filter((m) => m.who === "me").map((m) => m.text);
-  const lastNonToolMsg = [...intakeMessages].reverse().find((m) => m.who !== "tool");
-  const latestHasOptions =
-    !intakeBusy &&
-    lastNonToolMsg?.who === "agent" &&
-    parseClarificationQuestions(lastNonToolMsg.text).length > 0;
-
-  const intakeQuickPrompts: ComposerQuickPrompt[] =
-    intakeMessages.length <= 1
-      ? isProjectMode
-        ? [
-            { label: "新功能实现", text: "帮我在当前项目中设计并实现：" },
-            { label: "定位修复 Bug", text: "帮我排查并修复一个问题：" },
-            { label: "结构重构方案", text: "先不写代码，帮我调研并梳理改造方案：" },
-          ]
-        : [
-            { label: "磁盘 / 残留清理", text: "帮我扫描并安全清理本机残余文件：" },
-            { label: "本机配置排查", text: "帮我检查并调整本机配置：" },
-            { label: "一次性分析脚本", text: "在临时沙盒写个脚本帮我处理：" },
-          ]
-      : latestHasOptions
-        ? []
-        : [
-            { label: "按推荐走", text: "以上问题均按推荐方案走", autoSend: true },
-            { label: "生成方案 /brief", text: "/brief", autoSend: true },
-            { label: "补全契约 /fill", text: "/fill", autoSend: true },
-          ];
+  const intakeQuickPrompts = buildIntakeQuickPrompts({
+    messages: intakeMessages,
+    isProjectMode,
+    intakeBusy,
+  });
 
   return (
     <ViewFrame
@@ -568,6 +554,8 @@ export function IntakeView() {
             progressLogs={intakeProgressLogs}
             roleLabel="立项助手"
             defaultAgentName="intake"
+            attachmentUrlFor={draftAttachmentUrl}
+            onPreviewAttachment={(att) => setLightboxAttachment(att)}
             onQuickReply={(text) => void handleSend(text)}
             onFillComposer={(text) => setChatInput(text)}
             onMessageAction={(msg) => {
@@ -683,7 +671,7 @@ export function IntakeView() {
             quickPrompts={intakeQuickPrompts}
             recentUserMessages={recentUserMessages}
             onOpenWorkflow={() => store.go("lineup")}
-            attachments={intakeForm.attachments}
+            attachments={pendingAttachments}
             attachmentUrlFor={draftAttachmentUrl}
             attachmentBusy={state.attachmentUploadBusy}
             onUploadImageFiles={(files) => void store.uploadIntakeAttachments(files)}
@@ -878,11 +866,14 @@ export function IntakeView() {
                         ))}
                       </div>
                     ) : null}
-                    {intakeForm.attachments.length > 0 ? (
-                      <span className="muted" style={{ fontSize: "11.5px" }}>
-                        已附 {intakeForm.attachments.length} 张截图，提交后随卡片保存
-                      </span>
-                    ) : null}
+                    <DraftAttachmentsSummary
+                      attachments={intakeForm.attachments}
+                      pendingIds={pendingAttachmentIds}
+                      busy={intakeBusy || state.attachmentUploadBusy}
+                      attachmentUrlFor={draftAttachmentUrl}
+                      onPreview={(att) => setLightboxAttachment(att)}
+                      onDelete={(attId) => void store.deleteIntakeAttachment(attId)}
+                    />
                   </div>
                 ) : null}
               </div>

@@ -58,6 +58,14 @@ export function waitingCategoryLabel(categoryOrReason: string | undefined): stri
   }
 }
 
+export function formatBoardRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (/^[0-9a-f]{16,40}$/i.test(trimmed)) {
+    return trimmed.slice(0, 8);
+  }
+  return trimmed;
+}
+
 export function DoneCardDigestRow({ digest }: { digest?: DoneCardEvidenceDigest }) {
   if (!digest) return null;
   return (

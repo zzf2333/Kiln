@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatMessage } from "../api/types";
+import type { ChatMessage, TaskAttachment } from "../api/types";
 import {
   normalizeStructuredQuestions,
   parseClarificationQuestions,
 } from "../state/clarification-parser";
 import { fmtTime } from "../state/format";
 import type { IntakeProgressItem } from "../state/store";
-import { CornerUpLeftIcon } from "./Icons";
+import { CornerUpLeftIcon, ImageIcon } from "./Icons";
 import { ChatThinkingCard } from "./ChatThinkingCard";
 import { MarkdownContent } from "./MarkdownContent";
 import { OptionPickerCard } from "./OptionPickerCard";
@@ -20,6 +20,8 @@ export interface ChatTimelineProps {
   roleLabel: string;
   defaultAgentName: string;
   emptySlot?: ReactNode;
+  attachmentUrlFor?: (att: TaskAttachment) => string;
+  onPreviewAttachment?: (att: TaskAttachment) => void;
   onQuickReply?: (text: string) => void;
   onFillComposer?: (text: string) => void;
   onMessageAction?: (msg: ChatMessage) => void;
@@ -268,12 +270,17 @@ function WorkLogGroupCard({ steps, rawCount }: { steps: ParsedToolStep[]; rawCou
 
 function UserMessageCard({
   msg,
+  attachmentUrlFor,
+  onPreviewAttachment,
   onFillComposer,
 }: {
   msg: ChatMessage;
+  attachmentUrlFor?: (att: TaskAttachment) => string;
+  onPreviewAttachment?: (att: TaskAttachment) => void;
   onFillComposer?: (text: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const msgAtts = msg.attachments ?? [];
 
   const handleCopy = async (): Promise<void> => {
     try {
@@ -287,6 +294,35 @@ function UserMessageCard({
 
   return (
     <div className="msg me">
+      {msgAtts.length > 0 ? (
+        <div className="msg-me-atts" data-msg-attachments-count={msgAtts.length}>
+          <div className="msg-me-atts-head">
+            <span className="msg-me-atts-badge">已随本轮发送 {msgAtts.length} 张图</span>
+          </div>
+          <div className="msg-me-atts-grid">
+            {msgAtts.map((att) => {
+              const url = attachmentUrlFor?.(att) ?? "";
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  className="msg-att-chip"
+                  disabled={!url || !onPreviewAttachment}
+                  aria-label={
+                    url ? `查看已发送图片 ${att.filename}` : `已移除的图片 ${att.filename}`
+                  }
+                  onClick={() => {
+                    if (url && onPreviewAttachment) onPreviewAttachment(att);
+                  }}
+                >
+                  {url ? <img src={url} alt={att.filename} /> : <ImageIcon />}
+                  <span className="msg-att-chip-name">{att.filename}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
       <div className="msg-text">{msg.text}</div>
       <div className="msg-me-acts">
         <button
@@ -391,6 +427,8 @@ export function ChatTimeline({
   roleLabel,
   defaultAgentName,
   emptySlot,
+  attachmentUrlFor,
+  onPreviewAttachment,
   onQuickReply,
   onFillComposer,
   onMessageAction,
@@ -504,6 +542,8 @@ export function ChatTimeline({
                 <UserMessageCard
                   key={seg.msg.id ?? `me-${idx}`}
                   msg={seg.msg}
+                  attachmentUrlFor={attachmentUrlFor}
+                  onPreviewAttachment={onPreviewAttachment}
                   onFillComposer={onFillComposer}
                 />
               );

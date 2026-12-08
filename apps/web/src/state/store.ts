@@ -1,4 +1,5 @@
 import { formatSteerToast } from "../components/detail/detailHelpers";
+import { formatPricingSyncSource } from "./pricing";
 import { createContext, useContext, useEffect, useState } from "react";
 import {
   buildOptimisticBootstrapTask,
@@ -137,6 +138,11 @@ import {
   planSingleProviderWorkflowInit,
   type ReadinessActionTarget,
 } from "./readiness";
+import {
+  buildIntakeSendErrorMessage,
+  selectPendingIntakeAttachments,
+  stripFailedUserMsgAttachments,
+} from "./intake-attachments";
 import {
   appendProgressLog,
   applyServerDraftToIntakeForm,
@@ -3715,7 +3721,14 @@ export class KilnWebStore {
     }
 
     const epoch = this.intakeSessionEpoch;
-    const userMsg: ChatMessage = { who: "me", text: trimmed };
+    const optimisticId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const pendingAtts = selectPendingIntakeAttachments(f.attachments, this.state.intakeMessages);
+    const userMsg: ChatMessage = {
+      id: optimisticId,
+      who: "me",
+      text: trimmed,
+      ...(pendingAtts.length > 0 ? { attachments: pendingAtts } : {}),
+    };
     const optimisticMessages = [...this.state.intakeMessages, userMsg];
     this.setState({
       intakeMessages: optimisticMessages,
@@ -3819,38 +3832,9 @@ export class KilnWebStore {
     } catch (err) {
       if (this.intakeSessionEpoch !== epoch) return;
       const readiness = diagnoseIntakeReadiness(this.state);
-      const errAction =
-        readiness.status === "blocked"
-          ? readiness.primaryAction
-          : {
-              view: (this.state.authMode === "local" ? "settings_providers" : "lineup") as
-                | "settings_providers"
-                | "lineup",
-              label:
-                this.state.authMode === "local"
-                  ? "前往设置 → Providers 订阅底座"
-                  : "前往工作流配置",
-            };
-      const rawErrText = err instanceof Error ? err.message : "";
-      const errHint = rawErrText
-        ? `对话请求未完成（${rawErrText}）。${
-            readiness.status === "blocked"
-              ? readiness.description
-              : "你可以前往接入或检查可用底座，或直接在右侧填写立项字段并提交。"
-          }`
-        : "对话暂不可用，请先接入可用 Agent 底座或直接在右侧填写立项字段。";
-      const errMsgs: ChatMessage[] = [
-        ...this.state.intakeMessages,
-        {
-          who: "agent",
-          name: "系统提示",
-          text: errHint,
-          actionLabel: errAction.label,
-          actionView: errAction.view,
-          ...(errAction.providerId ? { actionProviderId: errAction.providerId } : {}),
-          retryText: trimmed,
-        },
-      ];
+      const errMsg = buildIntakeSendErrorMessage(err, this.state.authMode, readiness, trimmed);
+      const restoredMsgs = stripFailedUserMsgAttachments(this.state.intakeMessages, optimisticId);
+      const errMsgs: ChatMessage[] = [...restoredMsgs, errMsg];
       this.setState({
         intakeBusy: false,
         intakeProgressLogs: [],
@@ -4012,12 +3996,7 @@ export class KilnWebStore {
     try {
       const res = await apiSyncModelPricing(options);
       this.setState({ pricing: res.pricing, pricingSyncBusy: false });
-      const sourceLabel =
-        res.source === "models.dev"
-          ? "models.dev"
-          : res.source === "litellm"
-            ? "LiteLLM"
-            : "内置离线基线";
+      const sourceLabel = formatPricingSyncSource(res.source);
       if (options.restore_model) {
         this.showToast(`已恢复 ${options.restore_model} 为同步单价（${sourceLabel}）`);
       } else if (res.warning) {

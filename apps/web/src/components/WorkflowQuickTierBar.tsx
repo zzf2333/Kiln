@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import type {
   ReasoningEffort,
   WorkflowAtomicNode,
@@ -29,7 +29,7 @@ function samePair(a: QuickTierChoice, b: QuickTierChoice): boolean {
 }
 
 function clearBuiltinNodeBinding(node: WorkflowAtomicNode): WorkflowAtomicNode {
-  if (node.kind === "agent" && node.binding) {
+  if (node.kind === "agent" && !node.id && node.binding) {
     const rest = { ...node };
     delete rest.binding;
     return rest;
@@ -61,11 +61,12 @@ export function applyQuickTierLineup(
     effort: slots.fast.effort ?? "low",
   };
 
+  const advisorDisabled = draft.disabled_stages?.advisor === true;
   const nextBindings: WorkflowsConfig["stage_bindings"] = {
     ...draft.stage_bindings,
     intake: { ...flagship },
     plan: { ...flagship },
-    advisor: { ...flagship },
+    ...(advisorDisabled ? {} : { advisor: { ...flagship } }),
     resolver: { ...flagship },
     review: { ...flagship },
     implement: { ...primary },
@@ -182,7 +183,6 @@ export interface WorkflowQuickTierBarProps {
   agents: readonly AgentDescriptorInfo[];
   customModelsByProvider: Map<string, string[]>;
   onApplyLineup: (nextDraft: WorkflowsConfig) => void;
-  autonomySlot?: ReactNode;
 }
 
 export function WorkflowQuickTierBar({
@@ -191,7 +191,6 @@ export function WorkflowQuickTierBar({
   agents,
   customModelsByProvider,
   onApplyLineup,
-  autonomySlot,
 }: WorkflowQuickTierBarProps) {
   const pairOptions: KilnSelectOption[] = [];
   const seen = new Set<string>();
@@ -301,7 +300,11 @@ export function WorkflowQuickTierBar({
   };
 
   return (
-    <section className="wf-quick-tier-bar" aria-label="三档快速配流" data-wf-quick-tier-bar="true">
+    <section
+      className="wf-quick-tier-bar wf-v7-tier-strip"
+      aria-label="三档快速配流"
+      data-wf-quick-tier-bar="true"
+    >
       <div className="wf-quick-tier-head">
         <SparkleIcon />
         <span>快速配流</span>
@@ -349,7 +352,6 @@ export function WorkflowQuickTierBar({
       </div>
 
       <div className="wf-quick-tier-actions">
-        {autonomySlot}
         <button
           type="button"
           className="btn btn-sm btn-light"

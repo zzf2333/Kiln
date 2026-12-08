@@ -183,7 +183,7 @@ export function LedgerView() {
         </div>
       }
     >
-      <div className="page">
+      <div className="page v7-page v7-ledger-page">
         <div className="page-inner">
           {tab === "ledger" ? (
             <>
@@ -271,17 +271,8 @@ export function LedgerView() {
 
           {tab === "inbox" ? (
             <>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: "12px",
-                  marginBottom: "14px",
-                  flexWrap: "wrap",
-                }}
-              >
-                <p className="page-lede" style={{ margin: 0 }}>
+              <div className="v7-view-bar">
+                <p className="page-lede">
                   所有复盘归因、账本去重合并与统计路由建议都必须在此经你确认后才会生效；禁止绕过验收或削弱门禁。
                 </p>
                 <button
@@ -294,11 +285,7 @@ export function LedgerView() {
                 </button>
               </div>
 
-              {actionError ? (
-                <p className="retro-err" style={{ marginBottom: "10px" }}>
-                  {actionError}
-                </p>
-              ) : null}
+              {actionError ? <p className="v7-err-note">{actionError}</p> : null}
 
               {loadingSummary && !summary ? (
                 <p className="muted">正在加载改进提案…</p>
@@ -313,14 +300,7 @@ export function LedgerView() {
                   return (
                     <section key={prop.id} className="proposal-card">
                       <div className="proposal-card-head">
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "8px",
-                            flexWrap: "wrap",
-                          }}
-                        >
+                        <div className="v7-prop-title-row">
                           <strong>{prop.title}</strong>
                           <span className="chip">{TARGET_KIND_LABELS[prop.target_kind]}</span>
                           {prop.space ? (
@@ -330,26 +310,13 @@ export function LedgerView() {
                             {statusLabel}
                           </span>
                         </div>
-                        <span className="mono muted" style={{ fontSize: "11.5px" }}>
-                          {fmtTime(prop.created_at)}
-                        </span>
+                        <span className="mono muted v7-prop-time">{fmtTime(prop.created_at)}</span>
                       </div>
-                      <p style={{ fontSize: "13px", color: "var(--t2)" }}>{prop.rationale}</p>
-                      <p style={{ fontSize: "12px", color: "var(--t3)" }}>
-                        预期效果：{prop.expected_impact}
-                      </p>
+                      <p className="v7-prop-rationale">{prop.rationale}</p>
+                      <p className="v7-prop-impact">预期效果：{prop.expected_impact}</p>
                       {prop.evidence_task_ids.length > 0 ? (
-                        <div
-                          style={{
-                            display: "flex",
-                            gap: "6px",
-                            flexWrap: "wrap",
-                            alignItems: "center",
-                          }}
-                        >
-                          <span className="muted" style={{ fontSize: "12px" }}>
-                            证据任务：
-                          </span>
+                        <div className="v7-prop-evidence">
+                          <span className="muted">证据任务：</span>
                           {prop.evidence_task_ids.map((tid) =>
                             knownTaskIds.has(tid) ? (
                               <button
@@ -403,17 +370,8 @@ export function LedgerView() {
 
           {tab === "analytics" ? (
             <>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: "12px",
-                  marginBottom: "14px",
-                  flexWrap: "wrap",
-                }}
-              >
-                <p className="page-lede" style={{ margin: 0 }}>
+              <div className="v7-view-bar">
+                <p className="page-lede">
                   0-Token
                   聚合统计各项目、角色/模型与预设效率；已批准的策略会持续比对变更前后窗口并支持一键回滚。
                 </p>
@@ -427,11 +385,7 @@ export function LedgerView() {
                 </button>
               </div>
 
-              {actionError ? (
-                <p className="retro-err" style={{ marginBottom: "10px" }}>
-                  {actionError}
-                </p>
-              ) : null}
+              {actionError ? <p className="v7-err-note">{actionError}</p> : null}
 
               {analytics ? (
                 <>
@@ -462,83 +416,78 @@ export function LedgerView() {
 
                   {analytics.by_role_model.length > 0 ? (
                     <>
-                      <h3 style={{ fontSize: "13px", marginBottom: "8px" }}>角色 / 模型效率分布</h3>
-                      <table className="analytics-table">
-                        <thead>
-                          <tr>
-                            <th>角色</th>
-                            <th>Agent / 模型</th>
-                            <th>Run 数</th>
-                            <th>通过率</th>
-                            <th>升级率</th>
-                            <th>缓存命中</th>
-                            <th>平均费用</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {analytics.by_role_model.map((row) => (
-                            <tr key={`${row.roster_role}-${row.agent}-${row.model}`}>
-                              <td className="mono">{row.roster_role}</td>
-                              <td className="mono">
-                                {row.agent} · {row.model}
-                              </td>
-                              <td className="mono">{row.run_count}</td>
-                              <td className="mono">{fmtPct(row.pass_rate)}</td>
-                              <td className="mono">{fmtPct(row.escalation_rate)}</td>
-                              <td className="mono">{fmtPct(row.cache_hit_rate)}</td>
-                              <td className="mono">{fmtUsd(row.avg_cost_usd)}</td>
+                      <h3 className="v7-section-head">角色 / 模型效率分布</h3>
+                      <div className="v7-table-frame">
+                        <table className="analytics-table">
+                          <thead>
+                            <tr>
+                              <th>角色</th>
+                              <th>Agent / 模型</th>
+                              <th>Run 数</th>
+                              <th>通过率</th>
+                              <th>升级率</th>
+                              <th>缓存命中</th>
+                              <th>平均费用</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {analytics.by_role_model.map((row) => (
+                              <tr key={`${row.roster_role}-${row.agent}-${row.model}`}>
+                                <td className="mono">{row.roster_role}</td>
+                                <td className="mono">
+                                  {row.agent} · {row.model}
+                                </td>
+                                <td className="mono">{row.run_count}</td>
+                                <td className="mono">{fmtPct(row.pass_rate)}</td>
+                                <td className="mono">{fmtPct(row.escalation_rate)}</td>
+                                <td className="mono">{fmtPct(row.cache_hit_rate)}</td>
+                                <td className="mono">{fmtUsd(row.avg_cost_usd)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </>
                   ) : null}
 
                   {analytics.by_workflow_preset.length > 0 ? (
                     <>
-                      <h3 style={{ fontSize: "13px", marginBottom: "8px" }}>工作流预设表现</h3>
-                      <table className="analytics-table">
-                        <thead>
-                          <tr>
-                            <th>预设</th>
-                            <th>任务数</th>
-                            <th>一次通过率</th>
-                            <th>平均返工</th>
-                            <th>中位费用</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {analytics.by_workflow_preset.map((row) => (
-                            <tr key={row.preset}>
-                              <td className="mono">{row.preset}</td>
-                              <td className="mono">{row.metrics.task_count}</td>
-                              <td className="mono">{fmtPct(row.metrics.first_pass_rate)}</td>
-                              <td className="mono">{row.metrics.avg_rework_rounds.toFixed(2)}</td>
-                              <td className="mono">{fmtUsd(row.metrics.median_cost_usd)}</td>
+                      <h3 className="v7-section-head">工作流预设表现</h3>
+                      <div className="v7-table-frame">
+                        <table className="analytics-table is-preset-table">
+                          <thead>
+                            <tr>
+                              <th>预设</th>
+                              <th>任务数</th>
+                              <th>一次通过率</th>
+                              <th>平均返工</th>
+                              <th>中位费用</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {analytics.by_workflow_preset.map((row) => (
+                              <tr key={row.preset}>
+                                <td className="mono">{row.preset}</td>
+                                <td className="mono">{row.metrics.task_count}</td>
+                                <td className="mono">{fmtPct(row.metrics.first_pass_rate)}</td>
+                                <td className="mono">{row.metrics.avg_rework_rounds.toFixed(2)}</td>
+                                <td className="mono">{fmtUsd(row.metrics.median_cost_usd)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </>
                   ) : null}
                 </>
               ) : null}
 
-              <h3 style={{ fontSize: "13px", marginBottom: "8px" }}>
-                策略变更与 Before / After 回滚审计
-              </h3>
+              <h3 className="v7-section-head">策略变更与 Before / After 回滚审计</h3>
               {policyHistory.length > 0 ? (
                 policyHistory.map((rec) => (
                   <section key={rec.id} className="proposal-card">
                     <div className="proposal-card-head">
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: "8px",
-                          alignItems: "center",
-                          flexWrap: "wrap",
-                        }}
-                      >
+                      <div className="v7-prop-title-row">
                         <strong>{rec.summary}</strong>
                         <span className="chip">{TARGET_KIND_LABELS[rec.target_kind]}</span>
                         <span className="chip mono">{rec.target_ref}</span>
@@ -550,9 +499,7 @@ export function LedgerView() {
                           <span className="chip">生效中</span>
                         )}
                       </div>
-                      <span className="mono muted" style={{ fontSize: "11.5px" }}>
-                        {fmtTime(rec.applied_at)}
-                      </span>
+                      <span className="mono muted v7-prop-time">{fmtTime(rec.applied_at)}</span>
                     </div>
 
                     <div className="retro-metrics">

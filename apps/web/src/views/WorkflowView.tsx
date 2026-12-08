@@ -1,104 +1,52 @@
-import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import {
   DERIVED_ROSTER_INHERITANCE,
-  REASONING_EFFORTS,
-  VERIFIER_CAPABILITIES,
   buildWorkflowPreset,
   createDefaultWorkflowTemplates,
   ensureWorkflowAcceptStep,
-  flattenWorkflowSteps,
-  normalizeWorkflowBlueprintSafety,
   resolveInheritedStageBindingSource,
   type ReasoningEffort,
   type WorkflowAgentNode,
-  type WorkflowAtomicNode,
   type WorkflowBindingKey,
   type WorkflowBlueprint,
-  type WorkflowLoopNode,
   type WorkflowNodeBinding,
   type WorkflowNodeOnFail,
   type WorkflowTemplate,
   type WorkflowsConfig,
+  validateWorkflowBlueprint,
 } from "@kiln/protocol/web";
 import type { ProviderRuntimeStatus } from "../api/types";
-import {
-  ArrowUpIcon,
-  BoltIcon,
-  CheckCircleIcon,
-  ChevronRightIcon,
-  CloseIcon,
-  CpuIcon,
-  PlusIcon,
-  RefreshIcon,
-  ShieldIcon,
-  SparkleIcon,
-  TrashIcon,
-} from "../components/Icons";
-import { KilnSelect } from "../components/KilnSelect";
-import { ProviderAvatar } from "../components/ProviderAvatar";
 import { AutonomyModeCapsule } from "../components/AutonomyModeCapsule";
+import { PlusIcon, RefreshIcon } from "../components/Icons";
+import { KilnSelect } from "../components/KilnSelect";
 import { ViewFrame } from "../components/ViewFrame";
 import { WorkflowQuickTierBar } from "../components/WorkflowQuickTierBar";
+import { WorkflowBlueprintCanvas } from "../components/workflow/WorkflowBlueprintCanvas";
+import { WorkflowInspectorDrawer } from "../components/workflow/WorkflowInspectorDrawer";
+import { WorkflowPoolStrip } from "../components/workflow/WorkflowPoolStrip";
+import { WorkflowNewTemplateModal } from "../components/workflow/WorkflowSideInspectors";
 import {
-  INHERITED_KEYS,
-  LOOP_ROUNDS_OPTIONS,
-  STAGE_META,
-  VERIFIER_CAPABILITY_LABELS,
+  deriveWorkflowCanvasLayout,
+  findCustomNodeById,
+  insertCustomNodeWithLocation,
+  preservedPresetForTemplate,
+  resolveReviewCollisionInfo,
+  toggleOptionalStageInConfig,
+  toggleReviewLoopInBlueprint,
+} from "../components/workflow/workflowLayout";
+import {
   cloneBlueprint,
   cloneWorkflowsConfig,
   defaultRoleForStage,
   getSlotPresets,
-  isFullAccessOnlyAgent,
-  mapStageToBindingKey,
   modelsForProvider,
-  withStageBindingUpdated,
+  normalizeBlueprintSafetyOnly,
+  sanitizeBlueprintForSave,
+  withAdvisorEnabledToggled,
   type SelectedTarget,
   type SlotSpec,
-  type SlotZone,
 } from "../components/workflowMeta";
-import { fmtUsd } from "../state/format";
-import { planSingleProviderWorkflowInit } from "../state/readiness";
 import { useKilnStore } from "../state/store";
-
-function formatStepNum(num: number): string {
-  return String(num).padStart(2, "0");
-}
-
-function FlowConnector({
-  slot,
-  selected,
-  compact,
-  onSelect,
-}: {
-  slot: SlotSpec;
-  selected: boolean;
-  compact?: boolean;
-  onSelect: (slot: SlotSpec) => void;
-}) {
-  const h = compact ? 46 : 58;
-  const lineEnd = h - 5;
-  return (
-    <div className={`wf-conn ${compact ? "is-compact" : ""} ${selected ? "is-selected" : ""}`}>
-      <svg className="wf-conn-svg" viewBox={`0 0 28 ${h}`} aria-hidden="true">
-        <line x1="14" y1="0" x2="14" y2={lineEnd} className="wf-conn-rail" />
-        <line x1="14" y1="0" x2="14" y2={lineEnd} className="wf-conn-stream" />
-        <line x1="14" y1="0" x2="14" y2={lineEnd} pathLength={100} className="wf-conn-pulse" />
-        <path d={`M10 ${lineEnd - 4} L14 ${h - 1} L18 ${lineEnd - 4}`} className="wf-conn-arrow" />
-      </svg>
-      <button
-        type="button"
-        className={`wf-slot-btn ${selected ? "on" : ""}`}
-        data-wf-slot={slot.id}
-        aria-label={slot.title}
-        title={slot.title}
-        onClick={() => onSelect(slot)}
-      >
-        <PlusIcon />
-      </button>
-    </div>
-  );
-}
 
 export function WorkflowView() {
   const { store, state } = useKilnStore();
@@ -108,12 +56,19 @@ export function WorkflowView() {
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  const draftVersionRef = useRef(0);
+
+  const lastAdvisorBindingRef = useRef<WorkflowNodeBinding | undefined>(
+    workflows.stage_bindings.advisor,
+  );
+  if (draft.stage_bindings.advisor) {
+    lastAdvisorBindingRef.current = draft.stage_bindings.advisor;
+  }
 
   const [activeTemplateId, setActiveTemplateId] = useState<string>(
     () => workflows.default_template_id || workflows.templates[0]?.id || "standard_dev",
   );
-  const [selected, setSelected] = useState<SelectedTarget>({ kind: "stage", key: "implement" });
-  const [auxExpanded, setAuxExpanded] = useState(true);
+  const [selected, setSelected] = useState<SelectedTarget | null>(null);
 
   const [refreshBusy, setRefreshBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
@@ -148,6 +103,9 @@ export function WorkflowView() {
     if (dirtyRef.current) return;
     const cloned = cloneWorkflowsConfig(workflows);
     setDraft(cloned);
+    if (cloned.stage_bindings.advisor) {
+      lastAdvisorBindingRef.current = cloned.stage_bindings.advisor;
+    }
     if (!cloned.templates.some((t) => t.id === activeTemplateId)) {
       setActiveTemplateId(cloned.default_template_id || cloned.templates[0]?.id || "standard_dev");
     }
@@ -164,21 +122,17 @@ export function WorkflowView() {
   const disabledProviderIds = new Set(
     (providersConfig?.providers ?? []).filter((p) => !p.enabled).map((p) => p.id),
   );
-  const isProviderVisible = (providerId: string): boolean => {
-    if (disabledProviderIds.has(providerId)) return false;
-    const st = statusByProvider.get(providerId)?.status;
-    return st !== "unavailable";
-  };
-  const visibleProviders = providerStatuses.filter((p) => isProviderVisible(p.provider_id));
+  const isProviderVisible = (providerId: string): boolean =>
+    !disabledProviderIds.has(providerId) &&
+    statusByProvider.get(providerId)?.status !== "unavailable";
 
+  const visibleProviders = providerStatuses.filter((p) => isProviderVisible(p.provider_id));
   const customModelsByProvider = new Map<string, string[]>();
   const quotaBudgetByProvider = new Map<string, number>();
   if (providersConfig) {
     for (const p of providersConfig.providers) {
       customModelsByProvider.set(p.id, p.custom_models ?? []);
-      if (p.quota?.soft_daily_usd) {
-        quotaBudgetByProvider.set(p.id, p.quota.soft_daily_usd);
-      }
+      if (p.quota?.soft_daily_usd) quotaBudgetByProvider.set(p.id, p.quota.soft_daily_usd);
     }
   }
 
@@ -218,6 +172,7 @@ export function WorkflowView() {
   };
 
   const mutateDraft = (updater: (prev: WorkflowsConfig) => WorkflowsConfig): void => {
+    draftVersionRef.current += 1;
     setDraft((prev) => updater(prev));
     setDirty(true);
   };
@@ -227,125 +182,52 @@ export function WorkflowView() {
       ...prev,
       templates: prev.templates.map((tpl) => {
         if (tpl.id !== activeTemplate.id) return tpl;
-        const updated = updater(cloneBlueprint(tpl.blueprint));
-        const normalized = normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(updated));
-        const preservedPreset: WorkflowBlueprint["preset"] =
-          tpl.builtin && (tpl.id === "standard_dev" || tpl.id === "quick")
-            ? tpl.id
-            : normalized.preset;
+        const cleaned = normalizeBlueprintSafetyOnly(updater(cloneBlueprint(tpl.blueprint)));
+        const preservedPreset = preservedPresetForTemplate(tpl);
         return {
           ...tpl,
           blueprint:
-            normalized.preset === preservedPreset
-              ? normalized
-              : { ...normalized, preset: preservedPreset },
+            cleaned.preset === preservedPreset ? cleaned : { ...cleaned, preset: preservedPreset },
         };
       }),
     }));
   };
-
-  const resolveInheritedSource = (key: WorkflowBindingKey): WorkflowBindingKey | null =>
-    resolveInheritedStageBindingSource(
-      key,
-      draft.stage_bindings,
-      DERIVED_ROSTER_INHERITANCE,
-      draft.disabled_stages,
-    );
 
   const getEffectiveStageBinding = (
     key: WorkflowBindingKey,
   ): { binding: WorkflowNodeBinding | undefined; inheritedFrom: WorkflowBindingKey | null } => {
     const direct = draft.stage_bindings[key];
     if (direct) return { binding: direct, inheritedFrom: null };
-    const anc = resolveInheritedSource(key);
+    const anc = resolveInheritedStageBindingSource(
+      key,
+      draft.stage_bindings,
+      DERIVED_ROSTER_INHERITANCE,
+      draft.disabled_stages,
+    );
     return anc && draft.stage_bindings[anc]
       ? { binding: draft.stage_bindings[anc], inheritedFrom: anc }
       : { binding: undefined, inheritedFrom: null };
   };
 
-  const resolveReviewCollision = (): {
-    effective: WorkflowNodeBinding | null;
-    isFallback: boolean;
-    fallbackIdx: number;
-    clash: boolean;
-    warning?: string;
-  } => {
-    const impl = draft.stage_bindings.implement;
-    const rev = draft.stage_bindings.review;
-    const planB = getEffectiveStageBinding("plan").binding;
-    if (!rev) {
-      return { effective: null, isFallback: false, fallbackIdx: -1, clash: false };
-    }
-    const statusBlocked = (b: WorkflowNodeBinding): boolean => {
-      const st = statusByProvider.get(b.provider)?.status;
-      return st === "cooldown" || st === "unavailable" || st === "auth_required";
-    };
-    const sameImpl = (b: WorkflowNodeBinding): boolean =>
-      Boolean(
-        draft.heterogeneous_review &&
-        impl &&
-        b.provider === impl.provider &&
-        b.model === impl.model,
-      );
-    const samePlan = (b: WorkflowNodeBinding): boolean =>
-      Boolean(
-        draft.heterogeneous_review &&
-        planB &&
-        b.provider === planB.provider &&
-        b.model === planB.model,
-      );
+  const reviewStatus = resolveReviewCollisionInfo({
+    draft,
+    statusByProvider,
+    planBinding: getEffectiveStageBinding("plan").binding,
+  });
 
-    if (!statusBlocked(rev) && !sameImpl(rev) && !samePlan(rev)) {
-      return { effective: rev, isFallback: false, fallbackIdx: -1, clash: false };
-    }
-
-    const fallbacks = draft.stage_fallbacks.review ?? [];
-    for (let i = 0; i < fallbacks.length; i++) {
-      const fb = fallbacks[i]!;
-      if (!statusBlocked(fb) && !sameImpl(fb) && !samePlan(fb)) {
-        return {
-          effective: fb,
-          isFallback: true,
-          fallbackIdx: i,
-          clash: false,
-          warning:
-            sameImpl(rev) || samePlan(rev)
-              ? `主模型与上游撞车，派发时自动切到异构备选 #${i + 1} (${fb.provider} / ${fb.model})`
-              : `主订阅不可用，自动切到备选 #${i + 1}`,
-        };
-      }
-    }
-
-    if (sameImpl(rev)) {
-      for (let i = 0; i < fallbacks.length; i++) {
-        const fb = fallbacks[i]!;
-        if (!statusBlocked(fb) && !sameImpl(fb)) {
-          return {
-            effective: fb,
-            isFallback: true,
-            fallbackIdx: i,
-            clash: false,
-            warning: `仅单重异构：备选 #${i + 1} 已避开实施模型，但仍与方案模型相同`,
-          };
-        }
-      }
-      return {
-        effective: rev,
-        isFallback: false,
-        fallbackIdx: -1,
-        clash: true,
-        warning: `独立审查与实施同模型 (${rev.provider} / ${rev.model})，请更换模型或添加不同家族备选`,
-      };
-    }
-
-    return { effective: rev, isFallback: false, fallbackIdx: -1, clash: false };
+  const slotDisallowsResearch = (slot: SlotSpec): boolean => {
+    if (slot.zone !== "pre_implement" || slot.insertTarget.scope !== "top") return false;
+    return activeTemplate.blueprint.steps
+      .slice(0, slot.insertTarget.index)
+      .some((s) => s.kind === "agent" && s.stage === "plan");
   };
 
-  const reviewStatus = resolveReviewCollision();
-
   const openSlotInspector = (slot: SlotSpec): void => {
-    const presets = getSlotPresets(slot.zone);
-    const first = presets[0]!;
+    const disallowResearch = slotDisallowsResearch(slot);
+    const presets = getSlotPresets(slot.zone).filter(
+      (p) => !disallowResearch || p.stage !== "research",
+    );
+    const first = presets[0] ?? getSlotPresets(slot.zone)[0]!;
     const defBinding = pickDefaultBinding();
     setSlotLabel("");
     setSlotPerm(first.perm);
@@ -365,8 +247,6 @@ export function WorkflowView() {
       setSlotError("请填写步骤名称");
       return;
     }
-    const prov = slotProvider || defaultProviderId;
-    const model = slotModel.trim() || "default";
     const id = `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const node: WorkflowAgentNode = {
       kind: "agent",
@@ -376,41 +256,30 @@ export function WorkflowView() {
       role: defaultRoleForStage(slotStage),
       fresh_context: true,
       binding: {
-        provider: prov,
-        model,
+        provider: slotProvider || defaultProviderId,
+        model: slotModel.trim() || "default",
         effort: slotEffort,
       },
       ...(slotInstructions.trim() ? { instructions: slotInstructions.trim() } : {}),
       ...(slotStage === "review" ? { on_fail: slotOnFail } : {}),
     };
-
-    mutateActiveTemplate((bp) => {
-      if (slot.insertTarget.scope === "top") {
-        const steps = [...bp.steps];
-        steps.splice(slot.insertTarget.index, 0, node);
-        return { ...bp, steps };
-      }
-      const targetLoopIdx = slot.insertTarget.loopIndex;
-      const targetInnerIdx = slot.insertTarget.innerIndex;
-      const steps = bp.steps.map((s, idx) => {
-        if (idx !== targetLoopIdx || s.kind !== "loop") return s;
-        const inner = [...s.steps];
-        inner.splice(targetInnerIdx, 0, node);
-        return { ...s, steps: inner };
-      });
-      return { ...bp, steps };
-    });
-
-    if (slot.insertTarget.scope === "top") {
-      setSelected({ kind: "blueprint_node", scope: "top", index: slot.insertTarget.index });
-    } else {
-      setSelected({
-        kind: "blueprint_node",
-        scope: "loop",
-        loopIndex: slot.insertTarget.loopIndex,
-        innerIndex: slot.insertTarget.innerIndex,
-      });
+    const { blueprint: finalBp, located } = insertCustomNodeWithLocation(
+      activeTemplate.blueprint,
+      slot,
+      node,
+      preservedPresetForTemplate(activeTemplate),
+    );
+    if (!located) {
+      setSlotError("当前插槽位置已失效，请重新选择连接线「+」");
+      return;
     }
+    const validation = validateWorkflowBlueprint(sanitizeBlueprintForSave(finalBp));
+    if (!validation.ok) {
+      setSlotError(validation.errors[0] ?? "当前插槽顺序不符合流程约束");
+      return;
+    }
+    mutateActiveTemplate(() => finalBp);
+    setSelected(located);
     store.showToast(`已插入步骤「${label}」`);
   };
 
@@ -428,19 +297,27 @@ export function WorkflowView() {
     }
   };
 
-  const handleSave = async (): Promise<void> => {
-    if (saveBusy) return;
-    setSaveBusy(true);
-    try {
-      const normalizedDraft: WorkflowsConfig = {
-        ...draft,
-        templates: draft.templates.map((tpl) => ({
-          ...tpl,
-          blueprint: normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(tpl.blueprint)),
-        })),
+  const normalizeWorkflowsForSave = (cfg: WorkflowsConfig): WorkflowsConfig => ({
+    ...cfg,
+    templates: cfg.templates.map((tpl) => {
+      const cleaned = sanitizeBlueprintForSave(tpl.blueprint);
+      const preservedPreset = preservedPresetForTemplate(tpl);
+      return {
+        ...tpl,
+        blueprint:
+          cleaned.preset === preservedPreset ? cleaned : { ...cleaned, preset: preservedPreset },
       };
+    }),
+  });
+
+  const handleSave = async (): Promise<void> => {
+    if (saveBusy || batchSaveBusy) return;
+    setSaveBusy(true);
+    const saveStartVersion = draftVersionRef.current;
+    try {
+      const normalizedDraft = normalizeWorkflowsForSave(draft);
       const ok = await store.saveSettingsSection("workflows", normalizedDraft);
-      if (ok) {
+      if (ok && draftVersionRef.current === saveStartVersion) {
         setDraft(cloneWorkflowsConfig(normalizedDraft));
         setDirty(false);
       }
@@ -465,17 +342,11 @@ export function WorkflowView() {
       name,
       ...(newTplDesc.trim() ? { description: newTplDesc.trim() } : {}),
       builtin: false,
-      blueprint: normalizeWorkflowBlueprintSafety(
-        ensureWorkflowAcceptStep({
-          ...baseBp,
-          preset: "custom",
-        }),
+      blueprint: sanitizeBlueprintForSave(
+        ensureWorkflowAcceptStep({ ...baseBp, preset: "custom" }),
       ),
     };
-    mutateDraft((prev) => ({
-      ...prev,
-      templates: [...prev.templates, nextTpl],
-    }));
+    mutateDraft((prev) => ({ ...prev, templates: [...prev.templates, nextTpl] }));
     setActiveTemplateId(newId);
     setNewTplOpen(false);
     store.showToast(`已新建模板「${name}」，记得点击保存工作流`);
@@ -489,15 +360,9 @@ export function WorkflowView() {
       name: copyName,
       ...(activeTemplate.description ? { description: activeTemplate.description } : {}),
       builtin: false,
-      blueprint: {
-        ...cloneBlueprint(activeTemplate.blueprint),
-        preset: "custom",
-      },
+      blueprint: { ...cloneBlueprint(activeTemplate.blueprint), preset: "custom" },
     };
-    mutateDraft((prev) => ({
-      ...prev,
-      templates: [...prev.templates, nextTpl],
-    }));
+    mutateDraft((prev) => ({ ...prev, templates: [...prev.templates, nextTpl] }));
     setActiveTemplateId(copyId);
     store.showToast(`已复制模板「${copyName}」`);
   };
@@ -514,1828 +379,11 @@ export function WorkflowView() {
       templates: remaining,
     }));
     setActiveTemplateId(fallbackTpl.id);
-    setSelected({ kind: "stage", key: "implement" });
+    setSelected(null);
     store.showToast(`已删除模板「${deletedName}」`);
   };
 
-  const preservedTogglePreset = (): WorkflowBlueprint["preset"] =>
-    activeTemplate.builtin &&
-    (activeTemplate.id === "standard_dev" || activeTemplate.id === "quick")
-      ? activeTemplate.id
-      : "custom";
-
-  const toggleOptionalStageInTemplate = (stage: "research" | "plan"): void => {
-    mutateDraft((prev) => {
-      let hasResearchAfter = false;
-      const nextTemplates = prev.templates.map((tpl) => {
-        if (tpl.id === activeTemplate.id) {
-          const steps = [...tpl.blueprint.steps];
-          const existingIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === stage);
-          if (existingIdx >= 0) {
-            steps.splice(existingIdx, 1);
-          } else {
-            const newNode: WorkflowAgentNode = {
-              kind: "agent",
-              stage,
-              role: defaultRoleForStage(stage),
-              fresh_context: true,
-            };
-            if (stage === "research") {
-              steps.unshift(newNode);
-            } else {
-              const resIdx = steps.findIndex((s) => s.kind === "agent" && s.stage === "research");
-              steps.splice(resIdx >= 0 ? resIdx + 1 : 0, 0, newNode);
-            }
-          }
-          const updatedBp: WorkflowBlueprint = {
-            ...tpl.blueprint,
-            preset: preservedTogglePreset(),
-            steps,
-          };
-          const normalized = normalizeWorkflowBlueprintSafety(ensureWorkflowAcceptStep(updatedBp));
-          const preservedPreset: WorkflowBlueprint["preset"] =
-            tpl.builtin && (tpl.id === "standard_dev" || tpl.id === "quick")
-              ? tpl.id
-              : normalized.preset;
-          const finalBp =
-            normalized.preset === preservedPreset
-              ? normalized
-              : { ...normalized, preset: preservedPreset };
-          if (
-            flattenWorkflowSteps(finalBp).some((n) => n.kind === "agent" && n.stage === "research")
-          ) {
-            hasResearchAfter = true;
-          }
-          return { ...tpl, blueprint: finalBp };
-        }
-        if (
-          flattenWorkflowSteps(tpl.blueprint).some(
-            (n) => n.kind === "agent" && n.stage === "research",
-          )
-        ) {
-          hasResearchAfter = true;
-        }
-        return tpl;
-      });
-
-      if (stage !== "research") {
-        return { ...prev, templates: nextTemplates };
-      }
-
-      const nextStageBindings = { ...prev.stage_bindings };
-      if (hasResearchAfter) {
-        if (!nextStageBindings.research) {
-          const fallback =
-            prev.stage_bindings.advisor ??
-            prev.stage_bindings.intake ??
-            prev.stage_bindings.review ??
-            prev.stage_bindings.implement ??
-            pickDefaultBinding();
-          nextStageBindings.research = { ...fallback };
-        }
-      } else {
-        delete nextStageBindings.research;
-      }
-
-      return {
-        ...prev,
-        templates: nextTemplates,
-        stage_bindings: nextStageBindings,
-      };
-    });
-  };
-
-  const toggleReviewLoopInTemplate = (): void => {
-    mutateActiveTemplate((bp) => {
-      const curLoopIdx = bp.steps.findIndex((s) => s.kind === "loop");
-      if (curLoopIdx >= 0) {
-        const loop = bp.steps[curLoopIdx] as WorkflowLoopNode;
-        const kept = loop.steps.filter((s) => s.kind !== "agent" || s.stage !== "review");
-        const nextSteps = [...bp.steps];
-        nextSteps.splice(curLoopIdx, 1, ...kept);
-        return { ...bp, preset: preservedTogglePreset(), steps: nextSteps };
-      }
-
-      const firstCoreIdx = bp.steps.findIndex(
-        (s) => s.kind === "gate" || (s.kind === "agent" && s.stage === "implement"),
-      );
-      const lastCoreIdx = (() => {
-        let last = firstCoreIdx;
-        for (let i = Math.max(0, firstCoreIdx); i < bp.steps.length; i++) {
-          const s = bp.steps[i]!;
-          if (
-            s.kind === "gate" ||
-            (s.kind === "agent" &&
-              (s.stage === "implement" || s.stage === "accept" || s.stage === "review"))
-          ) {
-            last = i;
-          } else {
-            break;
-          }
-        }
-        return last;
-      })();
-
-      const innerCore: WorkflowAtomicNode[] =
-        firstCoreIdx >= 0
-          ? (bp.steps.slice(firstCoreIdx, lastCoreIdx + 1) as WorkflowAtomicNode[])
-          : [
-              { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
-              { kind: "gate", stage: "verify", check: "full" },
-            ];
-      if (!innerCore.some((n) => n.kind === "agent" && n.stage === "review")) {
-        innerCore.push({ kind: "agent", stage: "review", role: "reviewer", fresh_context: true });
-      }
-      const newLoop: WorkflowLoopNode = {
-        kind: "loop",
-        max_rounds: 3,
-        stuck_threshold: 2,
-        steps: innerCore,
-      };
-      const nextSteps = [...bp.steps];
-      if (firstCoreIdx >= 0) {
-        nextSteps.splice(firstCoreIdx, lastCoreIdx - firstCoreIdx + 1, newLoop);
-      } else {
-        const acceptIdx = nextSteps.findIndex((s) => s.kind === "agent" && s.stage === "accept");
-        nextSteps.splice(acceptIdx >= 0 ? acceptIdx : nextSteps.length, 0, newLoop);
-      }
-      return { ...bp, preset: preservedTogglePreset(), steps: nextSteps };
-    });
-    if (selected.kind === "stage" && selected.key === "review") {
-      setSelected({ kind: "stage", key: "implement" });
-    }
-  };
-
-  // Normalize display blueprint to guarantee accept is always visible in flowchart
-  const displayBlueprint = ensureWorkflowAcceptStep(activeTemplate.blueprint);
-  const bpSteps = displayBlueprint.steps;
-  const loopIndex = bpSteps.findIndex((s) => s.kind === "loop");
-  const loopNode: WorkflowLoopNode | null =
-    loopIndex >= 0 && bpSteps[loopIndex]?.kind === "loop"
-      ? (bpSteps[loopIndex] as WorkflowLoopNode)
-      : null;
-  const loopHasAccept = loopNode ? loopNode.steps.some((s) => s.stage === "accept") : false;
-
-  const topPreItems: Array<{ step: WorkflowAtomicNode; index: number }> = [];
-  const topCoreItems: Array<{ step: WorkflowAtomicNode; index: number }> = [];
-  const topPostItems: Array<{ step: WorkflowAtomicNode; index: number }> = [];
-
-  if (loopIndex >= 0) {
-    for (let i = 0; i < bpSteps.length; i++) {
-      const s = bpSteps[i]!;
-      if (s.kind === "loop") continue;
-      if (i < loopIndex) {
-        topPreItems.push({ step: s, index: i });
-      } else {
-        if ((s.kind === "command" || s.kind === "approval") && s.stage === "deliver") continue;
-        topPostItems.push({ step: s, index: i });
-      }
-    }
-  } else {
-    let seenCore = false;
-    for (let i = 0; i < bpSteps.length; i++) {
-      const s = bpSteps[i]!;
-      if (s.kind === "loop") continue;
-      if ((s.kind === "command" || s.kind === "approval") && s.stage === "deliver") continue;
-      if (s.kind === "gate" || s.stage === "implement") {
-        seenCore = true;
-        topCoreItems.push({ step: s, index: i });
-      } else if (!seenCore && (s.stage === "research" || s.stage === "plan")) {
-        topPreItems.push({ step: s, index: i });
-      } else if (seenCore) {
-        topPostItems.push({ step: s, index: i });
-      } else {
-        topPreItems.push({ step: s, index: i });
-      }
-    }
-  }
-
-  const hasResearch = topPreItems.some((x) => x.step.stage === "research");
-  const hasPlan = topPreItems.some((x) => x.step.stage === "plan");
-  const hasReviewLoop = Boolean(loopNode);
-
-  // Assign continuous sequential step numbers (01, 02, 03...) across all agent steps
-  let seqCounter = 1;
-  const intakeNum = seqCounter++;
-  const preStepNums = topPreItems.map((item) => (item.step.kind === "agent" ? seqCounter++ : null));
-  const loopStepNums = loopNode
-    ? loopNode.steps.map((inner) => (inner.kind === "agent" ? seqCounter++ : null))
-    : [];
-  const coreStepNums = topCoreItems.map((item) =>
-    item.step.kind === "agent" ? seqCounter++ : null,
-  );
-  const postStepNums = topPostItems.map((item) =>
-    item.step.kind === "agent" ? seqCounter++ : null,
-  );
-  const deliverNum = seqCounter++;
-
-  const renderPoolBar = () => {
-    const readyProviders = visibleProviders.filter((p) => p.status === "ready");
-    const readyCount = readyProviders.length;
-    const singleReadyProvider = readyProviders.length === 1 ? readyProviders[0]! : null;
-    const batchPlan = singleReadyProvider
-      ? planSingleProviderWorkflowInit({
-          providerId: singleReadyProvider.provider_id,
-          workflows: draft,
-          agents,
-          customModels: customModelsByProvider.get(singleReadyProvider.provider_id) ?? [],
-          providersConfig,
-          providerStatuses,
-        })
-      : null;
-    const batchActionCount = batchPlan
-      ? batchPlan.bindableKeys.length + batchPlan.repairedKeys.length
-      : 0;
-    const hasBatchActions = Boolean(
-      batchPlan && (batchActionCount > 0 || batchPlan.hasSingleProviderCollision),
-    );
-
-    return (
-      <div className="wf-pool-bar">
-        <div className="wf-pool-meta">
-          <CpuIcon />
-          <span>
-            {readyCount === 0
-              ? visibleProviders.length > 0
-                ? `订阅池 (0 个可用 · 共 ${visibleProviders.length} 项)`
-                : "订阅池 (0 个可用)"
-              : `订阅池 (${readyCount} 个可用)`}
-          </span>
-          {singleReadyProvider && batchPlan && hasBatchActions ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-light"
-              data-batch-bind-btn="true"
-              onClick={() => setBatchPreviewOpen((prev) => !prev)}
-            >
-              {batchPlan.repairedKeys.length > 0 && batchPlan.bindableKeys.length === 0
-                ? `一键修复失效绑定 (${batchPlan.repairedKeys.length})`
-                : batchActionCount > 0
-                  ? `一键补齐/修复核心阶段 (${batchActionCount})`
-                  : "一键消除单底座审查撞车"}
-            </button>
-          ) : null}
-          {authMode === "local" ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => store.go("settings", { settingsTab: "providers" })}
-            >
-              管理 Providers
-            </button>
-          ) : null}
-        </div>
-        {batchPreviewOpen && singleReadyProvider && batchPlan && hasBatchActions ? (
-          <div
-            data-batch-bind-preview="true"
-            style={{
-              margin: "8px 0",
-              padding: "10px 12px",
-              border: "1px solid var(--line)",
-              borderRadius: "8px",
-              background: "var(--surface-2, var(--panel))",
-              fontSize: "12px",
-              display: "flex",
-              flexDirection: "column",
-              gap: "8px",
-            }}
-          >
-            <div>
-              <b>
-                预览批量绑定（使用唯一就绪订阅：{singleReadyProvider.label} /{" "}
-                <span className="mono">{batchPlan.model}</span>）
-              </b>
-              <div className="muted" style={{ marginTop: "4px" }}>
-                {batchActionCount > 0
-                  ? `${
-                      batchPlan.bindableKeys.length > 0
-                        ? `补齐 ${batchPlan.bindableKeys.length} 个未绑定阶段（${batchPlan.bindableKeys.map((k) => STAGE_META[k].title).join("、")}）`
-                        : ""
-                    }${
-                      batchPlan.bindableKeys.length > 0 && batchPlan.repairedKeys.length > 0
-                        ? "，"
-                        : ""
-                    }${
-                      batchPlan.repairedKeys.length > 0
-                        ? `修复 ${batchPlan.repairedKeys.length} 个失效默认绑定（${batchPlan.repairedKeys.map((k) => STAGE_META[k].title).join("、")}）`
-                        : ""
-                    }（有效自定义绑定保持不变）。`
-                  : "全部兼容阶段均已有有效绑定（将保留现有自定义绑定）。"}
-              </div>
-              {batchPlan.skippedStages.length > 0 ? (
-                <div className="muted" data-batch-bind-skipped="true" style={{ marginTop: "4px" }}>
-                  以下阶段因底座能力限制跳过绑定：
-                  {batchPlan.skippedStages
-                    .map((item) => `${STAGE_META[item.key].title}（${item.reason}）`)
-                    .join("；")}
-                </div>
-              ) : null}
-              {batchPlan.willDisableHeteroReview ? (
-                <div className="muted" data-batch-bind-hetero="true" style={{ marginTop: "4px" }}>
-                  将同步关闭「异构审查强制避让」，避免单底座在实施与审查阶段撞模型。
-                </div>
-              ) : null}
-            </div>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="btn btn-sm btn-light"
-                disabled={batchSaveBusy || saveBusy}
-                onClick={async () => {
-                  if (batchSaveBusy || saveBusy) return;
-                  setBatchSaveBusy(true);
-                  try {
-                    const ok = await store.saveSettingsSection(
-                      "workflows",
-                      batchPlan.nextWorkflows,
-                    );
-                    if (ok) {
-                      setDraft(cloneWorkflowsConfig(batchPlan.nextWorkflows));
-                      setDirty(false);
-                      setBatchPreviewOpen(false);
-                    }
-                  } finally {
-                    setBatchSaveBusy(false);
-                  }
-                }}
-              >
-                {batchSaveBusy ? "绑定并保存中…" : "确认绑定并保存"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={batchSaveBusy}
-                onClick={() => setBatchPreviewOpen(false)}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        ) : null}
-        {visibleProviders.length === 0 ? (
-          <div className="muted" style={{ fontSize: "12px" }}>
-            暂无可用本机订阅，请到「设置 → Providers 订阅底座」检查 CLI。
-          </div>
-        ) : (
-          <div className="wf-pool-tiles">
-            {visibleProviders.map((p) => {
-              const isCooldown = p.status === "cooldown";
-              const isDown = p.status === "unavailable" || p.status === "auth_required";
-              const softBudget = quotaBudgetByProvider.get(p.provider_id);
-              const localCost = p.local_window_cost_usd ?? 0;
-
-              let labelRight = "无官方余额接口";
-              let barCls = "acc";
-              let pct = 0;
-
-              if (isCooldown) {
-                labelRight = p.cooldown_until ? `429 冷却至 ${p.cooldown_until}` : "429 冷却中";
-                barCls = "bad";
-                pct = 100;
-              } else if (isDown) {
-                labelRight = p.status === "auth_required" ? "需登录认证" : "未就绪";
-                barCls = "bad";
-              } else if (p.native_quota) {
-                pct = Math.max(0, Math.min(100, Math.round(p.native_quota.used_percent)));
-                barCls = pct >= 85 ? "bad" : pct >= 60 ? "warn" : "acc";
-                labelRight = `官方窗口 ${pct}%`;
-              } else if (softBudget && softBudget > 0) {
-                pct = Math.min(100, Math.round((localCost / softBudget) * 100));
-                barCls = pct >= 85 ? "bad" : pct >= 60 ? "warn" : "acc";
-                labelRight = `今日折算 ${fmtUsd(localCost)}`;
-              }
-
-              const diagSummary =
-                p.status === "ready"
-                  ? "CLI 已装 · 认证通过 · 服务就绪"
-                  : p.status === "auth_required"
-                    ? "CLI 已装 · 需登录认证"
-                    : p.status === "cooldown"
-                      ? "CLI 已装 · 429 冷却"
-                      : `${p.version ? "CLI 已装" : "CLI 未就绪"} · 服务不可用`;
-
-              return (
-                <div
-                  key={p.provider_id}
-                  data-provider-tile={p.provider_id}
-                  className={`wf-ptile ${isCooldown ? "limited" : ""}`}
-                >
-                  <ProviderAvatar providerId={p.provider_id} />
-                  <div className="wf-ptile-info">
-                    <div className="wf-ptile-top">
-                      <b>{p.label}</b>
-                      <span className={isCooldown || isDown ? "bad-txt" : "muted"}>
-                        {labelRight}
-                      </span>
-                    </div>
-                    <div
-                      className="muted"
-                      data-provider-diag={p.provider_id}
-                      style={{ fontSize: "10.5px", marginTop: "2px" }}
-                    >
-                      {diagSummary}
-                    </div>
-                    <div className="meter" style={{ height: "3px" }}>
-                      <i className={barCls} style={{ width: `${pct}%` }} />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const renderBindingChip = (binding: WorkflowNodeBinding | undefined, fallbackText: string) => {
-    if (!binding) {
-      return (
-        <span className="muted mono" style={{ fontSize: "11.5px" }}>
-          {fallbackText}
-        </span>
-      );
-    }
-    const provLabel = statusByProvider.get(binding.provider)?.label ?? binding.provider;
-    const provStatus = statusByProvider.get(binding.provider)?.status;
-    const bindingBlocked = provStatus === "unavailable" || provStatus === "auth_required";
-    return (
-      <span className="wf-binding-bar wf-binding-card">
-        <span className="wf-binding-top">
-          <ProviderAvatar providerId={binding.provider} />
-          <span className="wf-node-prov">{provLabel}</span>
-          <span className="sp" />
-          {bindingBlocked ? (
-            <span className="chip chip-bad" data-binding-unavailable={binding.provider}>
-              {provStatus === "auth_required" ? "不可派发（需登录）" : "不可派发（未就绪）"}
-            </span>
-          ) : null}
-          {binding.effort ? <span className="wf-effort">{binding.effort}</span> : null}
-        </span>
-        <span className="mono wf-node-model" title={binding.model}>
-          {binding.model}
-        </span>
-      </span>
-    );
-  };
-
-  const renderAtomicFlowNode = (
-    node: WorkflowAtomicNode,
-    loc: { scope: "top"; index: number } | { scope: "loop"; loopIndex: number; innerIndex: number },
-    stepNumber: number | null,
-  ) => {
-    if (node.kind === "gate") {
-      return (
-        <div
-          key={`gate-${loc.scope}-${loc.scope === "top" ? loc.index : loc.innerIndex}`}
-          className="wf-node is-gate"
-          data-wf-node="verify"
-        >
-          <div className="wf-node-head">
-            <span className="wf-badge kernel">确定性门禁</span>
-            <span className="wf-node-title">verify · 范围/构建/测试核验</span>
-            <span className="sp" />
-            <span className="mono muted" style={{ fontSize: "11px" }}>
-              0 Token · 内核执行
-            </span>
-          </div>
-        </div>
-      );
-    }
-
-    if (node.kind !== "agent") return null;
-
-    const isCustom = Boolean(node.id);
-    const bindingKey = mapStageToBindingKey(node.stage);
-    const meta = STAGE_META[bindingKey];
-    const resolved = getEffectiveStageBinding(bindingKey);
-    const effectiveBinding = node.binding ?? resolved.binding;
-    const inheritedLabel =
-      !node.binding && resolved.inheritedFrom
-        ? `自动继承 ${STAGE_META[resolved.inheritedFrom].title}`
-        : undefined;
-
-    const isSelected = isCustom
-      ? selected.kind === "blueprint_node" &&
-        ((loc.scope === "top" && selected.scope === "top" && selected.index === loc.index) ||
-          (loc.scope === "loop" &&
-            selected.scope === "loop" &&
-            selected.loopIndex === loc.loopIndex &&
-            selected.innerIndex === loc.innerIndex))
-      : selected.kind === "stage" && selected.key === bindingKey;
-
-    const isReviewNode = bindingKey === "review" && !isCustom;
-    const isAcceptNode = bindingKey === "accept" && !isCustom;
-    const isCollision = isReviewNode && reviewStatus.clash;
-
-    const permText = node.stage === "implement" ? "工作区可写" : meta.permLabel;
-    const permTone = node.stage === "implement" ? "rw" : meta.permTone;
-    const activeAcceptCaps = draft.verifier_capabilities ?? ["cli"];
-
-    return (
-      <button
-        key={
-          node.id ??
-          `${node.stage}-${loc.scope}-${loc.scope === "top" ? loc.index : loc.innerIndex}`
-        }
-        type="button"
-        data-wf-node={node.id ?? bindingKey}
-        data-stage-node={node.stage}
-        className={`wf-node ${isCustom ? "is-custom" : ""} ${isAcceptNode ? "is-accept" : ""} ${isSelected ? "on" : ""} ${isCollision ? "is-warn" : ""}`}
-        onClick={() => {
-          if (isCustom) {
-            setSelected(
-              loc.scope === "top"
-                ? { kind: "blueprint_node", scope: "top", index: loc.index }
-                : {
-                    kind: "blueprint_node",
-                    scope: "loop",
-                    loopIndex: loc.loopIndex,
-                    innerIndex: loc.innerIndex,
-                  },
-            );
-          } else {
-            setSelected({ kind: "stage", key: bindingKey });
-          }
-        }}
-      >
-        <div className="wf-node-head">
-          {stepNumber !== null ? (
-            <span className="wf-step-num" data-step-num={formatStepNum(stepNumber)}>
-              {formatStepNum(stepNumber)}
-            </span>
-          ) : null}
-          <span className={`wf-badge ${isCustom ? "custom" : permTone}`}>
-            {isCustom ? "自定义" : (meta.badge ?? meta.title)}
-          </span>
-          <span className="wf-node-title">{node.label || meta.title}</span>
-          <span className={`wf-perm-pill ${permTone}`} data-node-perm={permTone}>
-            {permText}
-          </span>
-          {node.stage === "review" && node.on_fail === "continue" ? (
-            <span className="wf-perm-pill ro">不阻断放行</span>
-          ) : null}
-          <span className="sp" />
-          {isCollision ? <span className="chip chip-bad">撞模型</span> : null}
-        </div>
-        <div className="wf-node-body">
-          {renderBindingChip(effectiveBinding, inheritedLabel ?? "未配置模型（点此绑定）")}
-        </div>
-        {isAcceptNode ? (
-          <div className="wf-node-foot">
-            <span className="wf-accept-caps">
-              {activeAcceptCaps.map((cap) => (
-                <span key={cap} className="wf-cap-tag">
-                  {VERIFIER_CAPABILITY_LABELS[cap]}
-                </span>
-              ))}
-            </span>
-            <span className="muted" style={{ fontSize: "11px" }}>
-              不通过 ↺ 自动回炉实施
-            </span>
-          </div>
-        ) : null}
-        {isReviewNode &&
-        reviewStatus.effective &&
-        !reviewStatus.clash &&
-        draft.heterogeneous_review &&
-        draft.stage_bindings.implement ? (
-          <div className="wf-node-foot">
-            <span className="wf-hetero-ok">
-              <CheckCircleIcon />
-              <span>
-                主力 {draft.stage_bindings.implement.model} ≠ 审查 {reviewStatus.effective.model}
-              </span>
-            </span>
-          </div>
-        ) : null}
-      </button>
-    );
-  };
-
-  const renderStageInspector = (
-    key: WorkflowBindingKey,
-    customNodeInfo?: {
-      node: WorkflowAgentNode;
-      loc:
-        | { scope: "top"; index: number }
-        | { scope: "loop"; loopIndex: number; innerIndex: number };
-    },
-  ) => {
-    const meta = STAGE_META[key];
-    const customNode = customNodeInfo?.node;
-    const isCustom = Boolean(customNode);
-    const { binding: directOrInherited, inheritedFrom } = getEffectiveStageBinding(key);
-
-    const activeBinding: WorkflowNodeBinding | undefined = isCustom
-      ? customNode!.binding
-      : draft.stage_bindings[key];
-    const displayBinding = activeBinding ?? directOrInherited;
-    const currentProvider = displayBinding?.provider ?? defaultProviderId;
-    const currentModel = displayBinding?.model ?? "";
-    const currentEffort = displayBinding?.effort ?? "medium";
-
-    const candidateChoices = meta.interactive
-      ? providerChoices.filter((p) => {
-          const ag = agents.find((a) => a.id === p.id || a.backendId === p.id);
-          return !ag || ag.capabilities.interactiveChat;
-        })
-      : providerChoices;
-
-    const currentAgentObj = agents.find(
-      (a) => a.id === currentProvider || a.backendId === currentProvider,
-    );
-    const currentModels = modelsForProvider(
-      currentProvider,
-      agents,
-      customModelsByProvider,
-      currentModel ? [currentModel] : [],
-    );
-
-    const isNonMcpInteractive =
-      Boolean(meta.interactive) &&
-      Boolean(currentAgentObj) &&
-      currentAgentObj!.capabilities.interactiveChat &&
-      !currentAgentObj!.capabilities.mcpInjection;
-    const fullAccessOnly = isFullAccessOnlyAgent(currentAgentObj);
-    const allowFullAccess = Boolean(draft.allow_full_access_fallback[key]);
-
-    const updateBinding = (patch: Partial<WorkflowNodeBinding>): void => {
-      if (isCustom && customNodeInfo) {
-        const nextBinding: WorkflowNodeBinding = {
-          provider: customNode!.binding?.provider ?? currentProvider,
-          model: customNode!.binding?.model ?? (currentModel || "default"),
-          effort: customNode!.binding?.effort ?? currentEffort,
-          ...patch,
-        };
-        mutateActiveTemplate((bp) => {
-          const updateNode = (s: WorkflowAtomicNode): WorkflowAtomicNode =>
-            s.kind === "agent" ? { ...s, binding: nextBinding } : s;
-          const targetLoc = customNodeInfo.loc;
-          if (targetLoc.scope === "top") {
-            const steps = bp.steps.map((s, idx) =>
-              idx === targetLoc.index && s.kind !== "loop" ? updateNode(s) : s,
-            );
-            return { ...bp, steps };
-          }
-          const steps = bp.steps.map((s, idx) => {
-            if (idx !== targetLoc.loopIndex || s.kind !== "loop") return s;
-            return {
-              ...s,
-              steps: s.steps.map((inner, innerIdx) =>
-                innerIdx === targetLoc.innerIndex ? updateNode(inner) : inner,
-              ),
-            };
-          });
-          return { ...bp, steps };
-        });
-        return;
-      }
-
-      const nextBinding: WorkflowNodeBinding = {
-        provider: activeBinding?.provider ?? currentProvider,
-        model: activeBinding?.model ?? (currentModels[0] || "default"),
-        effort: activeBinding?.effort ?? currentEffort,
-        ...patch,
-      };
-      mutateDraft((prev) => withStageBindingUpdated(prev, key, nextBinding));
-    };
-
-    const fallbacks = draft.stage_fallbacks[key] ?? [];
-    const activeFbProvider = fbAddProvider || providerChoices[0]?.id || "codex";
-    const fbModels = modelsForProvider(activeFbProvider, agents, customModelsByProvider);
-    const activeFbModel =
-      fbAddModel && fbModels.includes(fbAddModel) ? fbAddModel : (fbModels[0] ?? "");
-
-    const moveCustomNode = (delta: -1 | 1): void => {
-      if (!customNodeInfo) return;
-      const loc = customNodeInfo.loc;
-      if (loc.scope === "top") {
-        const targetIdx = loc.index + delta;
-        mutateActiveTemplate((bp) => {
-          if (targetIdx < 0 || targetIdx >= bp.steps.length) return bp;
-          const nextSteps = [...bp.steps];
-          const [removed] = nextSteps.splice(loc.index, 1);
-          nextSteps.splice(targetIdx, 0, removed!);
-          return { ...bp, steps: nextSteps };
-        });
-        setSelected({ kind: "blueprint_node", scope: "top", index: targetIdx });
-      } else {
-        const targetInnerIdx = loc.innerIndex + delta;
-        mutateActiveTemplate((bp) => ({
-          ...bp,
-          steps: bp.steps.map((s, idx) => {
-            if (idx !== loc.loopIndex || s.kind !== "loop") return s;
-            if (targetInnerIdx < 0 || targetInnerIdx >= s.steps.length) return s;
-            const nextInner = [...s.steps];
-            const [removed] = nextInner.splice(loc.innerIndex, 1);
-            nextInner.splice(targetInnerIdx, 0, removed!);
-            return { ...s, steps: nextInner };
-          }),
-        }));
-        setSelected({
-          kind: "blueprint_node",
-          scope: "loop",
-          loopIndex: loc.loopIndex,
-          innerIndex: targetInnerIdx,
-        });
-      }
-    };
-
-    const deleteCustomNode = (): void => {
-      if (!customNodeInfo) return;
-      const loc = customNodeInfo.loc;
-      mutateActiveTemplate((bp) => {
-        if (loc.scope === "top") {
-          const nextSteps = bp.steps.filter((_, idx) => idx !== loc.index);
-          return { ...bp, steps: nextSteps };
-        }
-        return {
-          ...bp,
-          steps: bp.steps.map((s, idx) =>
-            idx === loc.loopIndex && s.kind === "loop"
-              ? { ...s, steps: s.steps.filter((_, i) => i !== loc.innerIndex) }
-              : s,
-          ),
-        };
-      });
-      setSelected({ kind: "stage", key: "implement" });
-    };
-
-    const canInherit = INHERITED_KEYS.has(key) && !isCustom;
-    const isInheritedNow = canInherit && !activeBinding && Boolean(inheritedFrom);
-
-    return (
-      <aside className="inspector" aria-label="步骤检查器">
-        <div className="insp-sec">
-          <div className="role-head">
-            <span className={`wf-perm-pill ${meta.permTone}`}>
-              {isCustom
-                ? customNode!.stage === "implement"
-                  ? "工作区可写"
-                  : "只读"
-                : meta.permLabel}
-            </span>
-            <h2 style={{ fontSize: "15px", fontWeight: 600, margin: 0 }}>
-              {isCustom ? customNode!.label || "自定义步骤" : meta.title}
-            </h2>
-            <span className="sp" />
-            <span className="mono muted" style={{ fontSize: "11px" }}>
-              {isCustom ? customNode!.stage : key}
-            </span>
-          </div>
-          <p className="muted" style={{ fontSize: "12px", lineHeight: 1.5 }}>
-            {isCustom
-              ? "插入到主工作流中的独立节点（每步可自由复用相同或不同模型）"
-              : meta.subtitle}
-          </p>
-
-          {isInheritedNow ? (
-            <div
-              className="kernel-box"
-              style={{ display: "flex", alignItems: "center", gap: "8px" }}
-            >
-              <span>
-                当前自动继承「{STAGE_META[inheritedFrom!].title}」的模型；调整下方即单独覆写
-              </span>
-            </div>
-          ) : canInherit && activeBinding ? (
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() =>
-                  mutateDraft((prev) => {
-                    const next = { ...prev.stage_bindings };
-                    delete next[key];
-                    return { ...prev, stage_bindings: next };
-                  })
-                }
-              >
-                恢复继承技术顾问
-              </button>
-            </div>
-          ) : null}
-
-          {isNonMcpInteractive ? (
-            <div className="muted" style={{ fontSize: "11.5px" }}>
-              无 MCP 模式：自动通过结构化补丁同步草稿/契约
-            </div>
-          ) : null}
-
-          {fullAccessOnly && !allowFullAccess ? (
-            <div className="warn-line" role="alert" style={{ fontSize: "11.5px" }}>
-              仅暴露 full-access，默认拦截派发，需先开启下方「允许全权兜底」
-            </div>
-          ) : null}
-        </div>
-
-        {isCustom && customNode ? (
-          <div className="insp-sec">
-            <div className="insp-h">
-              <SparkleIcon />
-              <span>自定义步骤设置</span>
-            </div>
-            <label className="modal-field" style={{ gap: "4px" }}>
-              <span style={{ fontSize: "11.5px" }} className="muted">
-                步骤名称
-              </span>
-              <input
-                className="input input-sm"
-                aria-label="自定义步骤名称"
-                value={customNode.label ?? ""}
-                onChange={(e) => {
-                  const val = (e.currentTarget as HTMLInputElement).value;
-                  const targetLoc = customNodeInfo!.loc;
-                  mutateActiveTemplate((bp) => {
-                    if (targetLoc.scope === "top") {
-                      return {
-                        ...bp,
-                        steps: bp.steps.map((s, idx) =>
-                          idx === targetLoc.index && s.kind === "agent" ? { ...s, label: val } : s,
-                        ),
-                      };
-                    }
-                    return {
-                      ...bp,
-                      steps: bp.steps.map((s, idx) =>
-                        idx === targetLoc.loopIndex && s.kind === "loop"
-                          ? {
-                              ...s,
-                              steps: s.steps.map((inner, ii) =>
-                                ii === targetLoc.innerIndex && inner.kind === "agent"
-                                  ? { ...inner, label: val }
-                                  : inner,
-                              ),
-                            }
-                          : s,
-                      ),
-                    };
-                  });
-                }}
-              />
-            </label>
-            <label className="modal-field" style={{ gap: "4px" }}>
-              <span style={{ fontSize: "11.5px" }} className="muted">
-                步骤专属提示词
-              </span>
-              <textarea
-                className="role-trait-in"
-                style={{ minHeight: "58px" }}
-                aria-label="自定义步骤说明"
-                value={customNode.instructions ?? ""}
-                placeholder="写清该步骤要重点核查或处理的事项"
-                onChange={(e) => {
-                  const val = (e.currentTarget as HTMLTextAreaElement).value;
-                  const targetLoc = customNodeInfo!.loc;
-                  mutateActiveTemplate((bp) => {
-                    if (targetLoc.scope === "top") {
-                      return {
-                        ...bp,
-                        steps: bp.steps.map((s, idx) =>
-                          idx === targetLoc.index && s.kind === "agent"
-                            ? { ...s, instructions: val }
-                            : s,
-                        ),
-                      };
-                    }
-                    return {
-                      ...bp,
-                      steps: bp.steps.map((s, idx) =>
-                        idx === targetLoc.loopIndex && s.kind === "loop"
-                          ? {
-                              ...s,
-                              steps: s.steps.map((inner, ii) =>
-                                ii === targetLoc.innerIndex && inner.kind === "agent"
-                                  ? { ...inner, instructions: val }
-                                  : inner,
-                              ),
-                            }
-                          : s,
-                      ),
-                    };
-                  });
-                }}
-              />
-            </label>
-            {customNode.stage === "review" ? (
-              <div className="seg" role="group" aria-label="不通过时动作">
-                <button
-                  type="button"
-                  className={(customNode.on_fail ?? "loop_back") === "loop_back" ? "on" : ""}
-                  onClick={() =>
-                    mutateActiveTemplate((bp) => {
-                      const targetLoc = customNodeInfo!.loc;
-                      if (targetLoc.scope === "top") {
-                        return {
-                          ...bp,
-                          steps: bp.steps.map((s, idx) =>
-                            idx === targetLoc.index && s.kind === "agent"
-                              ? { ...s, on_fail: "loop_back" }
-                              : s,
-                          ),
-                        };
-                      }
-                      return {
-                        ...bp,
-                        steps: bp.steps.map((s, idx) =>
-                          idx === targetLoc.loopIndex && s.kind === "loop"
-                            ? {
-                                ...s,
-                                steps: s.steps.map((inner, ii) =>
-                                  ii === targetLoc.innerIndex && inner.kind === "agent"
-                                    ? { ...inner, on_fail: "loop_back" }
-                                    : inner,
-                                ),
-                              }
-                            : s,
-                        ),
-                      };
-                    })
-                  }
-                >
-                  退回实施修复
-                </button>
-                <button
-                  type="button"
-                  className={customNode.on_fail === "continue" ? "on" : ""}
-                  onClick={() =>
-                    mutateActiveTemplate((bp) => {
-                      const targetLoc = customNodeInfo!.loc;
-                      if (targetLoc.scope === "top") {
-                        return {
-                          ...bp,
-                          steps: bp.steps.map((s, idx) =>
-                            idx === targetLoc.index && s.kind === "agent"
-                              ? { ...s, on_fail: "continue" }
-                              : s,
-                          ),
-                        };
-                      }
-                      return {
-                        ...bp,
-                        steps: bp.steps.map((s, idx) =>
-                          idx === targetLoc.loopIndex && s.kind === "loop"
-                            ? {
-                                ...s,
-                                steps: s.steps.map((inner, ii) =>
-                                  ii === targetLoc.innerIndex && inner.kind === "agent"
-                                    ? { ...inner, on_fail: "continue" }
-                                    : inner,
-                                ),
-                              }
-                            : s,
-                        ),
-                      };
-                    })
-                  }
-                >
-                  仅记录继续
-                </button>
-              </div>
-            ) : null}
-            {customNode.stage === "plan" ? (
-              <div className="seg seg-wrap" role="group" aria-label="方案博弈模式">
-                <button
-                  type="button"
-                  className={(customNode.plan_mode ?? "single") === "single" ? "on" : ""}
-                  onClick={() =>
-                    mutateActiveTemplate((bp) => {
-                      const targetLoc = customNodeInfo!.loc;
-                      if (targetLoc.scope === "top") {
-                        return {
-                          ...bp,
-                          steps: bp.steps.map((s, idx) =>
-                            idx === targetLoc.index && s.kind === "agent"
-                              ? { ...s, plan_mode: "single" }
-                              : s,
-                          ),
-                        };
-                      }
-                      return bp;
-                    })
-                  }
-                >
-                  单脑规划
-                </button>
-                <button
-                  type="button"
-                  className={customNode.plan_mode === "dual_synthesis" ? "on" : ""}
-                  onClick={() =>
-                    mutateActiveTemplate((bp) => {
-                      const targetLoc = customNodeInfo!.loc;
-                      if (targetLoc.scope === "top") {
-                        return {
-                          ...bp,
-                          steps: bp.steps.map((s, idx) =>
-                            idx === targetLoc.index && s.kind === "agent"
-                              ? { ...s, plan_mode: "dual_synthesis" }
-                              : s,
-                          ),
-                        };
-                      }
-                      return bp;
-                    })
-                  }
-                >
-                  双脑博弈合成 (E2)
-                </button>
-              </div>
-            ) : null}
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                aria-label="上移步骤"
-                onClick={() => moveCustomNode(-1)}
-              >
-                <ArrowUpIcon />
-                <span>上移</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                aria-label="下移步骤"
-                onClick={() => moveCustomNode(1)}
-              >
-                <span>下移</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                aria-label="删除自定义步骤"
-                onClick={deleteCustomNode}
-              >
-                <TrashIcon />
-                <span>删除步骤</span>
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        <div className="insp-sec">
-          <div className="insp-h">
-            <CpuIcon />
-            <span>主订阅与模型</span>
-          </div>
-          <div className="primary-grid">
-            <KilnSelect
-              className="select select-sm"
-              ariaLabel="主订阅 Provider"
-              value={currentProvider}
-              options={[
-                ...candidateChoices.map((p) => ({ value: p.id, label: p.label })),
-                ...(!candidateChoices.some((p) => p.id === currentProvider)
-                  ? [{ value: currentProvider, label: `${currentProvider}（当前）` }]
-                  : []),
-              ]}
-              onChange={(nextProv) => {
-                const nextModels = modelsForProvider(nextProv, agents, customModelsByProvider);
-                updateBinding({
-                  provider: nextProv,
-                  model: nextModels[0] ?? "default",
-                  effort: currentEffort,
-                });
-              }}
-            />
-
-            <KilnSelect
-              className="select select-sm"
-              ariaLabel="推理档位"
-              value={currentEffort}
-              options={REASONING_EFFORTS.map((eff) => ({ value: eff, label: eff }))}
-              onChange={(nextEffort) =>
-                updateBinding({
-                  effort: nextEffort as ReasoningEffort,
-                })
-              }
-            />
-
-            <KilnSelect
-              className="select select-sm mono"
-              style={{ gridColumn: "1 / -1" }}
-              ariaLabel="主模型"
-              value={currentModel}
-              options={
-                currentModels.length === 0
-                  ? [{ value: currentModel || "", label: currentModel || "请选择模型" }]
-                  : [
-                      ...(!currentModel ? [{ value: "", label: "请选择模型" }] : []),
-                      ...currentModels.map((m) => ({ value: m, label: m })),
-                    ]
-              }
-              onChange={(nextModel) => updateBinding({ model: nextModel })}
-            />
-
-            <div
-              style={{ gridColumn: "1 / -1", display: "flex", gap: "6px", alignItems: "center" }}
-            >
-              <input
-                className="input input-sm mono"
-                aria-label="手动指定模型 ID"
-                placeholder="或输入自定义模型 ID 回车应用"
-                value={customModelDraft}
-                onChange={(e) => setCustomModelDraft((e.currentTarget as HTMLInputElement).value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && customModelDraft.trim()) {
-                    e.preventDefault();
-                    updateBinding({ model: customModelDraft.trim() });
-                    setCustomModelDraft("");
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!customModelDraft.trim()}
-                onClick={() => {
-                  if (!customModelDraft.trim()) return;
-                  updateBinding({ model: customModelDraft.trim() });
-                  setCustomModelDraft("");
-                }}
-              >
-                应用
-              </button>
-            </div>
-          </div>
-
-          {currentProvider === "pi" &&
-          (key === "research" || key === "plan" || key === "review" || key === "advisor") ? (
-            <p
-              className="muted"
-              data-pi-readonly-hint="true"
-              style={{ fontSize: "11.5px", lineHeight: 1.55, marginTop: "8px" }}
-            >
-              Pi 只读阶段将按文本回执兜底协议运行（由内核从最终回复中校验并落盘
-              `RECEIPT.md`）；若模型未输出合规 YAML frontmatter 导致失败，建议切换至支持 MCP
-              写入的底座。
-            </p>
-          ) : null}
-        </div>
-
-        {key === "review" && !isCustom ? (
-          <div className="insp-sec">
-            <div className="insp-h">
-              <ShieldIcon />
-              <span>审查与循环策略</span>
-            </div>
-            <p
-              className="muted"
-              style={{ fontSize: "11.5px", lineHeight: 1.55, margin: "0 0 8px" }}
-            >
-              0-Token
-              快进规则：默认仅改动文档时跳过「独立审查」与「真实验收」，仅改动测试时跳过「真实验收」；在立项页勾选「必经独立内容审查」或启用「人工最终验收」可强制保留对应阶段。
-            </p>
-            <label className="rule" style={{ justifyContent: "space-between", width: "100%" }}>
-              <span>审查避开实施所用模型</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  aria-label="审查避开实施所用模型"
-                  checked={draft.heterogeneous_review}
-                  onChange={(e) => {
-                    const checked = (e.currentTarget as HTMLInputElement).checked;
-                    mutateDraft((prev) => ({ ...prev, heterogeneous_review: checked }));
-                  }}
-                />
-                <span />
-              </span>
-            </label>
-            {reviewStatus.warning ? (
-              <p className="warn-line" role="alert" style={{ fontSize: "11.5px" }}>
-                {reviewStatus.warning}
-              </p>
-            ) : null}
-            {loopNode ? (
-              <div>
-                <div className="muted" style={{ fontSize: "11.5px", marginBottom: "6px" }}>
-                  最大循环退回轮数
-                </div>
-                <div className="seg" role="radiogroup" aria-label="最大循环退回轮数">
-                  {LOOP_ROUNDS_OPTIONS.map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      role="radio"
-                      aria-checked={loopNode.max_rounds === n}
-                      className={loopNode.max_rounds === n ? "on" : ""}
-                      onClick={() =>
-                        mutateActiveTemplate((bp) => ({
-                          ...bp,
-                          steps: bp.steps.map((s) =>
-                            s.kind === "loop" ? { ...s, max_rounds: n } : s,
-                          ),
-                        }))
-                      }
-                    >
-                      {n} 轮
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {key === "accept" && !isCustom ? (
-          <div className="insp-sec">
-            <div className="insp-h">
-              <ShieldIcon />
-              <span>验收能力声明（必选主环）</span>
-            </div>
-            <div className="verifier-cap-row" role="group" aria-label="验收能力声明">
-              {VERIFIER_CAPABILITIES.map((cap) => {
-                const declared = draft.verifier_capabilities ?? ["cli"];
-                const active = declared.includes(cap);
-                return (
-                  <button
-                    key={cap}
-                    type="button"
-                    aria-pressed={active}
-                    className={`verifier-cap-btn ${active ? "on" : ""}`}
-                    onClick={() => {
-                      const next = active ? declared.filter((c) => c !== cap) : [...declared, cap];
-                      if (next.length === 0) return;
-                      mutateDraft((prev) => ({ ...prev, verifier_capabilities: next }));
-                    }}
-                  >
-                    {VERIFIER_CAPABILITY_LABELS[cap]}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="muted" style={{ fontSize: "11.5px" }}>
-              真实验收通过真实入口与产物核查，失败将自动回炉实施修复；此处仅声明所绑 Agent
-              自身具备的能力（Kiln 不内置浏览器驱动）。
-            </p>
-          </div>
-        ) : null}
-
-        {!isCustom ? (
-          <>
-            <div className="insp-sec">
-              <div className="insp-h">
-                <span>备选接棒（限流或避让时切换）</span>
-                <span className="sp" />
-                <span className="mono muted">{fallbacks.length} 级</span>
-              </div>
-              {fallbacks.length > 0 ? (
-                <div className="chain">
-                  {fallbacks.map((fb, idx) => (
-                    <div key={`${fb.provider}-${fb.model}-${idx}`} className="chain-item">
-                      <span className="chain-ord">{idx + 1}</span>
-                      <ProviderAvatar providerId={fb.provider} />
-                      <span className="chain-prov">
-                        {statusByProvider.get(fb.provider)?.label ?? fb.provider}
-                      </span>
-                      <span className="mono muted">{fb.model}</span>
-                      <span className="sp" />
-                      {idx > 0 ? (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label={`上移备选 ${fb.model}`}
-                          onClick={() => {
-                            const next = [...fallbacks];
-                            const [item] = next.splice(idx, 1);
-                            next.splice(idx - 1, 0, item!);
-                            mutateDraft((prev) => ({
-                              ...prev,
-                              stage_fallbacks: { ...prev.stage_fallbacks, [key]: next },
-                            }));
-                          }}
-                        >
-                          <ArrowUpIcon />
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`移除备选 ${fb.model}`}
-                        onClick={() =>
-                          mutateDraft((prev) => ({
-                            ...prev,
-                            stage_fallbacks: {
-                              ...prev.stage_fallbacks,
-                              [key]: fallbacks.filter((_, i) => i !== idx),
-                            },
-                          }))
-                        }
-                      >
-                        <CloseIcon />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="muted" style={{ fontSize: "11.5px", marginBottom: "6px" }}>
-                  当前未添加备选（仅在 429 限流或异构避让时按顺序接棒）
-                </div>
-              )}
-              <div className="chain-add">
-                <KilnSelect
-                  className="select select-sm"
-                  ariaLabel="备选 Provider"
-                  value={activeFbProvider}
-                  options={providerChoices.map((p) => ({ value: p.id, label: p.label }))}
-                  onChange={(p) => {
-                    setFbAddProvider(p);
-                    const ms = modelsForProvider(p, agents, customModelsByProvider);
-                    setFbAddModel(ms[0] ?? "");
-                  }}
-                />
-                <KilnSelect
-                  className="select select-sm mono"
-                  ariaLabel="备选模型"
-                  value={activeFbModel}
-                  options={fbModels.map((m) => ({ value: m, label: m }))}
-                  onChange={(m) => setFbAddModel(m)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ width: "28px", height: "28px", padding: 0, justifyContent: "center" }}
-                  aria-label="添加备选"
-                  disabled={!activeFbProvider || !activeFbModel}
-                  onClick={() => {
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      stage_fallbacks: {
-                        ...prev.stage_fallbacks,
-                        [key]: [
-                          ...fallbacks,
-                          { provider: activeFbProvider, model: activeFbModel, effort: "medium" },
-                        ],
-                      },
-                    }));
-                  }}
-                >
-                  <PlusIcon />
-                </button>
-              </div>
-            </div>
-
-            <div className="insp-sec">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: "10px",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: "12.5px", fontWeight: 500 }}>允许全权兜底</div>
-                  <div className="muted" style={{ fontSize: "11.5px" }}>
-                    仅当 Provider 仅暴露 full-access 时显式放行
-                  </div>
-                </div>
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    aria-label="允许全权兜底"
-                    checked={allowFullAccess}
-                    onChange={(e) => {
-                      const checked = (e.currentTarget as HTMLInputElement).checked;
-                      if (checked) {
-                        setPendingConfirmFullAccessKey(key);
-                      } else {
-                        setPendingConfirmFullAccessKey(null);
-                        mutateDraft((prev) => ({
-                          ...prev,
-                          allow_full_access_fallback: {
-                            ...prev.allow_full_access_fallback,
-                            [key]: false,
-                          },
-                        }));
-                      }
-                    }}
-                  />
-                  <span />
-                </label>
-              </div>
-              {pendingConfirmFullAccessKey === key ? (
-                <div className="confirm-bar" role="alertdialog" aria-label="确认开启全权兜底">
-                  <p>仅为「{meta.title}」启用 full-access 兜底？</p>
-                  <div style={{ display: "flex", gap: "8px" }}>
-                    <button
-                      type="button"
-                      className="btn btn-light btn-sm"
-                      onClick={() => {
-                        mutateDraft((prev) => ({
-                          ...prev,
-                          allow_full_access_fallback: {
-                            ...prev.allow_full_access_fallback,
-                            [key]: true,
-                          },
-                        }));
-                        setPendingConfirmFullAccessKey(null);
-                      }}
-                    >
-                      确认开启
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setPendingConfirmFullAccessKey(null)}
-                    >
-                      取消
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          </>
-        ) : null}
-      </aside>
-    );
-  };
-
-  const renderSlotInspector = (slot: SlotSpec) => {
-    const presets = getSlotPresets(slot.zone);
-    const slotModels = modelsForProvider(
-      slotProvider || defaultProviderId,
-      agents,
-      customModelsByProvider,
-      slotModel ? [slotModel] : [],
-    );
-
-    return (
-      <aside className="inspector" aria-label="插入自定义步骤">
-        <div className="insp-sec">
-          <div className="role-head">
-            <span
-              className={`wf-perm-pill ${slotPerm === "workspace_write" ? "rw" : "ro"}`}
-              data-slot-perm={slotPerm}
-            >
-              {slotPerm === "workspace_write" ? "工作区可写" : "只读"}
-            </span>
-            <h2 style={{ fontSize: "15px", fontWeight: 600, margin: 0 }}>插入自定义步骤</h2>
-          </div>
-          <p className="muted" style={{ fontSize: "12px", lineHeight: 1.5 }}>
-            {slot.title}：按所处位置自动锁定安全权限，严禁并行分叉。
-          </p>
-        </div>
-
-        <div className="insp-sec">
-          <div className="insp-h">
-            <SparkleIcon />
-            <span>快速预设</span>
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-            {presets.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                className={`btn btn-sm ${slotLabel === p.label ? "btn-light" : ""}`}
-                onClick={() => {
-                  setSlotLabel(p.label);
-                  setSlotStage(p.stage);
-                  setSlotPerm(p.perm);
-                  setSlotInstructions(p.instructions);
-                  if (p.onFail) setSlotOnFail(p.onFail);
-                }}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="insp-sec">
-          <label className="modal-field" style={{ gap: "4px" }}>
-            <span style={{ fontSize: "11.5px" }} className="muted">
-              步骤名称
-            </span>
-            <input
-              className="input input-sm"
-              aria-label="自定义步骤名称"
-              placeholder="如 安全审计 / 架构侦察 / 规范复核"
-              value={slotLabel}
-              onChange={(e) => {
-                setSlotLabel((e.currentTarget as HTMLInputElement).value);
-                setSlotError(null);
-              }}
-            />
-          </label>
-
-          {slot.zone === "in_implement" || slot.zone === "post_loop" ? (
-            <div style={{ marginTop: "6px" }}>
-              <div className="muted" style={{ fontSize: "11.5px", marginBottom: "4px" }}>
-                权限类型
-              </div>
-              <div className="seg" role="group" aria-label="步骤权限类型">
-                <button
-                  type="button"
-                  className={slotPerm === "read_only" ? "on" : ""}
-                  onClick={() => {
-                    setSlotPerm("read_only");
-                    setSlotStage(slot.zone === "post_loop" ? "review" : "research");
-                  }}
-                >
-                  只读检查
-                </button>
-                <button
-                  type="button"
-                  className={slotPerm === "workspace_write" ? "on" : ""}
-                  onClick={() => {
-                    setSlotPerm("workspace_write");
-                    setSlotStage("implement");
-                  }}
-                >
-                  工作区可写（自动加 verify 门禁）
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="kernel-box" style={{ marginTop: "6px" }}>
-              当前位置强制锁定为 <b>只读 ({slotPerm})</b>，确保上游准备与独立审查不越权改代码。
-            </div>
-          )}
-
-          {slot.zone === "in_review" || (slot.zone === "post_loop" && slotStage === "review") ? (
-            <div style={{ marginTop: "6px" }}>
-              <div className="muted" style={{ fontSize: "11.5px", marginBottom: "4px" }}>
-                审查未通过处理
-              </div>
-              <div className="seg" role="group" aria-label="审查未通过处理">
-                <button
-                  type="button"
-                  className={slotOnFail === "loop_back" ? "on" : ""}
-                  onClick={() => setSlotOnFail("loop_back")}
-                >
-                  退回实施修复
-                </button>
-                <button
-                  type="button"
-                  className={slotOnFail === "continue" ? "on" : ""}
-                  onClick={() => setSlotOnFail("continue")}
-                >
-                  仅记录继续
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          <div className="primary-grid" style={{ marginTop: "8px" }}>
-            <KilnSelect
-              className="select select-sm"
-              ariaLabel="插槽 Provider"
-              value={slotProvider || defaultProviderId}
-              options={providerChoices.map((p) => ({ value: p.id, label: p.label }))}
-              onChange={(p) => {
-                setSlotProvider(p);
-                const ms = modelsForProvider(p, agents, customModelsByProvider);
-                setSlotModel(ms[0] ?? "default");
-              }}
-            />
-            <KilnSelect
-              className="select select-sm"
-              ariaLabel="插槽推理档位"
-              value={slotEffort}
-              options={REASONING_EFFORTS.map((e) => ({ value: e, label: e }))}
-              onChange={(e) => setSlotEffort(e as ReasoningEffort)}
-            />
-            <KilnSelect
-              className="select select-sm mono"
-              style={{ gridColumn: "1 / -1" }}
-              ariaLabel="插槽模型"
-              value={slotModel}
-              options={
-                slotModels.length === 0
-                  ? [{ value: slotModel || "default", label: slotModel || "default" }]
-                  : slotModels.map((m) => ({ value: m, label: m }))
-              }
-              onChange={(m) => setSlotModel(m)}
-            />
-          </div>
-
-          <textarea
-            className="role-trait-in"
-            style={{ marginTop: "8px", minHeight: "64px" }}
-            aria-label="插槽步骤提示词"
-            placeholder="可选：说明这个插入步骤要重点做什么"
-            value={slotInstructions}
-            onChange={(e) => setSlotInstructions((e.currentTarget as HTMLTextAreaElement).value)}
-          />
-
-          {slotError ? (
-            <p className="warn-line" role="alert">
-              {slotError}
-            </p>
-          ) : null}
-
-          <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
-            <button
-              type="button"
-              className="btn btn-light btn-sm"
-              onClick={() => handleInsertCustomNode(slot)}
-            >
-              <PlusIcon />
-              <span>确认插入步骤</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setSelected({ kind: "stage", key: "implement" })}
-            >
-              取消
-            </button>
-          </div>
-        </div>
-      </aside>
-    );
-  };
-
-  const renderDeliverInspector = () => {
-    const mode = draft.deliver_mode;
-    const binding = draft.deliver_binding;
-    const currentProvider = binding?.provider ?? defaultProviderId;
-    const currentModel = binding?.model ?? "";
-    const models = modelsForProvider(
-      currentProvider,
-      agents,
-      customModelsByProvider,
-      currentModel ? [currentModel] : [],
-    );
-
-    return (
-      <aside className="inspector" aria-label="合并交付设置">
-        <div className="insp-sec">
-          <div className="role-head">
-            <span className="wf-perm-pill kernel">
-              {mode === "kernel"
-                ? "0 Token 内核"
-                : mode === "on_conflict"
-                  ? "冲突按需"
-                  : "Agent 合并"}
-            </span>
-            <h2 style={{ fontSize: "15px", fontWeight: 600, margin: 0 }}>合并交付</h2>
-          </div>
-          <p className="muted" style={{ fontSize: "12px", lineHeight: 1.5 }}>
-            决定任务通过审查与真实验收后如何合回目标分支。
-          </p>
-        </div>
-
-        <div className="insp-sec">
-          <div className="insp-h">
-            <BoltIcon />
-            <span>合并执行方式</span>
-          </div>
-          <div className="seg" role="group" aria-label="合并执行方式">
-            <button
-              type="button"
-              className={mode === "kernel" ? "on" : ""}
-              onClick={() => mutateDraft((prev) => ({ ...prev, deliver_mode: "kernel" }))}
-            >
-              内核
-            </button>
-            <button
-              type="button"
-              className={mode === "on_conflict" ? "on" : ""}
-              onClick={() =>
-                mutateDraft((prev) => ({
-                  ...prev,
-                  deliver_mode: "on_conflict",
-                  deliver_binding: prev.deliver_binding ?? pickDefaultBinding(),
-                }))
-              }
-            >
-              冲突按需
-            </button>
-            <button
-              type="button"
-              className={mode === "agent" ? "on" : ""}
-              onClick={() =>
-                mutateDraft((prev) => ({
-                  ...prev,
-                  deliver_mode: "agent",
-                  deliver_binding: prev.deliver_binding ?? pickDefaultBinding(),
-                }))
-              }
-            >
-              Agent
-            </button>
-          </div>
-          <div className="kernel-box">
-            {mode === "kernel"
-              ? "默认由确定性内核 0 Token 执行 merge_main，不额外消耗订阅额度。"
-              : mode === "on_conflict"
-                ? "平时 0 Token 内核合并；仅遇 git 合并冲突时唤起绑定模型在隔离工作树解冲突，并强制重过 verify 门禁。"
-                : "交由绑定模型生成合并提交与交付总结，合并后仍经过工作区与分支检查。"}
-          </div>
-        </div>
-
-        {mode !== "kernel" ? (
-          <div className="insp-sec">
-            <div className="insp-h">
-              <CpuIcon />
-              <span>解冲突 / 交付模型</span>
-            </div>
-            <div className="primary-grid">
-              <KilnSelect
-                className="select select-sm"
-                ariaLabel="主订阅 Provider"
-                value={currentProvider}
-                options={providerChoices.map((p) => ({ value: p.id, label: p.label }))}
-                onChange={(nextProv) => {
-                  const ms = modelsForProvider(nextProv, agents, customModelsByProvider);
-                  mutateDraft((prev) => ({
-                    ...prev,
-                    deliver_binding: {
-                      provider: nextProv,
-                      model: ms[0] ?? "default",
-                      effort: prev.deliver_binding?.effort ?? "medium",
-                    },
-                  }));
-                }}
-              />
-              <KilnSelect
-                className="select select-sm"
-                ariaLabel="推理档位"
-                value={binding?.effort ?? "medium"}
-                options={REASONING_EFFORTS.map((e) => ({ value: e, label: e }))}
-                onChange={(e) =>
-                  mutateDraft((prev) => ({
-                    ...prev,
-                    deliver_binding: {
-                      provider: currentProvider,
-                      model: currentModel || models[0] || "default",
-                      effort: e as ReasoningEffort,
-                    },
-                  }))
-                }
-              />
-              <KilnSelect
-                className="select select-sm mono"
-                style={{ gridColumn: "1 / -1" }}
-                ariaLabel="主模型"
-                value={currentModel}
-                options={
-                  models.length === 0
-                    ? [{ value: currentModel || "", label: currentModel || "请选择模型" }]
-                    : models.map((m) => ({ value: m, label: m }))
-                }
-                onChange={(m) =>
-                  mutateDraft((prev) => ({
-                    ...prev,
-                    deliver_binding: {
-                      provider: currentProvider,
-                      model: m,
-                      effort: prev.deliver_binding?.effort ?? "medium",
-                    },
-                  }))
-                }
-              />
-            </div>
-          </div>
-        ) : null}
-      </aside>
-    );
-  };
-
-  const renderInspector = () => {
-    if (selected.kind === "slot") {
-      return renderSlotInspector(selected.slot);
-    }
-    if (selected.kind === "deliver") {
-      return renderDeliverInspector();
-    }
-    if (selected.kind === "blueprint_node") {
-      let node: WorkflowAtomicNode | undefined;
-      if (selected.scope === "top") {
-        const s = bpSteps[selected.index];
-        if (s && s.kind !== "loop") node = s;
-      } else {
-        const loop = bpSteps[selected.loopIndex];
-        if (loop?.kind === "loop") {
-          node = loop.steps[selected.innerIndex];
-        }
-      }
-      if (node && node.kind === "agent") {
-        const loc =
-          selected.scope === "top"
-            ? ({ scope: "top", index: selected.index } as const)
-            : ({
-                scope: "loop",
-                loopIndex: selected.loopIndex,
-                innerIndex: selected.innerIndex,
-              } as const);
-        return renderStageInspector(mapStageToBindingKey(node.stage), { node, loc });
-      }
-    }
-    const fallbackKey = selected.kind === "stage" ? selected.key : "implement";
-    return renderStageInspector(fallbackKey);
-  };
-
-  const advisorResolved = getEffectiveStageBinding("advisor");
-  const isDefaultTpl = draft.default_template_id === activeTemplate.id;
-  const deliverInsertIdx = (() => {
-    const idx = bpSteps.findIndex(
-      (s) => (s.kind === "approval" || s.kind === "command") && s.stage === "deliver",
-    );
-    return idx >= 0 ? idx : bpSteps.length;
-  })();
+  const layout = deriveWorkflowCanvasLayout(activeTemplate.blueprint);
 
   return (
     <ViewFrame
@@ -2353,18 +401,15 @@ export function WorkflowView() {
               }))}
               onChange={(tplId) => {
                 setActiveTemplateId(tplId);
-                setSelected({ kind: "stage", key: "implement" });
+                setSelected(null);
               }}
             />
-            {!isDefaultTpl ? (
+            {draft.default_template_id !== activeTemplate.id ? (
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
                 onClick={() =>
-                  mutateDraft((prev) => ({
-                    ...prev,
-                    default_template_id: activeTemplate.id,
-                  }))
+                  mutateDraft((prev) => ({ ...prev, default_template_id: activeTemplate.id }))
                 }
               >
                 设为默认
@@ -2406,6 +451,11 @@ export function WorkflowView() {
       }
       right={
         <>
+          <AutonomyModeCapsule
+            compact
+            value={draft.default_autonomy ?? "cruise"}
+            onChange={(default_autonomy) => mutateDraft((prev) => ({ ...prev, default_autonomy }))}
+          />
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -2418,7 +468,7 @@ export function WorkflowView() {
           <button
             type="button"
             className={`btn btn-sm ${dirty ? "btn-light" : ""}`}
-            disabled={saveBusy}
+            disabled={saveBusy || batchSaveBusy}
             onClick={() => void handleSave()}
           >
             {saveBusy ? "保存中…" : dirty ? "保存工作流 *" : "保存工作流"}
@@ -2426,560 +476,189 @@ export function WorkflowView() {
         </>
       }
     >
-      {renderPoolBar()}
+      <div className="wf-v7-ribbon">
+        <WorkflowPoolStrip
+          visibleProviders={visibleProviders}
+          quotaBudgetByProvider={quotaBudgetByProvider}
+          draft={draft}
+          agents={agents}
+          customModelsByProvider={customModelsByProvider}
+          providersConfig={providersConfig}
+          providerStatuses={providerStatuses}
+          authMode={authMode}
+          batchPreviewOpen={batchPreviewOpen}
+          batchSaveBusy={batchSaveBusy}
+          saveBusy={saveBusy}
+          onToggleBatchPreview={() => setBatchPreviewOpen((p) => !p)}
+          onCloseBatchPreview={() => setBatchPreviewOpen(false)}
+          onSaveBatchPlan={async (nextWorkflows) => {
+            if (batchSaveBusy || saveBusy) return;
+            setBatchSaveBusy(true);
+            const saveStartVersion = draftVersionRef.current;
+            try {
+              const normalizedBatch = normalizeWorkflowsForSave(nextWorkflows);
+              const ok = await store.saveSettingsSection("workflows", normalizedBatch);
+              if (ok && draftVersionRef.current === saveStartVersion) {
+                setDraft(cloneWorkflowsConfig(normalizedBatch));
+                setDirty(false);
+                setBatchPreviewOpen(false);
+              }
+            } finally {
+              setBatchSaveBusy(false);
+            }
+          }}
+          onManageProviders={() => store.go("settings", { settingsTab: "providers" })}
+        />
 
-      <WorkflowQuickTierBar
-        draft={draft}
-        providerChoices={providerChoices}
-        agents={agents}
-        customModelsByProvider={customModelsByProvider}
-        autonomySlot={
-          <AutonomyModeCapsule
-            compact
-            value={draft.default_autonomy ?? "cruise"}
-            onChange={(default_autonomy) => mutateDraft((prev) => ({ ...prev, default_autonomy }))}
-          />
-        }
-        onApplyLineup={(nextDraft) => {
-          mutateDraft(() => nextDraft);
-          store.showToast("已按三档配流填满流程节点");
-        }}
-      />
-
-      <div className="wf-split">
-        <div className="wf-canvas-main">
-          <div className="wf-canvas-toolbar">
-            <span className="muted" style={{ fontSize: "12px" }}>
-              单线推进 · 点任意连接线「+」插入步骤 · 独立验收按模板与任务开关启用
-            </span>
-            <div className="wf-stage-toggles" role="group" aria-label="可选阶段开关">
-              <button
-                type="button"
-                className={`chip-tab ${hasResearch ? "on" : ""}`}
-                aria-pressed={hasResearch}
-                onClick={() => toggleOptionalStageInTemplate("research")}
-              >
-                前置调研
-              </button>
-              <button
-                type="button"
-                className={`chip-tab ${hasPlan ? "on" : ""}`}
-                aria-pressed={hasPlan}
-                onClick={() => toggleOptionalStageInTemplate("plan")}
-              >
-                方案设计
-              </button>
-              <button
-                type="button"
-                className={`chip-tab ${hasReviewLoop ? "on" : ""}`}
-                aria-pressed={hasReviewLoop}
-                onClick={toggleReviewLoopInTemplate}
-              >
-                独立审查循环
-              </button>
-            </div>
-            {draft.heterogeneous_review && reviewStatus.clash ? (
-              <span className="chip chip-bad">审查与实施撞模型</span>
-            ) : null}
-          </div>
-
-          <div className="wf-stage-layout">
-            <div className="wf-flow-col" aria-label="工作流主流程图">
-              {/* Step 01: Intake anchor */}
-              <button
-                type="button"
-                data-wf-node="intake"
-                className={`wf-node is-anchor ${selected.kind === "stage" && selected.key === "intake" ? "on" : ""}`}
-                onClick={() => setSelected({ kind: "stage", key: "intake" })}
-              >
-                <div className="wf-node-head">
-                  <span className="wf-step-num" data-step-num={formatStepNum(intakeNum)}>
-                    {formatStepNum(intakeNum)}
-                  </span>
-                  <span className="wf-badge ro">{STAGE_META.intake.badge}</span>
-                  <span className="wf-node-title">{STAGE_META.intake.title}</span>
-                  <span className="wf-perm-pill ro">{STAGE_META.intake.permLabel}</span>
-                </div>
-                <div className="wf-node-body">
-                  {renderBindingChip(draft.stage_bindings.intake, "未绑定模型")}
-                </div>
-              </button>
-
-              <FlowConnector
-                slot={{
-                  id: "after_intake",
-                  title: "在「立项与讨论」后插入只读准备步骤",
-                  zone: "pre_implement",
-                  insertTarget: { scope: "top", index: 0 },
-                }}
-                selected={selected.kind === "slot" && selected.slot.id === "after_intake"}
-                onSelect={openSlotInspector}
-              />
-
-              {/* Pre-loop steps (research / plan / custom read-only) */}
-              {topPreItems.map(({ step, index }, posIdx) => (
-                <div
-                  key={`pre-wrap-${step.kind === "agent" ? (step.id ?? `${step.stage}-${index}`) : `${step.stage}-${index}`}`}
-                  className="wf-chain-unit"
-                >
-                  {renderAtomicFlowNode(step, { scope: "top", index }, preStepNums[posIdx] ?? null)}
-                  <FlowConnector
-                    slot={{
-                      id: `after_top_${index}`,
-                      title: "在此处插入只读准备步骤",
-                      zone: "pre_implement",
-                      insertTarget: { scope: "top", index: index + 1 },
-                    }}
-                    selected={selected.kind === "slot" && selected.slot.id === `after_top_${index}`}
-                    onSelect={openSlotInspector}
-                  />
-                </div>
-              ))}
-
-              {/* Loop box (implement <-> verify <-> accept <-> review) OR quick serial core */}
-              {loopNode ? (
-                <section
-                  className="wf-loop-box"
-                  aria-label={loopHasAccept ? "实施、验收与审查循环" : "实施与审查循环"}
-                >
-                  <div className="wf-loop-head">
-                    <span className="wf-loop-title">
-                      {loopHasAccept
-                        ? "实施 ↔ 门禁 ↔ 真实验收 ↔ 独立审查 · 自动纠偏闭环"
-                        : "实施 ↔ 门禁 ↔ 审查 · 自动纠偏闭环"}
-                    </span>
-                    <span className="chip">上限 {loopNode.max_rounds} 轮</span>
-                  </div>
-                  <div className="wf-loop-body">
-                    {/* Three-part aligned loop return curve (top curved arrow + fluid vertical rail + bottom curve) */}
-                    <div className="wf-loop-return" aria-hidden="true">
-                      <svg
-                        className="wf-loop-return-cap"
-                        width="72"
-                        height="28"
-                        viewBox="0 0 72 28"
-                      >
-                        <path d="M 24 28 L 24 20 Q 24 12, 32 12 L 66 12" className="wf-loop-rail" />
-                        <path
-                          d="M 24 28 L 24 20 Q 24 12, 32 12 L 66 12"
-                          className="wf-loop-stream"
-                        />
-                        <path d="M 60 7 L 67 12 L 60 17" className="wf-loop-arrow-head" />
-                      </svg>
-                      <svg
-                        className="wf-loop-return-mid"
-                        viewBox="0 0 72 100"
-                        preserveAspectRatio="none"
-                      >
-                        <line
-                          x1="24"
-                          y1="0"
-                          x2="24"
-                          y2="100"
-                          className="wf-loop-rail"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <line
-                          x1="24"
-                          y1="0"
-                          x2="24"
-                          y2="100"
-                          className="wf-loop-stream"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <line
-                          x1="24"
-                          y1="0"
-                          x2="24"
-                          y2="100"
-                          pathLength={100}
-                          className="wf-loop-pulse"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      </svg>
-                      <svg
-                        className="wf-loop-return-cap"
-                        width="72"
-                        height="28"
-                        viewBox="0 0 72 28"
-                      >
-                        <path d="M 68 16 L 32 16 Q 24 16, 24 8 L 24 0" className="wf-loop-rail" />
-                        <path d="M 68 16 L 32 16 Q 24 16, 24 8 L 24 0" className="wf-loop-stream" />
-                      </svg>
-                      <span className="wf-loop-return-tag">↺ 退回修复</span>
-                    </div>
-
-                    <div className="wf-loop-steps">
-                      {loopNode.steps.map((inner, innerIdx) => {
-                        const verifyIdx = loopNode.steps.findIndex((s) => s.kind === "gate");
-                        const slotZone: SlotZone =
-                          verifyIdx >= 0 && innerIdx < verifyIdx ? "in_implement" : "in_review";
-                        const slotId = `loop_${loopIndex}_after_${innerIdx}`;
-                        const isLastInner = innerIdx === loopNode.steps.length - 1;
-                        return (
-                          <div
-                            key={`loop-inner-${inner.kind === "agent" ? (inner.id ?? `${inner.stage}-${innerIdx}`) : `${inner.stage}-${innerIdx}`}`}
-                            className="wf-chain-unit"
-                          >
-                            {renderAtomicFlowNode(
-                              inner,
-                              {
-                                scope: "loop",
-                                loopIndex,
-                                innerIndex: innerIdx,
-                              },
-                              loopStepNums[innerIdx] ?? null,
-                            )}
-                            {!isLastInner ? (
-                              <FlowConnector
-                                compact
-                                slot={{
-                                  id: slotId,
-                                  title:
-                                    slotZone === "in_implement"
-                                      ? "在循环实施区插入写码/自检步骤"
-                                      : "在循环审查区插入只读审查步骤",
-                                  zone: slotZone,
-                                  insertTarget: {
-                                    scope: "loop",
-                                    loopIndex,
-                                    innerIndex: innerIdx + 1,
-                                  },
-                                }}
-                                selected={selected.kind === "slot" && selected.slot.id === slotId}
-                                onSelect={openSlotInspector}
-                              />
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div className="wf-loop-foot">
-                    <span className="muted" style={{ fontSize: "11px" }}>
-                      {loopHasAccept
-                        ? "验收与审查均通过后向下进入交付"
-                        : "审查通过后向下进入真实验收"}
-                    </span>
-                    <button
-                      type="button"
-                      className={`wf-loop-tail-btn ${selected.kind === "slot" && selected.slot.id === "loop_after_review" ? "on" : ""}`}
-                      data-wf-slot="loop_after_review"
-                      onClick={() =>
-                        openSlotInspector({
-                          id: "loop_after_review",
-                          title: "在独立审查后追加只读审查步骤",
-                          zone: "in_review",
-                          insertTarget: {
-                            scope: "loop",
-                            loopIndex,
-                            innerIndex: loopNode.steps.length,
-                          },
-                        })
-                      }
-                    >
-                      <PlusIcon />
-                      <span>在审查后追加只读步骤</span>
-                    </button>
-                  </div>
-                </section>
-              ) : (
-                topCoreItems.map(({ step, index }, posIdx) => (
-                  <div
-                    key={`core-${step.kind === "agent" ? (step.id ?? `${step.stage}-${index}`) : `${step.stage}-${index}`}`}
-                    className="wf-chain-unit"
-                  >
-                    {renderAtomicFlowNode(
-                      step,
-                      { scope: "top", index },
-                      coreStepNums[posIdx] ?? null,
-                    )}
-                    <FlowConnector
-                      compact
-                      slot={{
-                        id: `after_core_${index}`,
-                        title:
-                          step.stage === "implement"
-                            ? "在门禁前插入写码/自检步骤"
-                            : "在主流程后插入步骤",
-                        zone: step.stage === "implement" ? "in_implement" : "post_loop",
-                        insertTarget: { scope: "top", index: index + 1 },
-                      }}
-                      selected={
-                        selected.kind === "slot" && selected.slot.id === `after_core_${index}`
-                      }
-                      onSelect={openSlotInspector}
-                    />
-                  </div>
-                ))
-              )}
-
-              {/* Post-loop connector */}
-              {loopNode ? (
-                <FlowConnector
-                  slot={{
-                    id: "after_loop",
-                    title: loopHasAccept
-                      ? "在自动纠偏闭环后插入交付前步骤"
-                      : "在审查闭环后插入验收前步骤",
-                    zone: "post_loop",
-                    insertTarget: { scope: "top", index: loopIndex + 1 },
-                  }}
-                  selected={selected.kind === "slot" && selected.slot.id === "after_loop"}
-                  onSelect={openSlotInspector}
-                />
-              ) : null}
-
-              {/* Post-loop steps (mandatory accept + optional custom steps) */}
-              {topPostItems.map(({ step, index }, posIdx) => (
-                <div
-                  key={`post-${step.kind === "agent" ? (step.id ?? `${step.stage}-${index}`) : `${step.stage}-${index}`}`}
-                  className="wf-chain-unit"
-                >
-                  {renderAtomicFlowNode(
-                    step,
-                    { scope: "top", index },
-                    postStepNums[posIdx] ?? null,
-                  )}
-                  <FlowConnector
-                    slot={{
-                      id: `after_post_${index}`,
-                      title: "在合并交付前插入步骤",
-                      zone: "post_loop",
-                      insertTarget: { scope: "top", index: index + 1 },
-                    }}
-                    selected={
-                      selected.kind === "slot" && selected.slot.id === `after_post_${index}`
-                    }
-                    onSelect={openSlotInspector}
-                  />
-                </div>
-              ))}
-
-              {topPostItems.length === 0 && !loopNode && topCoreItems.length === 0 ? (
-                <FlowConnector
-                  slot={{
-                    id: "before_deliver",
-                    title: "在合并交付前插入步骤",
-                    zone: "post_loop",
-                    insertTarget: { scope: "top", index: deliverInsertIdx },
-                  }}
-                  selected={selected.kind === "slot" && selected.slot.id === "before_deliver"}
-                  onSelect={openSlotInspector}
-                />
-              ) : null}
-
-              {/* Final Step: Deliver anchor */}
-              <button
-                type="button"
-                data-wf-node="deliver"
-                className={`wf-node is-anchor ${selected.kind === "deliver" ? "on" : ""}`}
-                onClick={() => setSelected({ kind: "deliver" })}
-              >
-                <div className="wf-node-head">
-                  <span className="wf-step-num" data-step-num={formatStepNum(deliverNum)}>
-                    {formatStepNum(deliverNum)}
-                  </span>
-                  <span className="wf-badge kernel">终点</span>
-                  <span className="wf-node-title">合并交付</span>
-                  <span className="wf-perm-pill kernel">
-                    {draft.deliver_mode === "kernel"
-                      ? "内核 0 Token"
-                      : draft.deliver_mode === "on_conflict"
-                        ? "冲突按需"
-                        : "Agent 合并"}
-                  </span>
-                </div>
-                <div className="wf-node-body">
-                  {draft.deliver_mode === "kernel" ? (
-                    <span className="muted" style={{ fontSize: "11.5px" }}>
-                      由确定性内核执行 merge_main，零额外 Token 开销
-                    </span>
-                  ) : (
-                    renderBindingChip(draft.deliver_binding, "未绑定解冲突模型")
-                  )}
-                </div>
-              </button>
-            </div>
-
-            {/* Right dock: independent advisor + collapsed aux inheritance */}
-            <div className="wf-dock-col">
-              <div className="wf-advisor-wrap">
-                <div className="wf-advisor-bridge" aria-hidden="true">
-                  <svg className="wf-advisor-bridge-svg" viewBox="0 0 28 36">
-                    <line x1="3" y1="18" x2="25" y2="18" className="wf-advisor-rail" />
-                    <line x1="3" y1="18" x2="25" y2="18" className="wf-advisor-stream" />
-                    <line
-                      x1="3"
-                      y1="18"
-                      x2="25"
-                      y2="18"
-                      pathLength={100}
-                      className="wf-advisor-pulse"
-                    />
-                    <circle cx="3" cy="18" r="2.8" className="wf-advisor-dot" />
-                    <circle cx="25" cy="18" r="2.8" className="wf-advisor-dot" />
-                  </svg>
-                  <span className="wf-advisor-tag">随时介入</span>
-                </div>
-
-                <button
-                  type="button"
-                  data-wf-node="advisor"
-                  className={`wf-dock-card ${selected.kind === "stage" && selected.key === "advisor" ? "on" : ""}`}
-                  onClick={() => setSelected({ kind: "stage", key: "advisor" })}
-                >
-                  <div className="wf-node-head">
-                    <span className="wf-badge ask">独立接入</span>
-                    <span className="wf-node-title">技术顾问</span>
-                    <span className="wf-perm-pill ro">只读</span>
-                    <span className="wf-perm-pill ro">顾问</span>
-                  </div>
-                  <p
-                    className="muted"
-                    style={{ fontSize: "11.5px", lineHeight: 1.45, margin: "4px 0 8px" }}
-                  >
-                    遇技术分歧或环路阻塞时只读介入决策；涉及权限/契约越界自动转人类拍板。
-                  </p>
-                  <div className="wf-node-body">
-                    {renderBindingChip(advisorResolved.binding, "未配置顾问模型")}
-                  </div>
-                </button>
-              </div>
-
-              <div className="wf-aux-dock">
-                <button
-                  type="button"
-                  className="wf-aux-toggle"
-                  aria-expanded={auxExpanded}
-                  onClick={() => setAuxExpanded((v) => !v)}
-                >
-                  <ChevronRightIcon />
-                  <span>低频辅助（自动继承）</span>
-                  <span className="sp" />
-                  <span className="mono muted" style={{ fontSize: "11px" }}>
-                    3 项
-                  </span>
-                </button>
-                {auxExpanded ? (
-                  <div className="wf-aux-list">
-                    {(["triage", "resolver", "retro"] as const).map((k) => {
-                      const info = STAGE_META[k];
-                      const res = getEffectiveStageBinding(k);
-                      const isSel = selected.kind === "stage" && selected.key === k;
-                      return (
-                        <button
-                          key={k}
-                          type="button"
-                          data-wf-node={k}
-                          className={`wf-aux-row ${isSel ? "on" : ""}`}
-                          onClick={() => setSelected({ kind: "stage", key: k })}
-                        >
-                          <div className="wf-aux-top">
-                            <b>{info.title}</b>
-                            <span className="wf-perm-pill ro">{info.permLabel}</span>
-                          </div>
-                          <div className="wf-aux-sub">
-                            {!draft.stage_bindings[k] && res.inheritedFrom ? (
-                              <span className="muted wf-aux-inherit">
-                                自动继承 {STAGE_META[res.inheritedFrom].title}
-                                {res.binding ? ` · ${res.binding.model}` : ""}
-                              </span>
-                            ) : (
-                              renderBindingChip(res.binding, "待绑定")
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {renderInspector()}
+        <WorkflowQuickTierBar
+          draft={draft}
+          providerChoices={providerChoices}
+          agents={agents}
+          customModelsByProvider={customModelsByProvider}
+          onApplyLineup={(nextDraft) => {
+            mutateDraft(() => nextDraft);
+            store.showToast("已按三档配流填满流程节点");
+          }}
+        />
       </div>
 
-      {/* 新建工作流模板弹窗 */}
-      <Dialog.Root open={newTplOpen} onOpenChange={setNewTplOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay
-            className="palette-mask open centered"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setNewTplOpen(false);
-            }}
-          >
-            <Dialog.Content
-              className="modal-card"
-              aria-label="新建工作流模板"
-              aria-describedby={undefined}
-            >
-              <div className="modal-head">
-                <Dialog.Title asChild>
-                  <h2>新建工作流模板</h2>
-                </Dialog.Title>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setNewTplOpen(false)}
-                >
-                  关闭
-                </button>
-              </div>
-              <div className="modal-body">
-                <label className="modal-field">
-                  <span>模板名称</span>
-                  <input
-                    className="input"
-                    aria-label="新模板名称"
-                    placeholder="如 安全强化流 / 前端精细流"
-                    value={newTplName}
-                    onChange={(e) => {
-                      setNewTplName((e.currentTarget as HTMLInputElement).value);
-                      setNewTplError(null);
-                    }}
-                  />
-                </label>
-                <label className="modal-field">
-                  <span>基于模板</span>
-                  <KilnSelect
-                    className="select"
-                    ariaLabel="新模板基础"
-                    value={newTplBaseId}
-                    options={draft.templates.map((t) => ({ value: t.id, label: t.name }))}
-                    onChange={(v) => setNewTplBaseId(v)}
-                  />
-                </label>
-                <label className="modal-field">
-                  <span>说明（可选）</span>
-                  <input
-                    className="input"
-                    aria-label="新模板说明"
-                    placeholder="简单描述适用任务类型"
-                    value={newTplDesc}
-                    onChange={(e) => setNewTplDesc((e.currentTarget as HTMLInputElement).value)}
-                  />
-                </label>
-                {newTplError ? (
-                  <p className="warn-line" role="alert">
-                    {newTplError}
-                  </p>
-                ) : null}
-              </div>
-              <div className="modal-foot">
-                <button type="button" className="btn" onClick={() => setNewTplOpen(false)}>
-                  取消
-                </button>
-                <button type="button" className="btn btn-light" onClick={handleCreateTemplate}>
-                  创建模板
-                </button>
-              </div>
-            </Dialog.Content>
-          </Dialog.Overlay>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <div className="wf-split wf-v7-split">
+        <WorkflowBlueprintCanvas
+          draft={draft}
+          loopIndex={layout.loopIndex}
+          loopNode={layout.loopNode}
+          loopHasAccept={layout.loopHasAccept}
+          topPreItems={layout.topPreItems}
+          topCoreItems={layout.topCoreItems}
+          topPostItems={layout.topPostItems}
+          hasResearch={layout.hasResearch}
+          hasPlan={layout.hasPlan}
+          hasReviewLoop={layout.hasReviewLoop}
+          intakeNum={layout.intakeNum}
+          preStepNums={layout.preStepNums}
+          loopStepNums={layout.loopStepNums}
+          coreStepNums={layout.coreStepNums}
+          postStepNums={layout.postStepNums}
+          deliverNum={layout.deliverNum}
+          deliverInsertIdx={layout.deliverInsertIdx}
+          selected={selected}
+          statusByProvider={statusByProvider}
+          reviewStatus={reviewStatus}
+          getEffectiveStageBinding={getEffectiveStageBinding}
+          onSelect={setSelected}
+          onOpenSlot={openSlotInspector}
+          onCloseDrawer={() => setSelected(null)}
+          onToggleOptionalStage={(stage) => {
+            const nextDraft = toggleOptionalStageInConfig({
+              prev: draft,
+              activeTemplateId: activeTemplate.id,
+              stage,
+              fallbackDefaultBinding: pickDefaultBinding(),
+            });
+            mutateDraft(() => nextDraft);
+            if (!selected) return;
+            if (selected.kind === "slot") {
+              setSelected(null);
+            } else if (selected.kind === "blueprint_node") {
+              const updatedTpl = nextDraft.templates.find((t) => t.id === activeTemplate.id);
+              if (updatedTpl && !findCustomNodeById(updatedTpl.blueprint, selected.nodeId)) {
+                setSelected(null);
+              }
+            } else if (selected.kind === "stage" && selected.key === stage) {
+              const updatedTpl = nextDraft.templates.find((t) => t.id === activeTemplate.id);
+              const stillHas = updatedTpl?.blueprint.steps.some(
+                (s) => s.kind === "agent" && s.stage === stage,
+              );
+              if (!stillHas) setSelected(null);
+            }
+          }}
+          onToggleReviewLoop={() => {
+            const nextBp = toggleReviewLoopInBlueprint(
+              activeTemplate.blueprint,
+              preservedPresetForTemplate(activeTemplate),
+            );
+            mutateActiveTemplate(() => nextBp);
+            if (
+              selected &&
+              (selected.kind === "slot" ||
+                (selected.kind === "stage" && selected.key === "review") ||
+                (selected.kind === "blueprint_node" &&
+                  !findCustomNodeById(nextBp, selected.nodeId)))
+            ) {
+              setSelected(null);
+            }
+          }}
+        />
+        <WorkflowInspectorDrawer
+          selected={selected}
+          draft={draft}
+          displayBlueprint={layout.displayBlueprint}
+          loopNode={layout.loopNode}
+          agents={agents}
+          providerChoices={providerChoices}
+          statusByProvider={statusByProvider}
+          customModelsByProvider={customModelsByProvider}
+          defaultProviderId={defaultProviderId}
+          reviewStatus={reviewStatus}
+          slotLabel={slotLabel}
+          slotPerm={slotPerm}
+          slotStage={slotStage}
+          slotProvider={slotProvider}
+          slotModel={slotModel}
+          slotEffort={slotEffort}
+          slotInstructions={slotInstructions}
+          slotOnFail={slotOnFail}
+          slotError={slotError}
+          slotDisallowsResearch={slotDisallowsResearch}
+          onSetSlotLabel={setSlotLabel}
+          onSetSlotPerm={setSlotPerm}
+          onSetSlotStage={setSlotStage}
+          onSetSlotProvider={setSlotProvider}
+          onSetSlotModel={setSlotModel}
+          onSetSlotEffort={setSlotEffort}
+          onSetSlotInstructions={setSlotInstructions}
+          onSetSlotOnFail={setSlotOnFail}
+          onClearSlotError={() => setSlotError(null)}
+          onConfirmInsert={handleInsertCustomNode}
+          customModelDraft={customModelDraft}
+          fbAddProvider={fbAddProvider}
+          fbAddModel={fbAddModel}
+          pendingConfirmFullAccessKey={pendingConfirmFullAccessKey}
+          getEffectiveStageBinding={getEffectiveStageBinding}
+          pickDefaultBinding={pickDefaultBinding}
+          onSetCustomModelDraft={setCustomModelDraft}
+          onSetFbAddProvider={setFbAddProvider}
+          onSetFbAddModel={setFbAddModel}
+          onSetPendingConfirmFullAccessKey={setPendingConfirmFullAccessKey}
+          onMutateDraft={mutateDraft}
+          onMutateActiveTemplate={mutateActiveTemplate}
+          onToggleAdvisorEnabled={(enabled) => {
+            if (!enabled && draft.stage_bindings.advisor) {
+              lastAdvisorBindingRef.current = draft.stage_bindings.advisor;
+            }
+            mutateDraft((prev) =>
+              withAdvisorEnabledToggled(prev, enabled, lastAdvisorBindingRef.current),
+            );
+          }}
+          onSelect={setSelected}
+          onClose={() => setSelected(null)}
+        />
+      </div>
+
+      <WorkflowNewTemplateModal
+        open={newTplOpen}
+        templates={draft.templates}
+        name={newTplName}
+        desc={newTplDesc}
+        baseId={newTplBaseId}
+        error={newTplError}
+        onOpenChange={setNewTplOpen}
+        onSetName={setNewTplName}
+        onSetDesc={setNewTplDesc}
+        onSetBaseId={setNewTplBaseId}
+        onClearError={() => setNewTplError(null)}
+        onCreate={handleCreateTemplate}
+      />
     </ViewFrame>
   );
 }

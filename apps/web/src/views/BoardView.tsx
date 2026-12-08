@@ -9,6 +9,7 @@ import { ViewFrame } from "../components/ViewFrame";
 import {
   DoneCardDigestRow,
   PERIOD_OPTIONS,
+  formatBoardRef,
   isInPeriod,
   waitingCategoryLabel,
 } from "../components/boardDigest";
@@ -108,30 +109,35 @@ export function BoardView() {
   const waitingTotal = waitingCol.length;
 
   const cols: Array<{
+    key: "waiting" | "active" | "external" | "done";
     name: string;
     hint: string;
     color: string;
     items: BootstrapTask[];
   }> = [
     {
+      key: "waiting",
       name: "等你决定",
       hint: "拍板后自动继续",
       color: "var(--ask)",
       items: waitingCol,
     },
     {
+      key: "active",
       name: "进行中",
       hint: "运行中 · 排队 · 手动暂停",
       color: "var(--ember-2)",
       items: activeCol,
     },
     {
+      key: "external",
       name: "外部等待",
       hint: "上游有回应时唤醒",
       color: "var(--s-intake)",
       items: externalCol,
     },
     {
+      key: "done",
       name: "已完成",
       hint: "已到达交付终点",
       color: "var(--ok)",
@@ -159,7 +165,9 @@ export function BoardView() {
             </span>
             <span className="mono">{children.length} 切片</span>
           </div>
-          <h3 className="card-title">{t.title}</h3>
+          <h3 className="card-title" title={t.title}>
+            {t.title}
+          </h3>
           {t.summary ? <p className="card-desc">{t.summary}</p> : null}
           <div className="card-foot">
             <span>
@@ -212,7 +220,9 @@ export function BoardView() {
               等了 {fmtRelativeSince(waitAnchorIso)}
             </span>
           </div>
-          <h3 className="card-title">{t.title}</h3>
+          <h3 className="card-title" title={t.title}>
+            {t.title}
+          </h3>
           <div className="ask-box">
             {dispatchDiag.kind === "needs_config" ? (
               <>
@@ -354,10 +364,12 @@ export function BoardView() {
             </span>
             <span className="mono">{t.id}</span>
           </div>
-          <h3 className="card-title">{t.title}</h3>
+          <h3 className="card-title" title={t.title}>
+            {t.title}
+          </h3>
           {t.summary ? <p className="card-desc">{t.summary}</p> : null}
           {t.stall_silent_sec !== undefined ? (
-            <div style={{ marginBottom: "6px" }}>
+            <div className="board-stall-row">
               <span className="chip chip-warn">停滞告警 · {t.stall_silent_sec}s</span>
             </div>
           ) : null}
@@ -403,18 +415,15 @@ export function BoardView() {
               </span>
               {t.parent_id ? <span className="mono">· {t.parent_id}</span> : null}
             </span>
-            <span className="chip chip-paused" style={{ height: "20px" }}>
-              已暂停
-            </span>
+            <span className="chip chip-paused board-paused-chip">已暂停</span>
           </div>
-          <h3 className="card-title">{t.title}</h3>
+          <h3 className="card-title" title={t.title}>
+            {t.title}
+          </h3>
           {t.summary ? <p className="card-desc">{t.summary}</p> : null}
           <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
-          <div
-            className="card-actions"
-            style={{ justifyContent: "space-between", alignItems: "center" }}
-          >
-            <span className="muted" style={{ fontSize: "12px" }}>
+          <div className="card-actions board-paused-actions">
+            <span className="muted board-paused-hint">
               {t.stage ? `${stMeta.label} · 现场已保留` : "已暂停 · 现场已保留"}
             </span>
             <button
@@ -464,7 +473,9 @@ export function BoardView() {
               排队 · {fmtRelativeSince(t.updated_at || t.created_at)}
             </span>
           </div>
-          <h3 className="card-title">{t.title}</h3>
+          <h3 className="card-title" title={t.title}>
+            {t.title}
+          </h3>
           {t.summary ? <p className="card-desc">{t.summary}</p> : null}
           <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
           <div className="card-foot">
@@ -487,7 +498,9 @@ export function BoardView() {
             </span>
             <span className="wait-badge">{fmtRelativeSince(t.updated_at)}</span>
           </div>
-          <h3 className="card-title">{t.title}</h3>
+          <h3 className="card-title" title={t.title}>
+            {t.title}
+          </h3>
           <p className="card-desc">{t.summary ?? "等待外部回应"}</p>
           <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
           <div className="card-foot">
@@ -501,14 +514,17 @@ export function BoardView() {
     const taskCost = computeTaskCostUsd(t, pricing);
     return (
       <article key={t.id} className="card card-done" onClick={() => store.openTask(t.id)}>
-        <h3 className="card-title">{t.title}</h3>
+        <h3 className="card-title" title={t.title}>
+          {t.title}
+        </h3>
         <DoneCardDigestRow digest={t.done_digest} />
         <div className="card-foot">
           <span className="mono" title={t.delivered_ref ?? undefined}>
-            {t.delivered_ref ??
-              (t.tokens.total_tokens > 0
+            {t.delivered_ref
+              ? formatBoardRef(t.delivered_ref)
+              : t.tokens.total_tokens > 0
                 ? `${fmtTokens(t.tokens.total_tokens)} · ${fmtUsd(taskCost)}`
-                : t.id)}
+                : t.id}
           </span>
           <span>{fmtDateShort(t.updated_at)}</span>
         </div>
@@ -544,9 +560,8 @@ export function BoardView() {
       right={
         <>
           <KilnSelect
-            className="select"
+            className="select board-priority-select"
             ariaLabel="筛选优先级"
-            style={{ width: "120px", height: "30px" }}
             value={priorityFilter}
             options={[
               { value: "all", label: "全部优先级" },
@@ -659,7 +674,12 @@ export function BoardView() {
           ) : null}
           <div className="board">
             {cols.map((col) => (
-              <section key={col.name} className="col">
+              <section
+                key={col.key}
+                className="col"
+                data-col-status={col.key}
+                data-col-has-items={col.items.length > 0 ? "true" : "false"}
+              >
                 <div className="col-head">
                   <div className="col-name">
                     <span className="dot" style={{ background: col.color }} />

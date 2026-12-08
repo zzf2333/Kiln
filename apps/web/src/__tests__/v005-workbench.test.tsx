@@ -509,11 +509,6 @@ describe("Slice 6a: WorkflowView, Providers, Space Pin/Scripts, Usage V2, Status
       fireEvent.click(option);
     };
 
-    const primaryVals = await readComboboxValues("主订阅 Provider");
-    const fbVals = await readComboboxValues("备选 Provider");
-    expect(primaryVals).not.toContain("gemini");
-    expect(fbVals).not.toContain("gemini");
-
     // Hetero review collides initially (implement & review both codex/gpt-5.4 with no fallback on review)
     expect(screen.getByText("审查与实施撞模型")).toBeTruthy();
 
@@ -530,9 +525,13 @@ describe("Slice 6a: WorkflowView, Providers, Space Pin/Scripts, Usage V2, Status
       expect(modelCombo.textContent).toContain("claude-opus-4-6");
     });
 
-    // Select review node and verify heterogeneous toggle + add Agy fallback -> resolves collision
+    // Select review node: excludes gemini, hetero toggle & fallback
     const reviewerBtn = container.querySelector('[data-wf-node="review"]')!;
     fireEvent.click(reviewerBtn);
+    const primaryVals = await readComboboxValues("主订阅 Provider");
+    const fbVals = await readComboboxValues("备选 Provider");
+    expect(primaryVals).not.toContain("gemini");
+    expect(fbVals).not.toContain("gemini");
     expect(screen.getByLabelText("审查避开实施所用模型")).toBeTruthy();
 
     await selectComboboxValue("备选 Provider", "agy");
