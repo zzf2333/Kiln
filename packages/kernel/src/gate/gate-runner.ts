@@ -131,7 +131,15 @@ function writeAndReturnFailedSchemaGate(
   schemaErrors: string[],
 ): RunVerificationGateResult {
   const sanitizedErrors = schemaErrors
-    .map((err) => err.replace(/\s+at\s+\S*[\\/]tasks[\\/][^\\/\s]+[\\/]runs[\\/]\S+/g, "").trim())
+    .map((err) =>
+      err
+        .replace(/\s+at\s+[^\r\n]*?[\\/]tasks[\\/][^\\/\r\n]+[\\/]runs[\\/][^\r\n]*/g, "")
+        .replace(
+          /[^\r\n]*?[\\/]tasks[\\/][^\\/\r\n]+[\\/]runs[\\/][^\r\n]*/g,
+          "[run-path-redacted]",
+        )
+        .trim(),
+    )
     .filter((err) => err.length > 0)
     .slice(0, 16)
     .map((err) => err.slice(0, 400));

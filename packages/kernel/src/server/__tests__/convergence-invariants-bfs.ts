@@ -12,10 +12,16 @@ import {
   evaluateVerifierFailureOutcome,
   evaluateWorkerStageOutcome,
   handleExecutionFailure,
+  isLifetimeImplementLimitExceeded,
+  isRawTokenLimitExceeded,
   type StageCounters,
 } from "../../state/index.js";
 import type { KilnStore } from "../../store/index.js";
 import { buildGateFailureDeltaSummary } from "../accept-guidance.js";
+import {
+  buildPreDispatchConvergenceGuardDecision,
+  evaluateStreamingUsageGuard,
+} from "../convergence-guards.js";
 import { resolveWorkerDropboxReceiptPath, syncWorkerDropboxReceipt } from "../receipt-dropbox.js";
 import {
   makeConvergenceCard,
@@ -260,17 +266,15 @@ export function runConvergenceInvariantBfs(
       const nextTurns = s.runTurns + 1;
       const nextRaw = s.rawTokens + 100_000;
       const nextEff = s.effTokens + 2_000;
-      const streamHitRaw = !cfg.mutateInv3ExcludeCacheInStream && nextRaw >= maxRaw;
-      const streamHitTurns = !cfg.mutateInv3ExcludeCacheInStream && nextTurns > maxTurns;
-      if (streamHitRaw || streamHitTurns) {
+      const streamGuard = evaluateStreamingUsageGuard({
+        seenUsageTurns: cfg.mutateInv3ExcludeCacheInStream ? 1 : nextTurns,
+        taskRawTokens: cfg.mutateInv3ExcludeCacheInStream ? nextEff : nextRaw,
+        limits: bfsCard.limits,
+      });
+      if (streamGuard.tripped && streamGuard.detail) {
         const failDec = handleExecutionFailure({
           stage: "implement",
-          failure: {
-            kind: "runtime_error",
-            message: streamHitTurns
-              ? "run_turns_exceeded: limit"
-              : "max_raw_tokens_exceeded: limit",
-          },
+          failure: { kind: "runtime_error", message: streamGuard.detail },
           counters: { ...counters, totalTokens: nextEff, totalRawTokens: nextRaw } as StageCounters,
           limits: bfsCard.limits,
           triageAttempted: true,
@@ -339,10 +343,18 @@ export function runConvergenceInvariantBfs(
         smQueue.push({ ...s, status: "waiting" });
       }
     } else if (s.status === "waiting" && s.resumes < 4) {
+      const preDispatchCounters: StageCounters = {
+        stageRetries: 0,
+        reviewRounds: 0,
+        acceptRounds: 0,
+        advisorCalls: 0,
+        totalTokens: s.effTokens,
+        totalRawTokens: cfg.mutateInv3ExcludeCacheInStream ? s.effTokens : s.rawTokens,
+        totalImplementRounds: cfg.mutateInv4ResetLifetimeOnResume ? 0 : s.lifetimeImpl,
+      };
       const preDispatchBlocked =
-        !cfg.mutateInv4ResetLifetimeOnResume &&
-        (s.lifetimeImpl >= maxTotalImpl ||
-          (!cfg.mutateInv3ExcludeCacheInStream && s.rawTokens >= maxRaw));
+        isLifetimeImplementLimitExceeded(preDispatchCounters, bfsCard.limits) ||
+        isRawTokenLimitExceeded(preDispatchCounters, bfsCard.limits);
       if (!preDispatchBlocked) {
         smQueue.push({
           ...s,
@@ -356,6 +368,47 @@ export function runConvergenceInvariantBfs(
         });
       }
     }
+  }
+
+  // Verify real store-backed buildPreDispatchConvergenceGuardDecision on lifetime & raw ceilings
+  const preTaskId = "t-bfs-predispatch";
+  if (!store.getTaskIndex(preTaskId)) {
+    store.createTask(
+      makeConvergenceCard(preTaskId, {
+        limits: { max_total_implement_rounds: 1, max_raw_tokens: maxRaw },
+      }),
+      "# Pre-dispatch BFS check",
+    );
+    store.persistRunBeforeDispatch(
+      RunMetaSchema.parse({
+        schema_version: 1,
+        run_id: "run-bfs-pre-1",
+        task_id: preTaskId,
+        stage: "implement",
+        round: 1,
+        role: "worker",
+        contract_version: 1,
+        backend_id: "mock",
+        agent: "pi",
+        model: "mock",
+        session_ref: { backendId: "mock", sessionId: "s" },
+        started_at: new Date().toISOString(),
+      }),
+      "001-implement",
+      "# H\n",
+    );
+  }
+  const preDecision = buildPreDispatchConvergenceGuardDecision({
+    store,
+    taskId: preTaskId,
+    card: store.readTaskCard(preTaskId),
+    stage: "implement",
+  });
+  if (
+    !cfg.mutateInv4ResetLifetimeOnResume &&
+    preDecision?.reason !== "max_total_implement_rounds_exceeded"
+  ) {
+    violations.push("INV-4 violated: buildPreDispatchConvergenceGuardDecision missed lifetime cap");
   }
 
   const breaker = checkCircuitBreaker(

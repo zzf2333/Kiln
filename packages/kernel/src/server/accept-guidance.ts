@@ -26,6 +26,7 @@ import {
   resolveEffectiveEvidencePolicy,
 } from "./accept-evidence.js";
 import { readOptionalText } from "./pending-decisions.js";
+import { sanitizeSchemaErrorLine } from "./convergence-guards.js";
 
 /**
  * Resolves the verifier entry mode and evidence policy for HANDOFF guidance.
@@ -349,7 +350,7 @@ export function buildGateFailureDeltaSummary(input: {
   ];
   if (!gate.schema_ok) {
     const schemaErrors = (gate.schema_errors ?? [])
-      .map((err) => err.replace(/\s+at\s+\S*[\\/]tasks[\\/][^\\/\s]+[\\/]runs[\\/]\S+/g, "").trim())
+      .map(sanitizeSchemaErrorLine)
       .filter((err) => err.length > 0);
     if (schemaErrors.length > 0) {
       lines.push("- 回执格式校验失败明细（门禁提前短路，尚未执行 scope/accept_cmd）:");

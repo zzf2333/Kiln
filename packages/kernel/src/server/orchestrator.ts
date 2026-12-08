@@ -148,6 +148,7 @@ import {
   buildPreDispatchConvergenceGuardDecision,
   computeTaskStageCounters,
   evaluateStreamingUsageGuard,
+  formatGatePassedTokenCapQuestion,
   isConvergenceLimitReason,
 } from "./convergence-guards.js";
 import type { CaffeinateController } from "./caffeinate.js";
@@ -7586,7 +7587,7 @@ export class KilnOrchestrator {
       (latestCard.workspace_mode === "git_worktree" || latestCard.workspace_mode === "scratch_dir");
 
     const gateDecisionQuestion = gatePassedTokenCap
-      ? `任务 "${latestCard.title}" 实施与确定性门禁已通过，但触及单卡 Token 软上限 (max_tokens_exceeded)，请确认是否继续推进下一阶段。`
+      ? formatGatePassedTokenCapQuestion(latestCard.title, stageDecision.reason)
       : hasOutOfScopeWaiting
         ? [
             `任务 "${latestCard.title}" 因工作区存在范围外改动/残留文件（${gateResult.report.out_of_scope_paths.join("、")}，允许范围：${latestCard.contract.scope.join(", ")}）被 0-Token 范围门禁连续拦截。`,

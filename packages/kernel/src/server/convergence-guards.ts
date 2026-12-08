@@ -100,6 +100,25 @@ export function countLifetimeImplementRuns(
   return count;
 }
 
+export const AUTO_BUMP_STEP_TOKENS = 250_000;
+export const MAX_AUTO_BUMPED_TOKENS = 10_000_000;
+export const MAX_AUTO_BUMPED_RAW_TOKENS = 100_000_000;
+export const MAX_LIFETIME_IMPLEMENT_ROUNDS_CAP = 30;
+
+export function sanitizeSchemaErrorLine(err: string): string {
+  return err
+    .replace(/\s+at\s+[^\r\n]*?[\\/]tasks[\\/][^\\/\r\n]+[\\/]runs[\\/][^\r\n]*/g, "")
+    .replace(/[^\r\n]*?[\\/]tasks[\\/][^\\/\r\n]+[\\/]runs[\\/][^\r\n]*/g, "[run-path-redacted]")
+    .trim();
+}
+
+export function formatGatePassedTokenCapQuestion(title: string, reason: string): string {
+  if (reason === "max_raw_tokens_exceeded") {
+    return `任务 "${title}" 实施与确定性门禁已通过，但触及单卡原始 Token 安全上限 (${reason})，请确认是否追加上限并继续推进下一阶段。`;
+  }
+  return `任务 "${title}" 实施与确定性门禁已通过，但触及单卡 Token 软上限 (${reason})，请确认是否继续推进下一阶段。`;
+}
+
 export function buildConvergenceLimitPendingDecision(params: {
   taskId: string;
   card: TaskCard;
@@ -116,7 +135,9 @@ export function buildConvergenceLimitPendingDecision(params: {
   if (reason === "max_total_implement_rounds_exceeded") {
     const used = params.lifetimeImplementRounds ?? 0;
     const limit = card.limits.max_total_implement_rounds ?? DEFAULT_MAX_TOTAL_IMPLEMENT_ROUNDS;
-    const nextCap = Math.min(30, Math.max(limit, used) + 2);
+    const currentFloor = Math.max(limit, used);
+    const nextCap = Math.min(MAX_LIFETIME_IMPLEMENT_ROUNDS_CAP, currentFloor + 2);
+    const canExtend = nextCap > currentFloor;
     return PendingDecisionSchema.parse({
       id: `dec-${randomUUID().slice(0, 8)}`,
       task_id: taskId,
@@ -124,15 +145,21 @@ export function buildConvergenceLimitPendingDecision(params: {
       contract_version: card.contract_version,
       reason,
       category: "budget_exceeded",
-      question: `任务 "${card.title}" 触发全局实施轮次安全上限 (${reason})：当前契约生命周期累计实施 ${used} 轮 >= 上限 ${limit} 轮（常规 resume 不会重置此全局安全上限）。请选择显式追加轮次或取消任务：`,
+      question: canExtend
+        ? `任务 "${card.title}" 触发全局实施轮次安全上限 (${reason})：当前契约生命周期累计实施 ${used} 轮 >= 上限 ${limit} 轮（常规 resume 不会重置此全局安全上限）。请选择显式追加轮次或取消任务：`
+        : `任务 "${card.title}" 已达全局实施轮次硬上限 (${reason}：累计 ${used} 轮 >= 硬上限 ${MAX_LIFETIME_IMPLEMENT_ROUNDS_CAP} 轮)，无法继续自动追加，请拆卡或取消任务：`,
       options: [
-        {
-          id: "opt-extend-implement-rounds",
-          label: `显式追加 2 轮实施上限（至 ${nextCap} 轮）并继续`,
-          action: "resume",
-          target_stage: "implement",
-          recommended: false,
-        },
+        ...(canExtend
+          ? [
+              {
+                id: "opt-extend-implement-rounds",
+                label: `显式追加 ${nextCap - currentFloor} 轮实施上限（至 ${nextCap} 轮）并继续`,
+                action: "resume" as const,
+                target_stage: "implement" as const,
+                recommended: false,
+              },
+            ]
+          : []),
         { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
       ],
       created_at: now,
@@ -142,7 +169,10 @@ export function buildConvergenceLimitPendingDecision(params: {
   if (reason === "max_raw_tokens_exceeded") {
     const used = params.totalRawTokens ?? 0;
     const limit = card.limits.max_raw_tokens ?? DEFAULT_MAX_RAW_TOKENS;
+    const currentFloor = Math.max(limit, used);
     const bump = Math.min(5_000_000, Math.max(1_000_000, Math.ceil(limit * 0.25)));
+    const nextRawCap = Math.min(Math.max(limit, MAX_AUTO_BUMPED_RAW_TOKENS), currentFloor + bump);
+    const canRaise = nextRawCap > currentFloor;
     return PendingDecisionSchema.parse({
       id: `dec-${randomUUID().slice(0, 8)}`,
       task_id: taskId,
@@ -150,15 +180,21 @@ export function buildConvergenceLimitPendingDecision(params: {
       contract_version: card.contract_version,
       reason,
       category: "budget_exceeded",
-      question: `任务 "${card.title}" 触发原始 Token 实时熔断 (${reason})：累计原始 Token（含缓存读取）已达 ${used.toLocaleString()} >= 上限 ${limit.toLocaleString()}。请选择显式追加上限或取消任务：`,
+      question: canRaise
+        ? `任务 "${card.title}" 触发原始 Token 实时熔断 (${reason})：累计原始 Token（含缓存读取）已达 ${used.toLocaleString()} >= 上限 ${limit.toLocaleString()}。请选择显式追加上限或取消任务：`
+        : `任务 "${card.title}" 已达原始 Token 硬上限 (${reason}：累计 ${used.toLocaleString()} >= 硬上限 ${Math.max(limit, MAX_AUTO_BUMPED_RAW_TOKENS).toLocaleString()})，无法继续自动追加，请拆卡或取消任务：`,
       options: [
-        {
-          id: "opt-raise-raw-tokens",
-          label: `显式追加原始 Token 上限（+${bump.toLocaleString()}）并继续`,
-          action: "resume",
-          target_stage: stage,
-          recommended: false,
-        },
+        ...(canRaise
+          ? [
+              {
+                id: "opt-raise-raw-tokens",
+                label: `显式追加原始 Token 上限（+${(nextRawCap - currentFloor).toLocaleString()}）并继续`,
+                action: "resume" as const,
+                target_stage: stage,
+                recommended: false,
+              },
+            ]
+          : []),
         { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
       ],
       created_at: now,
@@ -226,11 +262,6 @@ export function buildPreDispatchConvergenceGuardDecision(params: {
   return null;
 }
 
-const AUTO_BUMP_STEP_TOKENS = 250_000;
-const MAX_AUTO_BUMPED_TOKENS = 10_000_000;
-const MAX_AUTO_BUMPED_RAW_TOKENS = 100_000_000;
-const MAX_LIFETIME_IMPLEMENT_ROUNDS_CAP = 30;
-
 /**
  * Applies bounded, explicit limit overrides on human `resume` decisions:
  * - `max_tokens_exceeded`: bounded additive headroom (+250k, hard cap 10M; no exponential 2x doubling).
@@ -247,7 +278,9 @@ export function applyConvergenceLimitOverrideOnResume(params: {
   if (selectedOption.action !== "resume") return;
 
   const isTokenLimitExceeded =
-    pending.reason === "max_tokens_exceeded" || pending.question.includes("max_tokens_exceeded");
+    pending.reason === "max_tokens_exceeded" ||
+    (pending.reason !== "max_raw_tokens_exceeded" &&
+      pending.question.includes("max_tokens_exceeded"));
   if (isTokenLimitExceeded) {
     const card = store.readTaskCard(taskId);
     const totals = store.getTaskTotalTokens(taskId);
