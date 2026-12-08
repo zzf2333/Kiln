@@ -2303,6 +2303,9 @@ async function handleProbeCheck(
     ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
   };
 
+  const clientTimeoutMs =
+    timeoutMs !== undefined ? (fast ? timeoutMs : timeoutMs * 2) + 15_000 : fast ? 60_000 : 180_000;
+
   let res: Response;
   try {
     res = await fetchWithTimeout(
@@ -2313,11 +2316,12 @@ async function handleProbeCheck(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
       },
-      Math.max((timeoutMs ?? 60_000) + 15_000, 75_000),
+      clientTimeoutMs,
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    io.err(`Failed to run probe-check via ${baseUrl}: ${msg}`);
+    io.err(
+      `Failed to run probe-check via ${baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return { exitCode: 1, stdout: io.getStdout(), stderr: io.getStderr() };
   }
 
@@ -2348,48 +2352,35 @@ async function handleProbeCheck(
   if (parsed.values.json) {
     io.out(JSON.stringify(body, null, 2));
   } else {
+    const mode = body.fast ? "fast" : "full";
+    const printFail = (failingLines: readonly string[], outputTail: string): void => {
+      const lines = failingLines.length > 0 ? failingLines : outputTail ? [outputTail] : [];
+      for (const line of lines) io.out(`  ${line}`);
+    };
     if (body.accept_cmd) {
-      const tag = body.accept_cmd.passed ? "PASS" : "FAIL";
       io.out(
-        `[${tag}] accept_cmd (exit=${body.accept_cmd.exit_code}, ${body.accept_cmd.duration_ms}ms)`,
+        `[${body.accept_cmd.passed ? "PASS" : "FAIL"}] accept_cmd (exit=${body.accept_cmd.exit_code}, ${body.accept_cmd.duration_ms}ms)`,
       );
       if (!body.accept_cmd.passed) {
-        const lines =
-          body.accept_cmd.failing_lines.length > 0
-            ? body.accept_cmd.failing_lines
-            : body.accept_cmd.output_tail
-              ? [body.accept_cmd.output_tail]
-              : [];
-        for (const line of lines) {
-          io.out(`  ${line}`);
-        }
+        printFail(body.accept_cmd.failing_lines, body.accept_cmd.output_tail);
       }
     }
 
     if (body.results.length === 0) {
       io.out(
-        `[${body.ok ? "PASS" : "FAIL"}] No frozen probes registered for ${taskId} (mode=${body.fast ? "fast" : "full"})`,
+        `[${body.ok ? "PASS" : "FAIL"}] No frozen probes registered for ${taskId} (mode=${mode})`,
       );
     } else {
       for (const item of body.results) {
-        const tag = item.passed ? "PASS" : "FAIL";
-        io.out(`[${tag}] ${item.id} ${item.name} (exit=${item.exit_code}, ${item.duration_ms}ms)`);
-        if (!item.passed) {
-          const lines =
-            item.failing_lines.length > 0
-              ? item.failing_lines
-              : item.output_tail
-                ? [item.output_tail]
-                : [];
-          for (const line of lines) {
-            io.out(`  ${line}`);
-          }
-        }
+        io.out(
+          `[${item.passed ? "PASS" : "FAIL"}] ${item.id} ${item.name} (exit=${item.exit_code}, ${item.duration_ms}ms)`,
+        );
+        if (!item.passed) printFail(item.failing_lines, item.output_tail);
       }
     }
 
     io.out(
-      `Summary: [${body.ok ? "PASS" : "FAIL"}] ${body.passed_probes}/${body.total_probes} probes passed (mode=${body.fast ? "fast" : "full"})`,
+      `Summary: [${body.ok ? "PASS" : "FAIL"}] ${body.passed_probes}/${body.total_probes} probes passed (mode=${mode})`,
     );
   }
 

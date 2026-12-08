@@ -336,7 +336,7 @@ export async function runFrozenAcceptProbesDetailed(
       probesOk: false,
       integrityOk: false,
       results: manifest.entries.map((entry) =>
-        failIntegrity(entry.id, entry.filename, "accept_probes directory missing"),
+        failIntegrity(entry.id, entry.filename, "frozen probe directory missing"),
       ),
     };
   }

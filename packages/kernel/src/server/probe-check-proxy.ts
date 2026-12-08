@@ -21,7 +21,12 @@ const MAX_FAILING_LINE_CHARS = 300;
 const MAX_TRANSFORMED_PROBE_OUTPUT_CHARS = 16_000;
 
 const SOURCE_CODE_LINE_RE =
-  /^(?:#!|import\b|export\b|const\b|let\b|var\b|function\b|async\s+function\b|class\b|if\s*\(|else\b|for\s*\(|while\s*\(|return\b|throw\b|try\s*\{|catch\s*\(|set\s+-[euox]|exec\b)|(?:process\.exit|process\.env|readFileSync|import\.meta|__filename|__dirname|\brequire\s*\(|=>|\bassert\.[a-zA-Z]+|\bconsole\.[a-zA-Z]+\s*\()/;
+  /^(?:#!|import\b|export\b|const\b|let\b|var\b|function\b|async\s+function\b|class\b|if\s*\(|else\b|for\s*\(|while\s*\(|return\b|throw\b|try\s*\{|catch\s*\(|set\s+-[euox]|exec\b|local\b|readonly\b|unset\b|exit\s+\d+|[A-Za-z_][A-Za-z0-9_]*=)|(?:process\.exit|process\.env|readFileSync|import\.meta|__filename|__dirname|\brequire\s*\(|=>|\bassert\.[a-zA-Z]+|\bconsole\.[a-zA-Z]+\s*\()/;
+
+const SHELL_TRACE_LINE_RE = /^\++\s+(.+)$/;
+const SHELL_ASSIGN_VAR_RE = /^(?:export\s+|local\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
+const SHELL_TRACE_CMD_RE =
+  /^(echo|printf|exit|cat|grep|sed|awk|test|\[|set|export|unset|local|readonly|cd|rm|cp|mv|mkdir|node|sh)\b/;
 
 const CARET_LINE_RE = /^\s*\^+\s*$/;
 const ACCEPT_PROBES_URL_RE = /file:\/\/[^\s'")>]*accept_probes(?:[\\/][^\s'")>]*)?/gi;
@@ -195,7 +200,11 @@ function stripNodeErrorSourcePreviews(
   return out.join("\n");
 }
 
-function redactLeakedProbeSource(cleaned: string, sourceContent: string): string {
+function redactLeakedProbeSource(
+  cleaned: string,
+  sourceContent: string,
+  runner?: "node" | "sh",
+): string {
   const normalizedSource = sourceContent.replace(/\r\n/g, "\n").trim();
   let working = cleaned;
   if (normalizedSource.length >= 16 && working.includes(normalizedSource)) {
@@ -212,6 +221,19 @@ function redactLeakedProbeSource(cleaned: string, sourceContent: string): string
   }
 
   const sourceLineSet = new Set(sourceLines);
+  const shellAssignedVars = new Set<string>();
+  const shellCommandVerbs = new Set<string>();
+  for (const line of sourceLines) {
+    const assignMatch = SHELL_ASSIGN_VAR_RE.exec(line);
+    if (assignMatch?.[1]) {
+      shellAssignedVars.add(assignMatch[1]);
+    }
+    const cmdMatch = SHELL_TRACE_CMD_RE.exec(line);
+    if (cmdMatch?.[1]) {
+      shellCommandVerbs.add(cmdMatch[1]);
+    }
+  }
+
   const consecutivePairs = new Set<string>();
   for (let i = 0; i + 1 < sourceLines.length; i += 1) {
     const a = sourceLines[i]!;
@@ -242,21 +264,30 @@ function redactLeakedProbeSource(cleaned: string, sourceContent: string): string
 
   for (let i = 0; i < outputLines.length; i += 1) {
     const trimmed = outputLines[i]!.trim();
-    if (trimmed.length < 8) {
+    if (trimmed.length === 0) {
       continue;
     }
-    if (sourceLineSet.has(trimmed) && SOURCE_CODE_LINE_RE.test(trimmed)) {
+    if (trimmed.length >= 8 && sourceLineSet.has(trimmed) && SOURCE_CODE_LINE_RE.test(trimmed)) {
       redactedIdx.add(i);
       continue;
     }
-    if (trimmed.startsWith("+ ")) {
-      const traceCandidate = trimmed.slice(2).trim();
-      if (
-        traceCandidate.length >= 8 &&
-        sourceLineSet.has(traceCandidate) &&
-        SOURCE_CODE_LINE_RE.test(traceCandidate)
-      ) {
+    const traceMatch = SHELL_TRACE_LINE_RE.exec(trimmed);
+    if (traceMatch?.[1]) {
+      const traceCandidate = traceMatch[1].trim();
+      if (sourceLineSet.has(traceCandidate)) {
         redactedIdx.add(i);
+        continue;
+      }
+      const assignMatch = SHELL_ASSIGN_VAR_RE.exec(traceCandidate);
+      if (assignMatch?.[1] && shellAssignedVars.has(assignMatch[1])) {
+        redactedIdx.add(i);
+        continue;
+      }
+      if (runner === "sh") {
+        const cmdMatch = SHELL_TRACE_CMD_RE.exec(traceCandidate);
+        if (cmdMatch?.[1] && shellCommandVerbs.has(cmdMatch[1])) {
+          redactedIdx.add(i);
+        }
       }
     }
   }
@@ -297,7 +328,7 @@ export function sanitizeProbeOutputForReadOnly(
   const withoutPreview = stripNodeErrorSourcePreviews(rawOutput, locationMarkers);
   const withoutPaths = sanitizePathLeakage(withoutPreview, store, taskId, locationMarkers);
   if (ctx?.sourceContent) {
-    return redactLeakedProbeSource(withoutPaths, ctx.sourceContent);
+    return redactLeakedProbeSource(withoutPaths, ctx.sourceContent, ctx.entry.runner);
   }
   return withoutPaths;
 }

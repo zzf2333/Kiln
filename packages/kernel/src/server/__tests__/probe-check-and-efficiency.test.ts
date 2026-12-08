@@ -259,6 +259,18 @@ describe("runReadOnlyProbeCheck (--fast / --full, integrity, anti-leak)", () => 
           'console.error("[FAIL] rgba png expected colourType=6, actual=2");',
           'throw new Error("assertion mismatch: expected 42 got 0");',
         ].join("\n"),
+        ...(process.platform !== "win32"
+          ? {
+              "trace-leak.sh": [
+                "#!/bin/sh",
+                "set -x",
+                "SECRET_SH_VAR=hidden_token_999",
+                'QUOTED_SH_VAR="quoted secret 888"',
+                'echo "[FAIL] sh check mismatch $0" >&2',
+                "exit 1",
+              ].join("\n"),
+            }
+          : {}),
       });
 
       const res = await runReadOnlyProbeCheck(store, { taskId: card.id, fast: true });
@@ -275,14 +287,29 @@ describe("runReadOnlyProbeCheck (--fast / --full, integrity, anti-leak)", () => 
         secret,
         "readFileSync(process.argv[1]",
         "const SECRET_TOKEN",
+        "SECRET_SH_VAR",
+        "hidden_token_999",
+        "QUOTED_SH_VAR",
+        "quoted secret 888",
       ]) {
         expect(serialized).not.toContain(forbidden);
       }
 
-      const item = res.results[0]!;
-      expect(item.failing_lines.join("\n")).toContain("rgba png expected colourType=6, actual=2");
-      expect(item.failing_lines.join("\n")).toContain("assertion mismatch: expected 42 got 0");
-      expect(item.output_tail).toContain("assertion mismatch: expected 42 got 0");
+      const nodeItem = res.results.find((r) => r.name.startsWith("leak-attempt-"))!;
+      expect(nodeItem.failing_lines.join("\n")).toContain(
+        "rgba png expected colourType=6, actual=2",
+      );
+      expect(nodeItem.failing_lines.join("\n")).toContain("assertion mismatch: expected 42 got 0");
+      expect(nodeItem.output_tail).toContain("assertion mismatch: expected 42 got 0");
+
+      if (process.platform !== "win32") {
+        const shItem = res.results.find((r) => r.name.startsWith("trace-leak-"))!;
+        expect(shItem.passed).toBe(false);
+        expect(shItem.failing_lines.join("\n")).toContain(
+          "[FAIL] sh check mismatch [frozen-probe]",
+        );
+        expect(shItem.output_tail).toContain("[FAIL] sh check mismatch [frozen-probe]");
+      }
     } finally {
       store.close();
     }
@@ -451,92 +478,45 @@ describe("worker-efficiency-policy", () => {
   });
 
   it("evaluateImplementTierEscalation covers all 3 triggers and non-escalation cases", () => {
-    expect(
-      evaluateImplementTierEscalation({
-        currentRoleId: "fast_fix",
-        escalationTarget: "main_dev",
-        failedImplementRounds: 1,
-      }),
-    ).toMatchObject({
-      escalate: true,
-      targetRoleId: "main_dev",
-      reason: expect.stringContaining("failed_implement_rounds"),
-    });
+    const base = { currentRoleId: "fast_fix", escalationTarget: "main_dev" };
+    const triggers: Array<[Parameters<typeof evaluateImplementTierEscalation>[0], string]> = [
+      [{ ...base, failedImplementRounds: 1 }, "failed_implement_rounds"],
+      [{ ...base, failedImplementRounds: 0, estimatedChangedFiles: 16 }, "estimated_changed_files"],
+      [
+        { ...base, failedImplementRounds: 0, lastRunTurns: 80, lastRunBashRatio: 0.85 },
+        "high_bash_turn_churn",
+      ],
+    ];
+    for (const [input, expectedReason] of triggers) {
+      expect(evaluateImplementTierEscalation(input)).toMatchObject({
+        escalate: true,
+        targetRoleId: "main_dev",
+        reason: expect.stringContaining(expectedReason),
+      });
+    }
 
-    expect(
-      evaluateImplementTierEscalation({
-        currentRoleId: "fast_fix",
-        escalationTarget: "main_dev",
-        failedImplementRounds: 0,
-        estimatedChangedFiles: 16,
-      }),
-    ).toMatchObject({
-      escalate: true,
-      targetRoleId: "main_dev",
-      reason: expect.stringContaining("estimated_changed_files"),
-    });
-
-    expect(
-      evaluateImplementTierEscalation({
-        currentRoleId: "fast_fix",
-        escalationTarget: "main_dev",
-        failedImplementRounds: 0,
-        lastRunTurns: 80,
-        lastRunBashRatio: 0.85,
-      }),
-    ).toMatchObject({
-      escalate: true,
-      targetRoleId: "main_dev",
-      reason: expect.stringContaining("high_bash_turn_churn"),
-    });
-
-    expect(
-      evaluateImplementTierEscalation({
-        currentRoleId: "fast_fix",
-        escalationTarget: "main_dev",
+    const nonTriggers: Array<Parameters<typeof evaluateImplementTierEscalation>[0]> = [
+      {
+        ...base,
         failedImplementRounds: 0,
         estimatedChangedFiles: 15,
         lastRunTurns: 79,
         lastRunBashRatio: 0.99,
-      }),
-    ).toEqual({ escalate: false });
-
-    expect(
-      evaluateImplementTierEscalation({
-        currentRoleId: "fast_fix",
-        escalationTarget: "main_dev",
-        failedImplementRounds: 0,
-        lastRunTurns: 100,
-        lastRunBashRatio: 0.84,
-      }),
-    ).toEqual({ escalate: false });
-
-    expect(
-      evaluateImplementTierEscalation({
-        currentRoleId: "fast_fix",
-        escalationTarget: "main_dev",
-        failedImplementRounds: 0,
-        lastRunTurns: 120,
-      }),
-    ).toEqual({ escalate: false });
-
-    expect(
-      evaluateImplementTierEscalation({
+      },
+      { ...base, failedImplementRounds: 0, lastRunTurns: 100, lastRunBashRatio: 0.84 },
+      { ...base, failedImplementRounds: 0, lastRunTurns: 120 },
+      {
         currentRoleId: "main_dev",
         escalationTarget: "main_dev",
         failedImplementRounds: 3,
         estimatedChangedFiles: 50,
         lastRunTurns: 150,
         lastRunBashRatio: 1,
-      }),
-    ).toEqual({ escalate: false });
-
-    expect(
-      evaluateImplementTierEscalation({
-        currentRoleId: "fast_fix",
-        failedImplementRounds: 2,
-        estimatedChangedFiles: 30,
-      }),
-    ).toEqual({ escalate: false });
+      },
+      { currentRoleId: "fast_fix", failedImplementRounds: 2, estimatedChangedFiles: 30 },
+    ];
+    for (const input of nonTriggers) {
+      expect(evaluateImplementTierEscalation(input)).toEqual({ escalate: false });
+    }
   });
 });
