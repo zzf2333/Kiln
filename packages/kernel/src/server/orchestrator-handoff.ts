@@ -24,7 +24,12 @@ import { isReadOnlyRole } from "../backend/index.js";
 import type { KilnStore } from "../store/index.js";
 import { buildVerifierReceiptTemplate, resolveHandoffVerifierPolicy } from "./accept-guidance.js";
 import { parseContextMapHeader } from "./context-map.js";
-import { compactHandoffSection, formatDecisionsForHandoff } from "./handoff-compactor.js";
+import {
+  compactHandoffSection,
+  compactPlanForActiveSlice,
+  compactReworkHandoff,
+  formatDecisionsForHandoff,
+} from "./handoff-compactor.js";
 import { selectActiveLedgerEntriesForHandoff } from "./improvements.js";
 import {
   extractActiveSteerNotes,
@@ -33,8 +38,11 @@ import {
 } from "./orchestrator-steer-notes.js";
 import { readOptionalText } from "./pending-decisions.js";
 import { resolveVerifierPlaybookSection } from "./pickup-context.js";
+import { formatTaskBoardDigestForHandoff, type TaskBoardEntry } from "./task-board.js";
 
 export {
+  compactPlanForActiveSlice,
+  compactReworkHandoff,
   extractActiveSteerNotes,
   extractUnconsumedPostDispatchSteers,
   formatDecisionsForHandoff,
@@ -193,7 +201,7 @@ export function buildReceiptTemplateSection(params: {
         "- `chosen_approach`: 非空字符串",
         "- `decision_kind` / `target_stage`: 可选；`decision_kind` 支持 `plan` | `technical_ambiguity` | `review_deadlock` | `stuck_recovery` | `workflow_replan` | `subtask_split`；`target_stage` 支持 `implement` | `review` | `accept`",
         '- `workflow_patch` (可选，与 `spawn_subtasks` 互斥): 动态重排剩余流程 `{ rationale, replace_remaining_steps }`（严禁删除既有 `accept`/`deliver`）。`replace_remaining_steps` 元素必须严格符合 `WorkflowStep`：`{ kind: "agent", stage: "research", role: "advisor", fresh_context: true, roster_role?: "researcher" | "debugger" }`、`{ kind: "agent", stage: "plan", role: "advisor", fresh_context: true }`、`{ kind: "agent", stage: "implement", role: "worker", fresh_context: false, roster_role?: "main_dev" | "fast_fix" | "frontend_ui" | "doc_writer" }`、`{ kind: "gate", stage: "verify", check: "full" }`、`{ kind: "agent", stage: "review", role: "reviewer", fresh_context: true }`',
-        "- `spawn_subtasks` (可选，与 `workflow_patch` 互斥): 2–12 张并行/有向依赖子卡提案 `[{ temp_id, title, depends_on_temp_ids, roster_role?, include_review, contract: { goal, end, scope, accept_cmd? }, brief_markdown }]`（2–4 张且 scope 属父卡严格子集时自动裂变并行）",
+        "- `spawn_subtasks` (可选，与 `workflow_patch` 互斥): 2–12 张串行/并行有向依赖子卡提案 `[{ temp_id, title, depends_on_temp_ids, roster_role?, include_review, contract: { goal, end, scope, accept_cmd? }, brief_markdown }]`（2–4 张、scope 属父卡子集且仅无依赖并发子卡彼此 scope 互斥时自动裂变；带 `depends_on_temp_ids` 串行依赖的子卡允许 scope 重叠）",
         "- `requires_contract_change` / `requires_scope_expansion` / `requires_human_approval`: 布尔值（默认 `false`；任一为 `true` 将触发内核护栏转交人类批准）",
       ];
       break;
@@ -257,6 +265,11 @@ export interface BuildHandoffParams {
   implementMode?: "normal" | "dry_run_only" | "test_first_lock";
   lockedContractTests?: readonly string[];
   receiptPathOverride?: string;
+  boardEntries?: readonly TaskBoardEntry[];
+  boardMaxChars?: number;
+  boardDiskPath?: string;
+  activeSlice?: string;
+  completedSlices?: readonly string[];
 }
 
 function buildLayer0WorkspaceSafetyNote(card: TaskCard, role: RoleId, stage: StageId): string {
@@ -341,7 +354,7 @@ function buildStageCognitiveDirective(params: {
       ...(reconReuseNote ? [reconReuseNote] : []),
       planGranularityNote,
       `- **关键外部假设零写入探针**：若依赖第三方渲染、协议宽度或运行时 API，定稿 \`PLAN.md\` 前先用 \`node -e\` 实证，严禁改工作区。`,
-      `- **大任务强制拆卡评估**：若预计改动 >= 10 个文件或 >= 3 个正交模块且在 \`contract.scope\` 内，优先拆为 2–4 个独立子卡，在 frontmatter 提交 \`spawn_subtasks\` 让父卡进入总验收屏障（超 4 张或越界需审批；\`host_scoped\` 禁拆）。`,
+      `- **大任务强制拆卡评估（串行/并行切片）**：若预计改动 > 15 个文件或跨 >= 2 个耦合层级（且在 \`contract.scope\` 内，非 \`host_scoped\`），**即使存在严格线性依赖链（\`A → B → C → D\`）也必须拆分为 2–4 张通过 \`depends_on_temp_ids\` 串行衔接的子卡**，将单卡控制在 ~10–15 文件零压缩半径内并在 frontmatter 提交 \`spawn_subtasks\` 让父卡进入总验收屏障。存在传递 \`depends_on_temp_ids\` 顺序的串行子卡**允许 \`contract.scope\` 重叠**；无依赖并发兄弟子卡必须保持 \`contract.scope\` 严格互斥（超 4 张或越界需审批；\`host_scoped\` 禁拆）。`,
       `- 严禁修改源码或暂存文件；仅在不改变核心契约时提交 advisor 回执（\`outcome: resolved\`）；纯技术与架构取舍不得提交 \`need_decision\` 甩锅人工，仅必改目标/扩 scope/人类高危红线时才可置 \`requires_*\` 或提 \`need_decision\`。`,
     ].join("\n");
   }
@@ -351,7 +364,7 @@ function buildStageCognitiveDirective(params: {
       `- 当前正在只读分析目标工作区 ${cwd}、产品方案、历史裁决与触发上下文。`,
       `- 严禁直接修改源码或暂存文件；严禁擅自更改交付目标、扩大 contract.scope 或越过人类红线。`,
       `- **收敛效率纪律**：仅聚焦触发本次阻塞的争议点做定点只读核查，严禁对无关文件或整台宿主机从头全量重扫；裁决正文须精炼可执行，勿复述上下文里已有的长段背景。`,
-      `- 若当前问题源于流程步骤/角色不适配（如缺少前置调研 \`researcher\`/\`debugger\`、缺少 \`plan\`、或需切换实施角色 \`main_dev\`/\`fast_fix\`/\`frontend_ui\`/\`doc_writer\`），可在 \`outcome: resolved\` 中附 \`workflow_patch\` 重排剩余流程；若发现需拆解多模块，可附 \`spawn_subtasks\`（不与 \`workflow_patch\` 同用）。`,
+      `- 若当前问题源于流程步骤/角色不适配（如缺少前置调研 \`researcher\`/\`debugger\`、缺少 \`plan\`、或需切换实施角色 \`main_dev\`/\`fast_fix\`/\`frontend_ui\`/\`doc_writer\`），可在 \`outcome: resolved\` 中附 \`workflow_patch\` 重排剩余流程；若预计改动 > 15 个文件或跨 >= 2 个耦合层级，即使呈严格线性依赖链（\`A → B → C → D\`）也可附 \`spawn_subtasks\` 拆为 2–4 张串行（\`depends_on_temp_ids\`，允许 \`contract.scope\` 重叠）或互斥 scope 并行子卡（单卡 ~10–15 文件零压缩半径，不与 \`workflow_patch\` 同用）。`,
       `- **唯一裁决权与禁甩锅纪律**：严禁因常规技术选型、实现细节、测试修复或命令报错向人工提交 \`outcome: need_decision\`；在已有目标与 scope 内必须独立拍板唯一方案并提交 \`outcome: resolved\`（可用 \`target_stage: "implement" | "review" | "accept"\` 指定回流阶段）。仅确认必须改需求目标（\`requires_contract_change: true\`）、扩 \`scope\`（\`requires_scope_expansion: true\`）或触发宿主/外部不可逆红线（\`requires_human_approval: true\`）时才转交本人拍板。`,
     ].join("\n");
   }
@@ -417,6 +430,8 @@ function buildStageCognitiveDirective(params: {
     `### 阶段认知与自由度模式：严格收敛执行（implement）`,
     `- 请严格遵循定稿方案与交付契约做最小完整落地，严禁越过 \`contract.scope\` 或自行扩大需求边界；若触发 \`Re-plan if\` 条件，请通过 \`outcome: need_decision\`（\`category: "workflow_replan"\`）唤醒 \`advisor\`。${lockedTestsNote}`,
     `- **多步/多 Wave 增量自检与隔离**：若 \`PLAN.md\` 含多阶段或改 >=3 文件，每步先做局部检查再推进；严禁访问工作区外 \`tasks/.../runs/\` 目录，改代码优先用宿主原生工具。`,
+    `- **工具与上下文卫生**：读改源码优先使用原生 \`read\`/\`edit\` 并指定行号区间，严禁用 \`bash cat\` 全量倾倒大文件导致上下文膨胀。`,
+    `- **临时脚本防挂起纪律**：任何临时 Node/TSX 验证脚本必须显式调用 \`unmount()\` / \`process.exit(0)\` 并在显式超时命令（如 \`timeout\`）下运行，防止活跃定时器卡死回合。`,
   ].join("\n");
 }
 
@@ -449,6 +464,11 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     implementMode,
     lockedContractTests,
     receiptPathOverride,
+    boardEntries,
+    boardMaxChars,
+    boardDiskPath,
+    activeSlice,
+    completedSlices,
   } = params;
 
   const brief = readOptionalText(store.paths.briefMd(card.id)) ?? "";
@@ -572,9 +592,14 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     }
   }
   if (planDoc && stage !== "accept") {
-    artifactSections.push(
-      `## 技术实施方案 (PLAN.md)\n${compactHandoffSection(planDoc, 24_000, store.paths.planMd(card.id))}`,
-    );
+    const compactedPlan = compactPlanForActiveSlice(planDoc, {
+      maxChars: 24_000,
+      ...(activeSlice !== undefined ? { activeSlice } : {}),
+      ...(completedSlices !== undefined ? { completedSlices } : {}),
+      activeScopePaths: card.contract.scope,
+      diskPath: store.paths.planMd(card.id),
+    });
+    artifactSections.push(`## 技术实施方案 (PLAN.md)\n${compactedPlan}`);
   }
   const contextMapDoc =
     stage !== "accept" ? readOptionalText(store.paths.contextMapMd(card.id)) : null;
@@ -766,6 +791,21 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
         ].join("\n")
       : "";
 
+  const boardDigest =
+    boardEntries && boardEntries.length > 0
+      ? formatTaskBoardDigestForHandoff(boardEntries, {
+          ...(boardMaxChars !== undefined ? { maxChars: boardMaxChars } : {}),
+          ...(boardDiskPath !== undefined ? { diskPath: boardDiskPath } : {}),
+        })
+      : "";
+  const taskBoardSection = boardDigest
+    ? [
+        `## 任务消息板 (#seq)`,
+        `引用早期结论或失败现实时请直接引用 \`#seq\` 编号，勿重复粘贴大段历史正文：`,
+        boardDigest,
+      ].join("\n")
+    : "";
+
   const tailSections = [
     advisorContextSection,
     escalationDeltaSection,
@@ -773,6 +813,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     acceptEnvSection,
     verifierPlaybookSection,
     spaceAcceptScenariosSection,
+    taskBoardSection,
     acceptDeltaSection,
     derivedPickupSection,
     failureDeltaSection,
