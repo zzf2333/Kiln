@@ -56,54 +56,55 @@ describe("Per-task lightweight append-only #seq board (task-board.ts)", () => {
     const taskDir = makeTempDir("kiln-task-board-");
     expect(readTaskBoardEntries(taskDir)).toEqual([]);
 
-    const e1 = appendTaskBoardEntry(taskDir, {
-      at: "2026-12-08T10:00:00.000Z",
-      stage: "plan",
-      role: "advisor",
-      run_id: "r-1",
-      kind: "plan",
-      status: "ok",
-      summary: "拆分 3 个串行切片并锁定 SDF 算法约束",
-      refs: ["PLAN.md#技术取舍"],
-    });
-    const e2 = appendTaskBoardEntry(taskDir, {
-      stage: "implement",
-      role: "worker",
-      run_id: "r-2",
-      kind: "implement",
-      status: "ok",
-      summary: "完成 Slice 1 数据层改动",
-      refs: ["src/model.ts"],
-    });
-    const e3 = appendTaskBoardEntry(taskDir, {
-      stage: "gate",
-      role: "kernel",
-      kind: "gate",
-      status: "ok",
-      summary: "accept_cmd exit 0",
-    });
-    const e4 = appendTaskBoardEntry(taskDir, {
-      stage: "accept",
-      role: "verifier",
-      run_id: "r-4",
-      kind: "accept",
-      status: "fail",
-      summary: "热力图导出高度为 0",
-      refs: ["evidence/heatmap.png", "probe:p-2"],
-      details: ["expected canvas height > 0, got 0", "fallback scale was NaN"],
-    });
+    const seqs = [
+      appendTaskBoardEntry(taskDir, {
+        at: "2026-12-08T10:00:00.000Z",
+        stage: "plan",
+        role: "advisor",
+        run_id: "r-1",
+        kind: "plan",
+        status: "ok",
+        summary: "拆分 3 个串行切片并锁定 SDF 算法约束",
+        refs: ["PLAN.md#技术取舍"],
+      }),
+      appendTaskBoardEntry(taskDir, {
+        stage: "implement",
+        role: "worker",
+        run_id: "r-2",
+        kind: "implement",
+        status: "ok",
+        summary: "完成 Slice 1 数据层改动",
+        refs: ["src/model.ts"],
+      }),
+      appendTaskBoardEntry(taskDir, {
+        stage: "gate",
+        role: "kernel",
+        kind: "gate",
+        status: "ok",
+        summary: "accept_cmd exit 0",
+      }),
+      appendTaskBoardEntry(taskDir, {
+        stage: "accept",
+        role: "verifier",
+        run_id: "r-4",
+        kind: "accept",
+        status: "fail",
+        summary: "热力图导出高度为 0",
+        refs: ["evidence/heatmap.png", "probe:p-2"],
+        details: ["expected canvas height > 0, got 0", "fallback scale was NaN"],
+      }),
+    ].map((e) => e.seq);
 
-    expect([e1.seq, e2.seq, e3.seq, e4.seq]).toEqual([1, 2, 3, 4]);
+    expect(seqs).toEqual([1, 2, 3, 4]);
     expect(fs.existsSync(taskBoardPath(taskDir))).toBe(true);
-
-    expect(readTaskBoardEntries(taskDir).map((e) => e.seq)).toEqual([1, 2, 3, 4]);
-    expect(readTaskBoardEntries(taskDir, { sinceSeq: 0 }).map((e) => e.seq)).toEqual([1, 2, 3, 4]);
-    expect(readTaskBoardEntries(taskDir, { sinceSeq: 2 }).map((e) => e.seq)).toEqual([3, 4]);
-    expect(readTaskBoardEntries(taskDir, { limit: 2 }).map((e) => e.seq)).toEqual([3, 4]);
-    expect(readTaskBoardEntries(taskDir, { sinceSeq: 1, limit: 2 }).map((e) => e.seq)).toEqual([
-      2, 3,
-    ]);
-    expect(readTaskBoardEntries(taskDir, { limit: 0 })).toEqual([]);
+    const readSeqs = (opts?: { sinceSeq?: number; limit?: number }) =>
+      readTaskBoardEntries(taskDir, opts).map((e) => e.seq);
+    expect(readSeqs()).toEqual([1, 2, 3, 4]);
+    expect(readSeqs({ sinceSeq: 0 })).toEqual([1, 2, 3, 4]);
+    expect(readSeqs({ sinceSeq: 2 })).toEqual([3, 4]);
+    expect(readSeqs({ limit: 2 })).toEqual([3, 4]);
+    expect(readSeqs({ sinceSeq: 1, limit: 2 })).toEqual([2, 3]);
+    expect(readSeqs({ limit: 0 })).toEqual([]);
 
     expect(() =>
       appendTaskBoardEntry(taskDir, { stage: "plan", kind: "plan", status: "ok", summary: "  " }),
@@ -117,8 +118,10 @@ describe("Per-task lightweight append-only #seq board (task-board.ts)", () => {
   it("formats crisp #seq digest lines and bounds oversized history to maxChars keeping newest", () => {
     expect(formatTaskBoardDigestForHandoff([])).toBe("");
     const taskDir = makeTempDir("kiln-task-board-fmt-");
+    const add = (input: Parameters<typeof appendTaskBoardEntry>[1]) =>
+      appendTaskBoardEntry(taskDir, input);
     const entries = [
-      appendTaskBoardEntry(taskDir, {
+      add({
         stage: "plan",
         role: "advisor",
         kind: "plan",
@@ -126,22 +129,22 @@ describe("Per-task lightweight append-only #seq board (task-board.ts)", () => {
         summary: "确立串行切片计划",
         refs: ["PLAN.md"],
       }),
-      appendTaskBoardEntry(taskDir, {
+      add({
         stage: "implement",
         role: "worker",
         kind: "implement",
         status: "ok",
         summary: "完成基础层实现",
-        details: ["modified 8 files in src/core"],
+        details: ["modified 8 files"],
       }),
-      appendTaskBoardEntry(taskDir, {
+      add({
         stage: "review",
         role: "reviewer",
         kind: "review",
         status: "ok",
         summary: "无 P0/P1 放行",
       }),
-      appendTaskBoardEntry(taskDir, {
+      add({
         stage: "accept",
         role: "verifier",
         kind: "accept",
@@ -355,6 +358,42 @@ describe("Algorithm-preserving active-slice compaction & orchestrator handoff in
     expect(rework.markdown).toContain("#4 [accept/fail]");
     expect(rework.markdown).toContain("probe:p-dpr");
     expect(rework.markdown).not.toContain("SLICE_1_HISTORICAL_DETAIL");
+
+    // Nested ### 技术取舍 & ### Slice 1/2/3 under ## containers must preserve algorithm + active slice
+    const nested = [
+      "# PLAN",
+      "## 方案概述",
+      "BG_FILLER ".repeat(80),
+      "### 技术取舍",
+      "- 采用 SDF_DISTANCE_ALGO 与 CPU_FALLBACK_RASTERIZER。",
+      "## 实施切片",
+      "### Slice 1 (已完成)",
+      "SLICE_1_DETAIL ".repeat(140),
+      "### Slice 2: Renderer",
+      "- 实现 ACTIVE_SLICE_2_KEY（src/renderer/sdf.ts）。",
+      "### Slice 3: Export",
+      "SLICE_3_DETAIL ".repeat(140),
+      "## Slice 0: Legacy (已完成)",
+      "### 技术取舍（旧）",
+      "STALE_SLICE_0_NOTE ".repeat(60),
+    ].join("\n");
+    const nestedOut = compactPlanForActiveSlice(nested, {
+      activeSlice: "Slice 2",
+      completedSlices: ["Slice 1", "Slice 0"],
+      activeScopePaths: ["src/renderer/**"],
+      maxChars: 1_500,
+      diskPath: "/tmp/nested/PLAN.md",
+    });
+    expect(nestedOut.length).toBeLessThanOrEqual(1_500);
+    expect(nestedOut).toContain("SDF_DISTANCE_ALGO");
+    expect(nestedOut).toContain("ACTIVE_SLICE_2_KEY");
+    expect(nestedOut).not.toContain("SLICE_1_DETAIL");
+    expect(nestedOut).not.toContain("SLICE_3_DETAIL");
+    expect(nestedOut).not.toContain("STALE_SLICE_0_NOTE");
+
+    // Small non-sliced plan within budget must stay verbatim even with "(done)" / "[x]" headings.
+    const smallPlan = "# Plan\n\n## Step 1: Baseline (done)\nKeep note.\n\n## [x] Setup\nDone.";
+    expect(compactPlanForActiveSlice(smallPlan, { maxChars: 24_000 })).toBe(smallPlan);
   });
 
   it("emits serial slicing prompts, worker tool-hygiene bullets, and #seq board in dynamicTail", () => {
