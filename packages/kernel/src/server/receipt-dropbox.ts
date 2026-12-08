@@ -243,19 +243,43 @@ export function resolveWorkerDropboxReceiptPath(store: KilnStore, runId: string)
   return dropboxPath;
 }
 
+function isValidCanonicalWorkerReceipt(
+  raw: string | null,
+  expectedRunId: string,
+  expectedContractVersion?: number,
+): boolean {
+  if (!raw || raw.trim().length === 0) return false;
+  const parsed = parseAndValidateReceipt("worker", raw);
+  if (!parsed.ok) return false;
+  if (parsed.frontmatter.run_id !== expectedRunId) return false;
+  if (
+    expectedContractVersion !== undefined &&
+    parsed.frontmatter.contract_version !== expectedContractVersion
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Atomically archives a receipt written to the non-MCP worker dropbox into the run's
- * canonical `RECEIPT.md` path (preserving direct writes if a test fixture wrote canonical path).
+ * canonical `RECEIPT.md` path. Preserves an already-valid canonical receipt, while
+ * allowing a non-symlink non-empty dropbox submission to repair a stale invalid canonical receipt.
  */
 export function syncWorkerDropboxReceipt(
   store: KilnStore,
   taskId: string,
   runDirName: string,
   runId: string,
+  options?: { contractVersion?: number },
 ): boolean {
   const dropboxPath = buildWorkerDropboxReceiptPath(store, runId);
   const canonicalPath = store.paths.receiptMd(taskId, runDirName);
-  if (fs.existsSync(canonicalPath)) {
+  const canonicalExists = fs.existsSync(canonicalPath);
+  if (
+    canonicalExists &&
+    isValidCanonicalWorkerReceipt(readOptionalText(canonicalPath), runId, options?.contractVersion)
+  ) {
     fs.rmSync(dropboxPath, { force: true });
     return true;
   }
@@ -263,15 +287,18 @@ export function syncWorkerDropboxReceipt(
   try {
     stat = fs.lstatSync(dropboxPath);
   } catch {
-    return false;
+    return canonicalExists;
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     fs.rmSync(dropboxPath, { force: true });
-    return false;
+    return canonicalExists;
   }
   const content = readOptionalText(dropboxPath);
   if (!content || content.trim().length === 0) {
-    return false;
+    if (canonicalExists) {
+      fs.rmSync(dropboxPath, { force: true });
+    }
+    return canonicalExists;
   }
   writeFileAtomic(canonicalPath, content);
   fs.rmSync(dropboxPath, { force: true });

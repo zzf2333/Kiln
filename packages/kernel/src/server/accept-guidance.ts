@@ -347,6 +347,20 @@ export function buildGateFailureDeltaSummary(input: {
     `- 来源 Run: ${runMeta.run_id} (${runMeta.stage} · round ${runMeta.round})`,
     `- schema_ok=${gate.schema_ok}, scope_ok=${gate.scope_ok}, artifacts_ok=${gate.artifacts_ok !== false}, probes_ok=${gate.probes_ok !== false}, invariants_ok=${gate.invariants_ok !== false}, accept_exit_code=${gate.accept_exit_code}`,
   ];
+  if (!gate.schema_ok) {
+    const schemaErrors = (gate.schema_errors ?? [])
+      .map((err) => err.replace(/\s+at\s+\S*[\\/]tasks[\\/][^\\/\s]+[\\/]runs[\\/]\S+/g, "").trim())
+      .filter((err) => err.length > 0);
+    if (schemaErrors.length > 0) {
+      lines.push("- 回执格式校验失败明细（门禁提前短路，尚未执行 scope/accept_cmd）:");
+      for (const err of schemaErrors.slice(0, 12)) {
+        lines.push(`  - ${err}`);
+      }
+    }
+    lines.push(
+      "- 注意：仅回执格式未通过，工作区代码改动可能已完成；请先用 `git status` / `git diff --stat` 核查，补齐缺失字段或必需章节后重提回执，勿无故重写已完成代码。",
+    );
+  }
   if (gate.out_of_scope_paths.length > 0) {
     lines.push(`- 越界文件: ${gate.out_of_scope_paths.join(", ")}`);
     lines.push(

@@ -120,9 +120,10 @@ export async function reconcileOrchestratorOnStart(
 
     const runMeta = matchingRun.meta;
     const hasSyncedDropbox =
-      !matchingRun.hasReceipt &&
       runMeta.role === "worker" &&
-      syncWorkerDropboxReceipt(ctx.store, taskId, matchingRun.dirName, runMeta.run_id);
+      syncWorkerDropboxReceipt(ctx.store, taskId, matchingRun.dirName, runMeta.run_id, {
+        contractVersion: runMeta.contract_version,
+      });
     if (matchingRun.hasReceipt || hasSyncedDropbox) {
       try {
         switch (runMeta.stage) {

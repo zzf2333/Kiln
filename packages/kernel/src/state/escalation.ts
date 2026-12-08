@@ -13,7 +13,30 @@ import {
   type VerifierReceiptFrontmatter,
   type WorkerReceiptFrontmatter,
 } from "@kiln/protocol";
+import {
+  assertNonNegativeFinite,
+  checkCircuitBreaker,
+  detectStreamingBreakerFailureReason,
+  isLifetimeImplementLimitExceeded,
+  isRawTokenLimitExceeded,
+  resolveEffectiveMaxRawTokens,
+  resolveEffectiveMaxTotalImplementRounds,
+  type CircuitBreakerReason,
+  type CircuitBreakerResult,
+  type StageCounters,
+} from "./circuit-breaker.js";
 import { getTaskPipelineStages, nextTaskStageAfter } from "./transitions.js";
+export {
+  checkCircuitBreaker,
+  detectStreamingBreakerFailureReason,
+  isLifetimeImplementLimitExceeded,
+  isRawTokenLimitExceeded,
+  resolveEffectiveMaxRawTokens,
+  resolveEffectiveMaxTotalImplementRounds,
+  type CircuitBreakerReason,
+  type CircuitBreakerResult,
+  type StageCounters,
+};
 export {
   computeGateFailureFingerprint,
   computeReviewerFailureFingerprint,
@@ -76,28 +99,6 @@ export function evaluateAdvisorAuthorityGuard(
   return { allowed: true };
 }
 
-export interface StageCounters {
-  stageRetries: number;
-  reviewRounds: number;
-  acceptRounds?: number;
-  advisorCalls: number;
-  totalTokens: number;
-  totalCostUsd?: number;
-}
-
-export type CircuitBreakerReason =
-  | "retries_per_stage_exceeded"
-  | "review_rounds_exceeded"
-  | "advisor_calls_exceeded"
-  | "max_tokens_exceeded"
-  | "max_cost_usd_exceeded";
-
-export interface CircuitBreakerResult {
-  tripped: boolean;
-  reasons: CircuitBreakerReason[];
-  details: string[];
-}
-
 /**
  * Raised when a role other than `"kernel"` or `"triage"` attempts to invoke `advisor`.
  */
@@ -111,71 +112,6 @@ export class UnauthorizedAdvisorCallError extends Error {
     this.name = "UnauthorizedAdvisorCallError";
     this.caller = caller;
   }
-}
-
-function assertNonNegativeFinite(value: number, label: string): void {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(`${label} must be a non-negative finite number, got: ${value}`);
-  }
-}
-
-/** Evaluates card circuit-breaker thresholds (`retries_per_stage`, `review_rounds`, `advisor_calls`, `max_tokens`). */
-export function checkCircuitBreaker(
-  counters: StageCounters,
-  limits: CardLimits,
-): CircuitBreakerResult {
-  assertNonNegativeFinite(counters.stageRetries, "counters.stageRetries");
-  assertNonNegativeFinite(counters.reviewRounds, "counters.reviewRounds");
-  if (counters.acceptRounds !== undefined) {
-    assertNonNegativeFinite(counters.acceptRounds, "counters.acceptRounds");
-  }
-  assertNonNegativeFinite(counters.advisorCalls, "counters.advisorCalls");
-  assertNonNegativeFinite(counters.totalTokens, "counters.totalTokens");
-  if (counters.totalCostUsd !== undefined) {
-    assertNonNegativeFinite(counters.totalCostUsd, "counters.totalCostUsd");
-  }
-
-  const reasons: CircuitBreakerReason[] = [];
-  const details: string[] = [];
-
-  if (counters.stageRetries >= limits.retries_per_stage) {
-    reasons.push("retries_per_stage_exceeded");
-    details.push(
-      `stageRetries (${counters.stageRetries}) >= retries_per_stage (${limits.retries_per_stage})`,
-    );
-  }
-  if (counters.reviewRounds >= limits.review_rounds) {
-    reasons.push("review_rounds_exceeded");
-    details.push(
-      `reviewRounds (${counters.reviewRounds}) >= review_rounds (${limits.review_rounds})`,
-    );
-  }
-  if (counters.advisorCalls >= limits.advisor_calls) {
-    reasons.push("advisor_calls_exceeded");
-    details.push(
-      `advisorCalls (${counters.advisorCalls}) >= advisor_calls (${limits.advisor_calls})`,
-    );
-  }
-  if (counters.totalTokens >= limits.max_tokens) {
-    reasons.push("max_tokens_exceeded");
-    details.push(`totalTokens (${counters.totalTokens}) >= max_tokens (${limits.max_tokens})`);
-  }
-  if (
-    limits.max_cost_usd !== undefined &&
-    counters.totalCostUsd !== undefined &&
-    counters.totalCostUsd >= limits.max_cost_usd
-  ) {
-    reasons.push("max_cost_usd_exceeded");
-    details.push(
-      `totalCostUsd ($${counters.totalCostUsd.toFixed(4)}) >= max_cost_usd ($${limits.max_cost_usd.toFixed(4)})`,
-    );
-  }
-
-  return {
-    tripped: reasons.length > 0,
-    reasons,
-    details,
-  };
 }
 
 /**
@@ -275,6 +211,43 @@ export function handleExecutionFailure(
       countAsFailure: true,
       incrementRetry: false,
       reason: "max_tokens_exceeded",
+      breaker,
+    };
+  }
+  const streamBreaker =
+    input.failure.kind === "runtime_error"
+      ? detectStreamingBreakerFailureReason(input.failure.message)
+      : null;
+  if (streamBreaker !== null) {
+    return {
+      action: "wait_human",
+      level: "L3",
+      countAsFailure: true,
+      incrementRetry: false,
+      reason: streamBreaker,
+      breaker,
+    };
+  }
+  if (isRawTokenLimitExceeded(input.counters, input.limits)) {
+    return {
+      action: "wait_human",
+      level: "L3",
+      countAsFailure: true,
+      incrementRetry: false,
+      reason: "max_raw_tokens_exceeded",
+      breaker,
+    };
+  }
+  if (
+    input.stage === "implement" &&
+    isLifetimeImplementLimitExceeded(input.counters, input.limits)
+  ) {
+    return {
+      action: "wait_human",
+      level: "L3",
+      countAsFailure: true,
+      incrementRetry: false,
+      reason: "max_total_implement_rounds_exceeded",
       breaker,
     };
   }
@@ -564,6 +537,33 @@ export function evaluateWorkerStageOutcome(
                 })`
               : `gate_accept_cmd_failed (exit=${gateReport.accept_exit_code})`;
 
+    if (isRawTokenLimitExceeded(counters, card.limits)) {
+      return {
+        action: "wait_human",
+        level: "L3",
+        gatePassed: false,
+        ignoredSelfReportedPass,
+        escalateToL2,
+        ...(escalateReason !== undefined ? { escalateReason } : {}),
+        effectiveTrack,
+        reason: "max_raw_tokens_exceeded",
+        breaker,
+      };
+    }
+    if (currentStage === "implement" && isLifetimeImplementLimitExceeded(counters, card.limits)) {
+      return {
+        action: "wait_human",
+        level: "L3",
+        gatePassed: false,
+        ignoredSelfReportedPass,
+        escalateToL2,
+        ...(escalateReason !== undefined ? { escalateReason } : {}),
+        effectiveTrack,
+        reason: "max_total_implement_rounds_exceeded",
+        breaker,
+      };
+    }
+
     const loopPolicy = getWorkflowLoopPolicy(card);
     if (
       loopPolicy !== null &&
@@ -621,6 +621,19 @@ export function evaluateWorkerStageOutcome(
       ...(escalateReason !== undefined ? { escalateReason } : {}),
       effectiveTrack,
       reason: "max_tokens_exceeded",
+      breaker,
+    };
+  }
+  if (isRawTokenLimitExceeded(counters, card.limits)) {
+    return {
+      action: "wait_human",
+      level: "L3",
+      gatePassed: true,
+      ignoredSelfReportedPass: false,
+      escalateToL2,
+      ...(escalateReason !== undefined ? { escalateReason } : {}),
+      effectiveTrack,
+      reason: "max_raw_tokens_exceeded",
       breaker,
     };
   }
@@ -804,6 +817,26 @@ export function evaluateReviewerStageOutcome(
       breaker,
     };
   }
+  if (isRawTokenLimitExceeded(counters, card.limits)) {
+    return {
+      action: "wait_human",
+      level: "L3",
+      passed: false,
+      forgedPassIgnored,
+      reason: "max_raw_tokens_exceeded",
+      breaker,
+    };
+  }
+  if (isLifetimeImplementLimitExceeded(counters, card.limits)) {
+    return {
+      action: "wait_human",
+      level: "L3",
+      passed: false,
+      forgedPassIgnored,
+      reason: "max_total_implement_rounds_exceeded",
+      breaker,
+    };
+  }
 
   const reworkReason = forgedPassIgnored
     ? `reviewer_pass_rejected_due_to_blocking_issues (p0=${receipt.p0}, p1=${receipt.p1})`
@@ -921,6 +954,17 @@ export function evaluateVerifierFailureOutcome(
     counters.totalCostUsd >= card.limits.max_cost_usd
   ) {
     return { action: "wait_human", level: "L3", reason: "max_cost_usd_exceeded", breaker };
+  }
+  if (isRawTokenLimitExceeded(counters, card.limits)) {
+    return { action: "wait_human", level: "L3", reason: "max_raw_tokens_exceeded", breaker };
+  }
+  if (isLifetimeImplementLimitExceeded(counters, card.limits)) {
+    return {
+      action: "wait_human",
+      level: "L3",
+      reason: "max_total_implement_rounds_exceeded",
+      breaker,
+    };
   }
 
   const loopPolicy = getWorkflowLoopPolicy(card);

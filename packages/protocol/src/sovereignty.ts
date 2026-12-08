@@ -58,6 +58,9 @@ const HOST_OR_EXTERNAL_REDLINES: ReadonlySet<string> = new Set([
 const BUDGET_OR_CONFIG_REDLINES: ReadonlySet<string> = new Set([
   "budget_exceeded",
   "max_tokens_exceeded",
+  "max_raw_tokens_exceeded",
+  "run_turns_exceeded",
+  "max_total_implement_rounds_exceeded",
   "max_cost_usd_exceeded",
   "backend_policy",
   "backend_policy_blocked",

@@ -130,11 +130,18 @@ function writeAndReturnFailedSchemaGate(
   checkedAt: string,
   schemaErrors: string[],
 ): RunVerificationGateResult {
+  const sanitizedErrors = schemaErrors
+    .map((err) => err.replace(/\s+at\s+\S*[\\/]tasks[\\/][^\\/\s]+[\\/]runs[\\/]\S+/g, "").trim())
+    .filter((err) => err.length > 0)
+    .slice(0, 16)
+    .map((err) => err.slice(0, 400));
+
   const report = GateReportSchema.parse({
     schema_version: 1,
     run_id: runId,
     contract_version: contractVersion,
     schema_ok: false,
+    ...(sanitizedErrors.length > 0 ? { schema_errors: sanitizedErrors } : {}),
     scope_ok: false,
     artifacts_ok: false,
     out_of_scope_paths: [],

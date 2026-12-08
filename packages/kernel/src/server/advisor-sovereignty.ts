@@ -51,7 +51,9 @@ export function isStageFailureAdvisorEligible(params: {
     return false;
   }
   if (
-    /切换模型底座|write_tool_spin|max_tokens_exceeded|max_cost_usd_exceeded/i.test(params.reason)
+    /切换模型底座|write_tool_spin|max_tokens_exceeded|max_raw_tokens_exceeded|run_turns_exceeded|max_total_implement_rounds_exceeded|max_cost_usd_exceeded/i.test(
+      params.reason,
+    )
   ) {
     return false;
   }

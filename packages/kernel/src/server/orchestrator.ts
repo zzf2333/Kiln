@@ -125,6 +125,7 @@ import {
   getTaskPipelineStages,
   handleExecutionFailure,
   nextTaskStageAfter,
+  resolveEffectiveMaxRawTokens,
   type ContractUpdateInput,
   type StageCounters,
 } from "../state/index.js";
@@ -142,6 +143,13 @@ import {
 } from "../store/index.js";
 import { resolveRunAttachmentInputs } from "./attachments.js";
 import { computeTaskSpentUsd, evaluateDispatchBudget } from "./budget.js";
+import {
+  buildConvergenceLimitPendingDecision,
+  buildPreDispatchConvergenceGuardDecision,
+  computeTaskStageCounters,
+  evaluateStreamingUsageGuard,
+  isConvergenceLimitReason,
+} from "./convergence-guards.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import { captureHostEnvironmentSnapshot } from "./host-snapshot.js";
 import type { RemoteNotifier } from "./remote-notify.js";
@@ -249,7 +257,6 @@ import {
   hasPriorWorkerFailureAdviseInCycle,
   isAdHocVerifierCommandErrorAdvisorEligible,
   isAdvisorTargetStageAllowed,
-  isParallelSiblingInSlice,
   isStageFailureAdvisorEligible,
   resolveAdvisorDefaultTargetStage,
   resolveAdvisorTargetStepIndex,
@@ -3034,6 +3041,17 @@ export class KilnOrchestrator {
       return;
     }
 
+    const convergenceGuard = buildPreDispatchConvergenceGuardDecision({
+      store: this.store,
+      taskId: plan.taskId,
+      card: plan.card,
+      stage: plan.stage,
+    });
+    if (convergenceGuard !== null) {
+      this.transitionTaskToWaiting(plan.taskId, convergenceGuard);
+      return;
+    }
+
     const resolvedDispatchStep = resolveWorkflowStepAt(
       plan.card,
       plan.stepIndex ?? null,
@@ -5021,7 +5039,9 @@ export class KilnOrchestrator {
   ): Promise<void> {
     if (!this.isRunStillCurrent(plan.taskId, runMeta.run_id, plan.contractVersion, true)) {
       if (runMeta.role === "worker") {
-        syncWorkerDropboxReceipt(this.store, plan.taskId, runDirName, runMeta.run_id);
+        syncWorkerDropboxReceipt(this.store, plan.taskId, runDirName, runMeta.run_id, {
+          contractVersion: runMeta.contract_version,
+        });
       }
       const existingLease = this.store.getStageLease(plan.taskId);
       const latestCard = readYamlOptional(this.store.paths.cardYaml(plan.taskId), TaskCardSchema);
@@ -5186,6 +5206,11 @@ export class KilnOrchestrator {
       let confirmedWriteCount = 0;
       let failedWriteStreak = 0;
       let readOnlySpinReason: string | null = null;
+      const seenUsageTurnIds = new Set<string>();
+      const runCardLimits = readYamlOptional(
+        this.store.paths.cardYaml(taskId),
+        TaskCardSchema,
+      )?.limits;
       const isReadOnlyTurn = isReadOnlyRole(runMeta.role);
       const isSpinGuardedTurn = isReadOnlyTurn || runMeta.role === "verifier";
 
@@ -5309,6 +5334,33 @@ export class KilnOrchestrator {
                 event: ev,
               });
 
+              if (ev.kind === "usage") {
+                seenUsageTurnIds.add(ev.turnId);
+                const guardRes = evaluateStreamingUsageGuard({
+                  seenUsageTurns: seenUsageTurnIds.size,
+                  taskRawTokens: this.store.getTaskTotalTokens(taskId).total_tokens,
+                  limits: runCardLimits,
+                });
+                if (guardRes.tripped && guardRes.detail) {
+                  const synthExit: Extract<RunEvent, { kind: "exit" }> = {
+                    kind: "exit",
+                    at: new Date().toISOString(),
+                    reason: "failed",
+                    detail: guardRes.detail,
+                  };
+                  this.store.recordRunEvent(taskId, runDirName, synthExit);
+                  this.sseHub.publish({
+                    type: "run.event",
+                    taskId,
+                    runId: runMeta.run_id,
+                    event: synthExit,
+                  });
+                  exitEvent = synthExit;
+                  await backend.cancel(handle.sessionRef).catch(() => {});
+                  break;
+                }
+              }
+
               if (ev.kind === "file_write") {
                 confirmedWriteCount += 1;
                 failedWriteStreak = 0;
@@ -5429,7 +5481,9 @@ export class KilnOrchestrator {
 
             const receiptKind = resolveReceiptKindForRole(runMeta.role);
             if (runMeta.role === "worker") {
-              syncWorkerDropboxReceipt(this.store, taskId, runDirName, runMeta.run_id);
+              syncWorkerDropboxReceipt(this.store, taskId, runDirName, runMeta.run_id, {
+                contractVersion: runMeta.contract_version,
+              });
             }
             let rawReceipt = readOptionalText(this.store.paths.receiptMd(taskId, runDirName));
             if (rawReceipt === null) {
@@ -5958,7 +6012,9 @@ export class KilnOrchestrator {
     { ok: true; rawReceipt: string } | { ok: false; reason: "missing" | "lease_expired" }
   > {
     if (runMeta.role === "worker") {
-      syncWorkerDropboxReceipt(this.store, taskId, runDirName, runMeta.run_id);
+      syncWorkerDropboxReceipt(this.store, taskId, runDirName, runMeta.run_id, {
+        contractVersion: runMeta.contract_version,
+      });
     }
     const receiptPath = this.store.paths.receiptMd(taskId, runDirName);
     let rawReceipt = readOptionalText(receiptPath);
@@ -6268,6 +6324,16 @@ export class KilnOrchestrator {
     );
   }
 
+  private listLifetimeContractRuns(
+    taskId: string,
+    card: TaskCard,
+  ): Array<ScannedRunDir & { meta: RunMeta }> {
+    return this.listTaskRunDirs(taskId).filter(
+      (r): r is ScannedRunDir & { meta: RunMeta } =>
+        r.meta !== null && !r.rateLimited && r.meta.contract_version === card.contract_version,
+    );
+  }
+
   private getLatestWorkflowResetIso(taskId: string, card: TaskCard): string {
     let resetIso = card.created_at;
     for (const ev of this.store.readStateEvents(taskId)) {
@@ -6341,6 +6407,7 @@ export class KilnOrchestrator {
     return (
       counters.advisorCalls < card.limits.advisor_calls &&
       counters.totalTokens < card.limits.max_tokens &&
+      (counters.totalRawTokens ?? 0) < resolveEffectiveMaxRawTokens(card.limits) &&
       (card.limits.max_cost_usd === undefined ||
         (counters.totalCostUsd ?? 0) < card.limits.max_cost_usd)
     );
@@ -6490,97 +6557,16 @@ export class KilnOrchestrator {
     currentStage: StageId,
     currentRunId: string,
   ): { counters: StageCounters; triageAttempted: boolean } {
-    const windowRuns = this.listCurrentWindowRuns(taskId, card);
-    const segmentRuns = this.listCurrentSegmentRuns(taskId, card);
-
-    let advisorCalls = 0;
-    for (const r of windowRuns) {
-      if (r.meta.stage === "advise") {
-        advisorCalls += 1;
-      }
-    }
-
-    const currentIdx = segmentRuns.findIndex((r) => r.meta.run_id === currentRunId);
-    const slice = currentIdx >= 0 ? segmentRuns.slice(0, currentIdx + 1) : segmentRuns;
-    const currentStepIndex = currentIdx >= 0 ? segmentRuns[currentIdx]!.meta.step_index : undefined;
-
-    let lastImplIdx = -1;
-    for (let i = slice.length - 1; i >= 0; i--) {
-      if (slice[i]!.meta.stage === "implement") {
-        lastImplIdx = i;
-        break;
-      }
-    }
-
-    let reviewRounds = 0;
-    let inReviewCycle = false;
-    let acceptRounds = 0;
-    let inAcceptCycle = false;
-    const priorBound = lastImplIdx >= 0 ? lastImplIdx : 0;
-    for (let idx = 0; idx < priorBound; idx++) {
-      const r = slice[idx]!;
-      if (r.meta.stage === "implement") {
-        inReviewCycle = false;
-        inAcceptCycle = false;
-        continue;
-      }
-      if (r.meta.run_id === currentRunId || !r.hasReceipt) continue;
-      if (r.meta.stage === "review" && !inReviewCycle) {
-        reviewRounds += 1;
-        inReviewCycle = true;
-      } else if (r.meta.stage === "accept" && !inAcceptCycle) {
-        acceptRounds += 1;
-        inAcceptCycle = true;
-      }
-    }
-
-    let sameStageStreak = 0;
-    for (let i = slice.length - 1; i >= 0; i--) {
-      const item = slice[i]!;
-      const sameStep =
-        currentStepIndex === undefined ||
-        item.meta.step_index === undefined ||
-        item.meta.step_index === currentStepIndex;
-      if (item.meta.stage === currentStage && sameStep) {
-        sameStageStreak += 1;
-      } else if (isParallelSiblingInSlice(slice, i, currentStage)) {
-        continue;
-      } else {
-        break;
-      }
-    }
-    const stageRetries = Math.max(0, sameStageStreak - 1);
-
-    const loopStages = new Set<StageId>(["implement", "verify", "accept", "review", "advise"]);
-    const inExecutionLoop = loopStages.has(currentStage);
-    let triageAttempted = false;
-    for (let i = slice.length - 1; i >= 0; i--) {
-      const s = slice[i]!.meta.stage;
-      if (s === "triage") {
-        triageAttempted = true;
-        break;
-      }
-      if (inExecutionLoop ? !loopStages.has(s) : s !== currentStage && s !== "advise") {
-        break;
-      }
-    }
-
-    const taskTotals = this.store.getTaskTotalTokens(taskId);
-    const totalTokens =
-      Math.max(0, taskTotals.input_tokens - taskTotals.cached_input_tokens) +
-      taskTotals.output_tokens;
-    const totalCostUsd = computeTaskSpentUsd(this.store, taskId);
-    return {
-      counters: {
-        stageRetries,
-        reviewRounds,
-        acceptRounds,
-        advisorCalls,
-        totalTokens,
-        totalCostUsd,
-      },
-      triageAttempted,
-    };
+    return computeTaskStageCounters({
+      store: this.store,
+      taskId,
+      card,
+      currentStage,
+      currentRunId,
+      windowRuns: this.listCurrentWindowRuns(taskId, card),
+      segmentRuns: this.listCurrentSegmentRuns(taskId, card),
+      lifetimeRuns: this.listLifetimeContractRuns(taskId, card),
+    });
   }
 
   private async advanceToNextStage(
@@ -6844,6 +6830,24 @@ export class KilnOrchestrator {
         }),
       );
       await this.advanceToNextStage(taskId, "advise", guard);
+      return;
+    }
+
+    if (isConvergenceLimitReason(decision.reason)) {
+      this.transitionTaskToWaiting(
+        taskId,
+        buildConvergenceLimitPendingDecision({
+          taskId,
+          card,
+          stage,
+          reason: decision.reason,
+          runId: runMeta.run_id,
+          totalRawTokens: counters.totalRawTokens,
+          lifetimeImplementRounds: counters.totalImplementRounds,
+          detail: failure.kind === "runtime_error" ? failure.message : undefined,
+        }),
+        guard,
+      );
       return;
     }
 
@@ -7526,8 +7530,27 @@ export class KilnOrchestrator {
       return;
     }
 
+    if (!stageDecision.gatePassed && isConvergenceLimitReason(stageDecision.reason)) {
+      this.transitionTaskToWaiting(
+        taskId,
+        buildConvergenceLimitPendingDecision({
+          taskId,
+          card: latestCard,
+          stage: effectiveStage,
+          reason: stageDecision.reason,
+          runId: runMeta.run_id,
+          totalRawTokens: counters.totalRawTokens,
+          lifetimeImplementRounds: counters.totalImplementRounds,
+        }),
+        guard,
+      );
+      return;
+    }
+
     const gatePassedTokenCap =
-      stageDecision.gatePassed && stageDecision.reason === "max_tokens_exceeded";
+      stageDecision.gatePassed &&
+      (stageDecision.reason === "max_tokens_exceeded" ||
+        stageDecision.reason === "max_raw_tokens_exceeded");
     const afterCurrentStep = nextWorkflowStepAfter(
       latestCard,
       runMeta.step_index ?? null,
@@ -8247,7 +8270,8 @@ export class KilnOrchestrator {
       activeNode?.kind === "agent" &&
       activeNode.on_fail === "continue" &&
       (reviewDecision.action === "advance_stage" ||
-        reviewDecision.reason !== "max_tokens_exceeded");
+        (reviewDecision.reason !== "max_tokens_exceeded" &&
+          reviewDecision.reason !== "max_raw_tokens_exceeded"));
 
     if (reviewDecision.action === "advance_stage" || continueOnFail) {
       const nextStep = nextWorkflowStepAfter(
@@ -8382,6 +8406,23 @@ export class KilnOrchestrator {
         }),
       );
       await this.advanceToNextStage(taskId, "advise", guard);
+      return;
+    }
+
+    if (isConvergenceLimitReason(reviewDecision.reason)) {
+      this.transitionTaskToWaiting(
+        taskId,
+        buildConvergenceLimitPendingDecision({
+          taskId,
+          card,
+          stage: "review",
+          reason: reviewDecision.reason,
+          runId: runMeta.run_id,
+          totalRawTokens: counters.totalRawTokens,
+          lifetimeImplementRounds: counters.totalImplementRounds,
+        }),
+        guard,
+      );
       return;
     }
 
@@ -8713,6 +8754,23 @@ export class KilnOrchestrator {
             await this.advanceToNextStage(taskId, "triage", guard);
             return;
           }
+        }
+
+        if (isConvergenceLimitReason(acceptDecision.reason)) {
+          this.transitionTaskToWaiting(
+            taskId,
+            buildConvergenceLimitPendingDecision({
+              taskId,
+              card,
+              stage: "accept",
+              reason: acceptDecision.reason,
+              runId: runMeta.run_id,
+              totalRawTokens: counters.totalRawTokens,
+              lifetimeImplementRounds: counters.totalImplementRounds,
+            }),
+            guard,
+          );
+          return;
         }
 
         const pending = PendingDecisionSchema.parse({
