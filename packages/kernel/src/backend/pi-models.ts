@@ -159,26 +159,6 @@ export function stripConflictingPiFlags(baseArgs: readonly string[]): string[] {
   return cleaned;
 }
 
-const MAX_PI_TOOL_DETAIL_CHARS = 600;
-const PI_DETAIL_HEAD_SHARE = 0.4;
-
-function formatPiToolDetailHeadTail(joined: string): string {
-  if (joined.length <= MAX_PI_TOOL_DETAIL_CHARS) {
-    return joined;
-  }
-  const maxMarkerLen = `\n... [omitted ${joined.length} chars] ...\n`.length;
-  const available = MAX_PI_TOOL_DETAIL_CHARS - maxMarkerLen;
-  if (available <= 0) {
-    return joined.slice(0, MAX_PI_TOOL_DETAIL_CHARS);
-  }
-  const headLen = Math.floor(available * PI_DETAIL_HEAD_SHARE);
-  const tailLen = available - headLen;
-  const head = headLen > 0 ? joined.slice(0, headLen) : "";
-  const tail = tailLen > 0 ? joined.slice(joined.length - tailLen) : "";
-  const omitted = joined.length - head.length - tail.length;
-  return `${head}\n... [omitted ${omitted} chars] ...\n${tail}`;
-}
-
 export function extractPiToolResultDetail(
   result: unknown,
   rawError: unknown,
@@ -226,6 +206,6 @@ export function extractPiToolResultDetail(
   const joined = textParts.join("\n").trim();
   return {
     ...(exitCode !== undefined ? { exitCode } : {}),
-    ...(joined.length > 0 ? { detail: formatPiToolDetailHeadTail(joined) } : {}),
+    ...(joined.length > 0 ? { detail: joined.slice(0, 600) } : {}),
   };
 }
