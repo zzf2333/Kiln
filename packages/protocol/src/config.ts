@@ -19,6 +19,7 @@ import {
   DEFAULT_REMOTE_PORT,
   DERIVED_ROSTER_INHERITANCE,
   PRIORITIES,
+  PRICING_SYNC_SOURCES,
   PROVIDER_ADAPTER_KINDS,
   PROVIDER_USAGE_SCOPES,
   REASONING_EFFORTS,
@@ -37,6 +38,7 @@ import {
   type BuiltinRosterRoleId,
   type CostSource,
   type Priority,
+  type PricingSyncSource,
   type ProviderAdapterKind,
   type ProviderUsageScope,
   type ReasoningEffort,
@@ -58,6 +60,7 @@ export {
   DEFAULT_MAX_CARD_TOKENS,
   DEFAULT_REMOTE_PORT,
   DERIVED_ROSTER_INHERITANCE,
+  PRICING_SYNC_SOURCES,
   PROVIDER_ADAPTER_KINDS,
   PROVIDER_USAGE_SCOPES,
   REASONING_EFFORTS,
@@ -74,6 +77,7 @@ export {
   isWriteCapableRosterPermission,
   type BuiltinRosterRoleId,
   type CostSource,
+  type PricingSyncSource,
   type ProviderAdapterKind,
   type ProviderUsageScope,
   type ReasoningEffort,
@@ -126,8 +130,6 @@ export const ModelPricingSchema = z.object({
 });
 export type ModelPricing = z.infer<typeof ModelPricingSchema>;
 
-export const PRICING_SYNC_SOURCES = ["models.dev", "litellm", "builtin"] as const;
-export type PricingSyncSource = (typeof PRICING_SYNC_SOURCES)[number];
 export const PricingSyncSourceSchema = z.enum(PRICING_SYNC_SOURCES);
 
 export const PricingSyncMetaSchema = z.object({

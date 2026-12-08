@@ -1,7 +1,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { BackendCapabilities } from "@kiln/protocol";
 import type { BackendModelDescriptor } from "./types.js";
+
+export const PI_RPC_CAPABILITIES: BackendCapabilities = {
+  interactiveChat: true,
+  approvals: false,
+  mcpInjection: false,
+  usageCacheBreakdown: true,
+  interrupt: true,
+  imageInput: true,
+  cacheWriteTelemetry: true,
+  contextWindowTelemetry: true,
+  nativeQuotaWindow: false,
+  readOnlySandbox: true,
+  warmSessionReuse: true,
+};
 
 export interface PiDiscoveredModel {
   fullId: string;

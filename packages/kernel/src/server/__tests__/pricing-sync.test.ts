@@ -2,20 +2,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { FakeBackend, BackendRegistry } from "../../backend/index.js";
+import { BackendRegistry, FakeBackend } from "../../backend/index.js";
+import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 import {
   BUILTIN_MODEL_PRICING,
   KilndServer,
-  LITELLM_PRICING_URL,
-  MODELS_DEV_PRICING_URL,
+  OPENROUTER_PRICING_URL,
   isPricingSyncStale,
   loadLocalAgentPricingCatalog,
   lookupModelPrice,
-  parseLiteLlmCatalog,
-  parseModelsDevCatalog,
+  parseOpenRouterCatalog,
   syncModelPricing,
 } from "../index.js";
-import { makeRosterFromLegacyRoles } from "../../__tests__/helpers/test-roster.js";
 
 function jsonFetchRes(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -24,7 +22,7 @@ function jsonFetchRes(payload: unknown, status = 200): Response {
   });
 }
 
-describe("model pricing auto-sync (#4)", () => {
+describe("model pricing auto-sync (OpenRouter)", () => {
   const tempDirs: string[] = [];
   const servers: KilndServer[] = [];
 
@@ -43,123 +41,165 @@ describe("model pricing auto-sync (#4)", () => {
     }
   });
 
-  it("parses models.dev and LiteLLM catalogs accurately and normalizes provider prefixes, date suffixes, and . vs - variants", () => {
-    const modelsDevCatalog = parseModelsDevCatalog({
-      openrouter: {
-        models: {
-          "anthropic/claude-sonnet-4-5": {
-            id: "anthropic/claude-sonnet-4-5",
-            cost: { input: 9.9, output: 99, cache_read: 1 },
+  it("parses OpenRouter models JSON, protects canonical prices from :batch/:free/meta-routers, and resolves aliases", () => {
+    const catalog = parseOpenRouterCatalog({
+      data: [
+        // Listed first intentionally: :batch, :free, :tee, and negative sentinel must NEVER clobber canonical bare models
+        {
+          id: "google/gemini-4-neon:batch",
+          context_length: 1048576,
+          pricing: {
+            prompt: "0.0000015",
+            completion: "0.0000075",
+            input_cache_read: "0.000000075",
           },
         },
-      },
-      anthropic: {
-        models: {
-          "claude-sonnet-4-5": {
-            id: "claude-sonnet-4-5-20250929",
-            cost: { input: 3, output: 15, cache_read: 0.3 },
-          },
-          "claude-opus-4-6": {
-            id: "claude-opus-4-6",
-            cost: { input: 5, output: 25, cache_read: 0.5 },
+        {
+          id: "openrouter/auto",
+          context_length: 2000000,
+          pricing: { prompt: "-1", completion: "-1" },
+        },
+        {
+          id: "openrouter/free",
+          context_length: 200000,
+          pricing: { prompt: "0", completion: "0" },
+        },
+        {
+          id: "deepseek/deepseek-v4.1-flash:free",
+          context_length: 1048576,
+          pricing: { prompt: "0", completion: "0" },
+        },
+        {
+          id: "~deepseek/deepseek-pro-latest",
+          context_length: 1048576,
+          pricing: { prompt: "0.0000003", completion: "0.0000044" },
+        },
+        // Official canonical entries
+        {
+          id: "google/gemini-4-neon",
+          context_length: 1048576,
+          pricing: {
+            prompt: "0.000003",
+            completion: "0.000015",
+            input_cache_read: "0.00000015",
+            input_cache_write: "0.00000375",
           },
         },
-      },
-      openai: {
-        models: {
-          "gpt-5.4": {
-            id: "gpt-5.4",
-            cost: { input: 2.5, output: 15, cache_read: 0.25 },
-          },
-          "reasoning-no-cache": {
-            cost: { input: 4, output: 12 },
+        {
+          id: "google/gemini-4-carbon",
+          context_length: 1048576,
+          pricing: {
+            prompt: "0.000004",
+            completion: "0.00002",
+            input_cache_read: "0.0000002",
           },
         },
-      },
+        {
+          id: "anthropic/claude-sonnet-4.6",
+          canonical_slug: "anthropic/claude-sonnet-4-6",
+          context_length: 1000000,
+          pricing: {
+            prompt: "0.000003",
+            completion: "0.000015",
+            input_cache_read: "0.0000003",
+            input_cache_write: "0.00000375",
+          },
+        },
+        {
+          id: "openai/gpt-5.4",
+          context_length: 400000,
+          pricing: {
+            prompt: "0.0000025",
+            completion: "0.000015",
+            input_cache_read: "0.00000025",
+          },
+        },
+        {
+          id: "reseller/claude-sonnet-4.6",
+          pricing: { prompt: "0.000009", completion: "0.00009" },
+        },
+        {
+          id: "openai/reasoning-no-cache",
+          context_length: 0.5,
+          pricing: { prompt: "0.000004", completion: "0.000012" },
+        },
+        {
+          id: "bad/overflow-price",
+          pricing: { prompt: "1e305", completion: "0.00001" },
+        },
+      ],
     });
 
-    // Official provider wins over proxy for bare model key
-    expect(lookupModelPrice("claude-sonnet-4-5", modelsDevCatalog)).toEqual({
+    // Negative sentinel is ignored; exact :free / :batch keep their tagged pricing without polluting bare keys
+    expect(catalog["openrouter/auto"]).toBeUndefined();
+    expect(catalog["openrouter/free"]).toEqual({
+      in: 0,
+      cached: 0,
+      out: 0,
+      context_window: 200000,
+    });
+    expect(catalog.free).toBeUndefined();
+    expect(catalog["google/gemini-4-neon:batch"]?.in).toBe(1.5);
+    expect(catalog["deepseek/deepseek-v4.1-flash:free"]?.in).toBe(0);
+    expect(lookupModelPrice("deepseek-v4.1-flash", catalog)).toBeNull();
+
+    // Canonical official vendor beats :batch, ~alias, and third-party reseller on bare lookup
+    expect(lookupModelPrice("claude-sonnet-4-6", catalog)).toEqual({
       in: 3,
       cached: 0.3,
+      cache_write: 3.75,
       out: 15,
+      context_window: 1000000,
     });
-    // Strip provider prefixes, tags, date suffixes, and dot/hyphen variants
-    expect(lookupModelPrice("anthropic/claude-opus-4.6", modelsDevCatalog)).toEqual({
-      in: 5,
-      cached: 0.5,
-      out: 25,
+    expect(lookupModelPrice("anthropic/claude-sonnet-4-6", catalog)).toEqual({
+      in: 3,
+      cached: 0.3,
+      cache_write: 3.75,
+      out: 15,
+      context_window: 1000000,
     });
-    expect(lookupModelPrice("gpt-5.4-2026-03-01", modelsDevCatalog)).toEqual({
+    expect(lookupModelPrice("gpt-5.4-2026-03-01", catalog)).toEqual({
       in: 2.5,
       cached: 0.25,
       out: 15,
+      context_window: 400000,
     });
-    // Missing cache_read conservatively defaults to input price
-    expect(lookupModelPrice("reasoning-no-cache", modelsDevCatalog)).toEqual({
+    expect(lookupModelPrice("gemini-4-neon-high", catalog)).toEqual({
+      in: 3,
+      cached: 0.15,
+      cache_write: 3.75,
+      out: 15,
+      context_window: 1048576,
+    });
+    expect(lookupModelPrice("gemini-4-carbon-high", catalog)).toEqual({
+      in: 4,
+      cached: 0.2,
+      out: 20,
+      context_window: 1048576,
+    });
+    expect(lookupModelPrice("gemini-pro-orchestrator-neon", catalog)).toEqual({
+      in: 3,
+      cached: 0.15,
+      cache_write: 3.75,
+      out: 15,
+      context_window: 1048576,
+    });
+    // `~` prefix stripped fallback without clobbering canonical entries
+    expect(lookupModelPrice("deepseek-pro-latest", catalog)).toEqual({
+      in: 0.3,
+      cached: 0.3,
+      out: 4.4,
+      context_window: 1048576,
+    });
+    // Missing input_cache_read conservatively defaults to prompt price; fractional 0.5 context_length is ignored; overflow pricing rejected
+    expect(catalog["bad/overflow-price"]).toBeUndefined();
+    expect(lookupModelPrice("reasoning-no-cache", catalog)).toEqual({
       in: 4,
       cached: 4,
       out: 12,
     });
 
-    // Effort/thinking suffixes & Antigravity aliases resolve cleanly, preferring hyphenated official keys over dot reseller variants
-    const multiFamilyCatalog = parseModelsDevCatalog({
-      anthropic: {
-        models: {
-          "claude-opus-5-5": { cost: { input: 4, cache_read: 0.2, output: 20 } },
-        },
-      },
-      reseller: {
-        models: {
-          "claude-opus-5.5": { cost: { input: 1.6, cache_read: 0.2, output: 8 } },
-        },
-      },
-      google: {
-        models: {
-          "gemini-4-neon": { cost: { input: 3, cache_read: 0.15, output: 15 } },
-          "gemini-4-carbon": { cost: { input: 2, cache_read: 0.1, output: 10 } },
-          "gemini-3.8-flash": { cost: { input: 0.75, cache_read: 0.075, output: 3.75 } },
-        },
-      },
-      openai: {
-        models: {
-          "gpt-oss-120b": { cost: { input: 0.075, cache_read: 0.075, output: 0.3 } },
-        },
-      },
-    });
-
-    expect(lookupModelPrice("claude-opus-5-5-high", multiFamilyCatalog)).toEqual({
-      in: 4,
-      cached: 0.2,
-      out: 20,
-    });
-    expect(lookupModelPrice("gemini-4-neon-high", multiFamilyCatalog)).toEqual({
-      in: 3,
-      cached: 0.15,
-      out: 15,
-    });
-    expect(lookupModelPrice("gemini-4-carbon-high", multiFamilyCatalog)).toEqual({
-      in: 2,
-      cached: 0.1,
-      out: 10,
-    });
-    expect(lookupModelPrice("gemini-pro-orchestrator-neon", multiFamilyCatalog)).toEqual({
-      in: 3,
-      cached: 0.15,
-      out: 15,
-    });
-    expect(lookupModelPrice("gemini-3.8-flash-high", multiFamilyCatalog)).toEqual({
-      in: 0.75,
-      cached: 0.075,
-      out: 3.75,
-    });
-    expect(lookupModelPrice("gpt-oss-120b-medium", multiFamilyCatalog)).toEqual({
-      in: 0.075,
-      cached: 0.075,
-      out: 0.3,
-    });
-
-    // Reads ~/.pi/agent/models.json strictly read-only without exposing secrets
+    // Local ~/.pi/agent/models.json remains read-only supported for user custom routes
     const homeDir = makeTempDir("kiln-pi-home-");
     fs.mkdirSync(path.join(homeDir, ".pi", "agent"), { recursive: true });
     fs.writeFileSync(
@@ -173,9 +213,7 @@ describe("model pricing auto-sync (#4)", () => {
                 id: "group/work",
                 cost: { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
               },
-              {
-                id: "group/breach",
-              },
+              { id: "group/breach" },
             ],
           },
         },
@@ -190,36 +228,9 @@ describe("model pricing auto-sync (#4)", () => {
       out: 10,
     });
     expect(lookupModelPrice("magpie/group/breach", localCat)).toBeNull();
-
-    // LiteLLM converts $/token -> $/1M tokens and ignores sample_spec
-    const liteLlmCatalog = parseLiteLlmCatalog({
-      sample_spec: { input_cost_per_token: 999, output_cost_per_token: 999 },
-      "anthropic/claude-sonnet-4-6": {
-        input_cost_per_token: 0.000003,
-        cache_read_input_token_cost: 0.0000003,
-        output_cost_per_token: 0.000015,
-      },
-      "gpt-4.1-mini": {
-        input_cost_per_token: 4e-7,
-        cache_read_input_token_cost: 1e-7,
-        output_cost_per_token: 0.0000016,
-      },
-    });
-
-    expect(liteLlmCatalog.sample_spec).toBeUndefined();
-    expect(lookupModelPrice("claude-sonnet-4.6", liteLlmCatalog)).toEqual({
-      in: 3,
-      cached: 0.3,
-      out: 15,
-    });
-    expect(lookupModelPrice("openai/gpt-4.1-mini-20250414", liteLlmCatalog)).toEqual({
-      in: 0.4,
-      cached: 0.1,
-      out: 1.6,
-    });
   });
 
-  it("syncs strictly configured role, local agent, historical, and custom models, prunes unused entries, and protects custom overrides", async () => {
+  it("syncs configured role, local agent, historical, and custom models via OpenRouter only, invalidates legacy caches, and protects overrides", async () => {
     const kilnHome = makeTempDir();
     const homeDir = makeTempDir("kiln-sync-home-");
     fs.mkdirSync(path.join(homeDir, ".pi", "agent"), { recursive: true });
@@ -237,9 +248,22 @@ describe("model pricing auto-sync (#4)", () => {
 
     const server = new KilndServer({ kilnHome, extensionsHomeDir: homeDir, port: 0 });
     servers.push(server);
-
     const store = server.store;
-    // Register historical usage turn + multi-family role models + custom override + stale unconfigured entry
+
+    // Seed a legacy models.dev disk cache to verify automatic migration to OpenRouter on sync
+    fs.mkdirSync(path.dirname(store.paths.pricingCacheFile), { recursive: true });
+    fs.writeFileSync(
+      store.paths.pricingCacheFile,
+      JSON.stringify({
+        schema_version: 1,
+        source: "models.dev",
+        fetched_at: "2026-11-21T09:50:00.000Z",
+        fetched_at_ms: Date.parse("2026-11-21T09:50:00.000Z"),
+        catalog: { "gpt-5.4": { in: 99, cached: 99, out: 99 } },
+      }),
+      "utf8",
+    );
+
     store.sqlite.upsertUsageTurn({
       run_id: "run-hist-1",
       turn_id: "turn-hist-1",
@@ -304,7 +328,7 @@ describe("model pricing auto-sync (#4)", () => {
     const fetchedUrls: string[] = [];
     let currentNow = Date.parse("2026-11-21T10:00:00.000Z");
 
-    // 1. Primary models.dev succeeds (unused backend models & stale entries are NOT synced/kept)
+    // 1. Legacy models.dev cache is ignored -> fetches OpenRouter directly
     const r1 = await syncModelPricing({
       store,
       backendRegistry: registry,
@@ -314,31 +338,58 @@ describe("model pricing auto-sync (#4)", () => {
         const u = String(url);
         fetchedUrls.push(u);
         return jsonFetchRes({
-          openai: {
-            models: {
-              "gpt-5.4": { cost: { input: 2.5, cache_read: 0.25, output: 15 } },
-              "gpt-6.2-astra": { cost: { input: 8, cache_read: 0.4, output: 40 } },
-              "unused-catalog-model": { cost: { input: 77, output: 77 } },
-              "unrelated-gpt-zero": { cost: { input: 99, output: 99 } },
+          data: [
+            {
+              id: "openai/gpt-5.4",
+              pricing: {
+                prompt: "0.0000025",
+                completion: "0.000015",
+                input_cache_read: "0.00000025",
+              },
             },
-          },
-          anthropic: {
-            models: {
-              "claude-sonnet-4-5": { cost: { input: 3, cache_read: 0.3, output: 15 } },
-              "claude-opus-5-5": { cost: { input: 4, cache_read: 0.2, output: 20 } },
+            {
+              id: "openai/gpt-6.2-astra",
+              pricing: {
+                prompt: "0.000008",
+                completion: "0.00004",
+                input_cache_read: "0.0000004",
+              },
             },
-          },
-          google: {
-            models: {
-              "gemini-4-neon": { cost: { input: 3, cache_read: 0.15, output: 15 } },
+            {
+              id: "openai/unused-catalog-model",
+              pricing: { prompt: "0.000077", completion: "0.000077" },
             },
-          },
+            {
+              id: "anthropic/claude-sonnet-4-5",
+              pricing: {
+                prompt: "0.000003",
+                completion: "0.000015",
+                input_cache_read: "0.0000003",
+              },
+            },
+            {
+              id: "anthropic/claude-opus-5.5",
+              pricing: {
+                prompt: "0.000004",
+                completion: "0.00002",
+                input_cache_read: "0.0000002",
+              },
+            },
+            {
+              id: "google/gemini-4-neon",
+              pricing: {
+                prompt: "0.000003",
+                completion: "0.000015",
+                input_cache_read: "0.00000015",
+              },
+            },
+          ],
         });
       }) as typeof fetch,
     });
 
-    expect(fetchedUrls).toEqual([MODELS_DEV_PRICING_URL]);
-    expect(r1.source).toBe("models.dev");
+    expect(fetchedUrls).toEqual([OPENROUTER_PRICING_URL]);
+    expect(r1.source).toBe("openrouter");
     expect(r1.from_cache).toBe(false);
     expect(r1.preserved_overrides).toEqual(["gpt-5.4"]);
     expect(r1.unmatched_models).toEqual([]);
@@ -364,11 +415,9 @@ describe("model pricing auto-sync (#4)", () => {
     expect(r1.pricing.models["stale-unused-gpt"]).toBeUndefined();
     expect(r1.pricing.models["unused-catalog-model"]).toBeUndefined();
     expect(r1.pricing.models["gemini-2.5-flash"]).toBeUndefined();
-    expect(r1.pricing.models["unrelated-gpt-zero"]).toBeUndefined();
-    expect(r1.pricing.custom_models).toEqual(["gpt-5.4"]);
     expect(isPricingSyncStale(r1.pricing, currentNow + 60_000)).toBe(false);
 
-    // 2. Restore custom override within 24h -> hits disk cache with zero network requests!
+    // 2. Restore custom override within 24h -> hits OpenRouter disk cache with zero network requests!
     currentNow += 60 * 60 * 1000;
     const r2 = await syncModelPricing({
       store,
@@ -380,40 +429,38 @@ describe("model pricing auto-sync (#4)", () => {
         throw new Error("network should not be called while cache is fresh");
       }) as unknown as typeof fetch,
     });
+    expect(r2.source).toBe("openrouter");
     expect(r2.from_cache).toBe(true);
     expect(r2.pricing.custom_models).toBeUndefined();
     expect(r2.pricing.models["gpt-5.4"]).toEqual({ in: 2.5, cached: 0.25, out: 15 });
 
-    // 3. Force sync when models.dev fails -> transparently falls back to LiteLLM
-    const fallbackCalls: string[] = [];
-    const r3 = await syncModelPricing({
+    // 3. HTTP 200 empty or sentinel-only OpenRouter payload fails closed to builtin + warning; legacy sync metadata marks stale
+    const rEmpty = await syncModelPricing({
       store,
       backendRegistry: registry,
       homeDir,
       now: () => currentNow + 1_000,
       request: { force: true },
-      fetchImpl: (async (url: string | URL | Request) => {
-        const u = String(url);
-        fallbackCalls.push(u);
-        if (u === MODELS_DEV_PRICING_URL) {
-          return jsonFetchRes({ error: "upstream down" }, 503);
-        }
-        return jsonFetchRes({
-          "gpt-5.4": {
-            input_cost_per_token: 0.000002,
-            cache_read_input_token_cost: 0.0000002,
-            output_cost_per_token: 0.000012,
-          },
-        });
-      }) as typeof fetch,
+      fetchImpl: (async () =>
+        jsonFetchRes({
+          data: [{ id: "openrouter/auto", pricing: { prompt: "-1", completion: "-1" } }],
+        })) as typeof fetch,
     });
-    expect(fallbackCalls).toEqual([MODELS_DEV_PRICING_URL, LITELLM_PRICING_URL]);
-    expect(r3.source).toBe("litellm");
-    expect(r3.from_cache).toBe(false);
-    expect(r3.pricing.models["gpt-5.4"]).toEqual({ in: 2, cached: 0.2, out: 12 });
+    expect(rEmpty.source).toBe("builtin");
+    expect(rEmpty.warning).toContain("OpenRouter");
+    expect(
+      isPricingSyncStale(
+        {
+          schema_version: 1,
+          models: {},
+          sync: { source: "models.dev", synced_at: new Date(currentNow).toISOString() },
+        },
+        currentNow + 1_000,
+      ),
+    ).toBe(true);
 
-    // 4. Both remote sources fail with force: true -> falls back cleanly to built-in offline baseline + warning
-    const r4 = await syncModelPricing({
+    // 4. OpenRouter offline with force: true -> falls back cleanly to built-in offline baseline + warning
+    const r3 = await syncModelPricing({
       store,
       backendRegistry: registry,
       homeDir,
@@ -423,13 +470,14 @@ describe("model pricing auto-sync (#4)", () => {
         throw new Error("offline");
       }) as unknown as typeof fetch,
     });
-    expect(r4.source).toBe("builtin");
-    expect(r4.warning).toContain("内置离线基线");
-    expect(r4.pricing.models["gpt-5.4"]).toEqual(BUILTIN_MODEL_PRICING["gpt-5.4"]);
-    expect(r4.pricing.models["claude-opus-5-5-high"]).toEqual(
+    expect(r3.source).toBe("builtin");
+    expect(r3.warning).toContain("OpenRouter");
+    expect(r3.warning).toContain("内置离线基线");
+    expect(r3.pricing.models["gpt-5.4"]).toEqual(BUILTIN_MODEL_PRICING["gpt-5.4"]);
+    expect(r3.pricing.models["claude-opus-5-5-high"]).toEqual(
       BUILTIN_MODEL_PRICING["claude-opus-5-5"],
     );
-    expect(r4.pricing.models["gemini-pro-orchestrator-neon"]).toEqual(
+    expect(r3.pricing.models["gemini-pro-orchestrator-neon"]).toEqual(
       BUILTIN_MODEL_PRICING["gemini-4-neon"],
     );
   });
@@ -443,16 +491,24 @@ describe("model pricing auto-sync (#4)", () => {
       port: 0,
       pricingFetchImpl: (async () =>
         jsonFetchRes({
-          openai: {
-            models: {
-              "gpt-5.4": { cost: { input: 2.5, cache_read: 0.25, output: 15 } },
+          data: [
+            {
+              id: "openai/gpt-5.4",
+              pricing: {
+                prompt: "0.0000025",
+                completion: "0.000015",
+                input_cache_read: "0.00000025",
+              },
             },
-          },
-          anthropic: {
-            models: {
-              "claude-opus-5-5": { cost: { input: 4, cache_read: 0.2, output: 20 } },
+            {
+              id: "anthropic/claude-opus-5.5",
+              pricing: {
+                prompt: "0.000004",
+                completion: "0.00002",
+                input_cache_read: "0.0000002",
+              },
             },
-          },
+          ],
         })) as typeof fetch,
     });
     servers.push(server);
@@ -480,10 +536,9 @@ describe("model pricing auto-sync (#4)", () => {
       pricing: { models: Record<string, unknown> };
     };
     expect(body.ok).toBe(true);
-    expect(body.source).toBe("models.dev");
+    expect(body.source).toBe("openrouter");
     expect(body.pricing.models["gpt-5.4"]).toEqual({ in: 2.5, cached: 0.25, out: 15 });
 
-    // Saving roster with a newly selected model automatically refreshes pricing from the local cache
     const updateRolesRes = await server.app.request("http://127.0.0.1:4310/api/settings/roster", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },

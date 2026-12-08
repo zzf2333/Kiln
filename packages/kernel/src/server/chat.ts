@@ -47,6 +47,16 @@ import {
   type DerivedTaskState,
 } from "../store/index.js";
 import { resolveRunAttachmentInputs } from "./attachments.js";
+import {
+  ChatMessageRecordSchema,
+  computeAttachmentsSignature,
+  createIntakeProgressHandler,
+  formatDraftAttachmentsPromptSection,
+  persistDraftSessionRefIfPresent,
+  selectUnsentTurnAttachments,
+  tagDraftChatSessionRef,
+  type ChatMessageRecord,
+} from "./chat-attachments.js";
 import { selectActiveLedgerEntriesForHandoff } from "./improvements.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import {
@@ -337,17 +347,7 @@ export function getBuiltinChatCommands(role: "intake" | "resolver"): ChatCommand
 
 const PURE_CONTROL_SLASH_PATTERN = /^\/(?:compact|clear|autocompact|reset)(?:\s|$)/i;
 
-export const ChatMessageRecordSchema = z.object({
-  id: z.string().min(1).optional(),
-  role: z.enum(["user", "assistant", "system", "tool"]).optional(),
-  who: z.enum(["me", "agent", "tool"]).optional(),
-  name: z.string().optional(),
-  text: z.string(),
-  at: z.string().min(1).optional(),
-  toolName: z.string().optional(),
-  questions: z.array(ChatOptionQuestionSchema).min(1).optional(),
-});
-export type ChatMessageRecord = z.infer<typeof ChatMessageRecordSchema>;
+export { ChatMessageRecordSchema, type ChatMessageRecord };
 
 const ResolverSessionFileSchema = z.object({
   schema_version: z.literal(1),
@@ -1794,15 +1794,7 @@ export class KilnChatEngine {
             .join("\n")
         : "(当前暂无已启用 Agent 阵容，将按默认流程推进)";
 
-    const attachmentsSection =
-      draft.attachments && draft.attachments.length > 0
-        ? `当前草稿附件截图 (${draft.attachments.length})：\n${draft.attachments
-            .map(
-              (a) =>
-                `- ${a.filename} (${a.mime_type}, ${a.size_bytes} bytes, rel_path=${a.rel_path})`,
-            )
-            .join("\n")}`
-        : "";
+    const attachmentsSection = formatDraftAttachmentsPromptSection(draft.attachments);
 
     const priorSummary = this.formatPriorChatSummary(priorHistory);
     const spaceChecklistSection =
@@ -2070,12 +2062,14 @@ export class KilnChatEngine {
       const briefBefore = this.store.readDraftBrief(safeDraftId);
       const chatFile = this.draftChatPath(safeDraftId);
       const userNow = new Date().toISOString();
+      const turnAttachments = selectUnsentTurnAttachments(draft.attachments, historyBefore);
       const userRecord: ChatMessageRecord = {
         id: `msg-${randomUUID().slice(0, 8)}`,
         role: "user",
         who: "me",
         text: trimmed,
         at: userNow,
+        ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
       };
 
       const runId = `chat-intake-${randomUUID().slice(0, 8)}`;
@@ -2130,14 +2124,12 @@ export class KilnChatEngine {
         }
 
         const resolvedWorkspace = this.resolveIntakeWorkspace(draft, safeDraftId);
-        const attachmentsSig = (draft.attachments ?? [])
-          .map((a) => `${a.id}:${a.sha256}`)
-          .sort()
-          .join(",");
+        const attachmentsSig = computeAttachmentsSignature(draft.attachments);
         const reusable = await this.canReuseSession(draft.session_ref);
         let activeBackend = executor.backend;
         let sessionRef: SessionRef;
         let sessionReused = false;
+        let pendingSessionRef: SessionRef | null = null;
         const reusableMeta = reusable?.sessionRef.meta;
 
         if (
@@ -2155,6 +2147,9 @@ export class KilnChatEngine {
           const promptForAgent = this.composePromptForAgent(effectiveMessage, contextLines);
           await activeBackend.send(sessionRef, promptForAgent);
         } else {
+          if (reusable) {
+            await reusable.backend.cancel(reusable.sessionRef).catch(() => {});
+          }
           if (resolvedWorkspace.isProjectRepo && !this.store.readDraftResearch(safeDraftId)) {
             await this.executeDraftRecon(safeDraftId, trimmed);
           }
@@ -2190,69 +2185,43 @@ export class KilnChatEngine {
             ...(draftAttachments.length > 0 ? { attachments: draftAttachments } : {}),
           };
           sessionRef = await activeBackend.start(spec);
-          const taggedSessionRef: SessionRef = {
-            ...sessionRef,
-            meta: {
-              ...sessionRef.meta,
-              kiln_chat_agent: executor.agent,
-              kiln_chat_model: executor.model,
-              kiln_chat_space: draft.space,
-              kiln_chat_cwd: resolvedWorkspace.cwd,
-              kiln_chat_attachments_sig: attachmentsSig,
-            },
-          };
-          const updatedDraft = DraftCardSchema.parse({
-            ...draft,
-            intake_open: true,
-            session_ref: taggedSessionRef,
-            updated_at: new Date().toISOString(),
+          pendingSessionRef = tagDraftChatSessionRef(sessionRef, {
+            agent: executor.agent,
+            model: executor.model,
+            space: draft.space,
+            cwd: resolvedWorkspace.cwd,
+            attachmentsSig,
           });
-          this.store.writeDraft(updatedDraft);
         }
 
-        appendNdjsonLine(chatFile, userRecord);
-        let lastProgressKind: "thinking" | "tool" | null = null;
-        const consumed = await this.consumeTurnEvents(
-          activeBackend,
-          sessionRef,
-          "intake",
-          (ev) => {
-            if (!this.sseHub) return;
-            if (ev.kind === "thinking") {
-              if (lastProgressKind === "thinking") return;
-              lastProgressKind = "thinking";
-              this.sseHub.publish({
-                type: "intake.progress",
-                draftId: safeDraftId,
-                kind: "thinking",
-                text: resolvedWorkspace.isProjectRepo
-                  ? "正在分析项目结构与方案可行性…"
-                  : "正在梳理需求并整理方案…",
-                at: ev.at,
-              });
-            } else if (ev.kind === "tool") {
-              lastProgressKind = "tool";
-              this.sseHub.publish({
-                type: "intake.progress",
-                draftId: safeDraftId,
-                kind: "tool",
-                toolName: ev.name,
-                text: ev.target ? `正在读取/调用 ${ev.name} · ${ev.target}` : `正在调用 ${ev.name}`,
-                at: ev.at,
-              });
-            }
-          },
-          {
-            rateKey: `intake:${safeDraftId}`,
-            usageMeta: {
-              runId,
-              taskId: `draft:${safeDraftId}`,
-              stage: "intake",
-              rosterRole: "pm",
-              sessionReused,
+        let consumed: Awaited<ReturnType<KilnChatEngine["consumeTurnEvents"]>>;
+        try {
+          consumed = await this.consumeTurnEvents(
+            activeBackend,
+            sessionRef,
+            "intake",
+            createIntakeProgressHandler(this.sseHub, safeDraftId, resolvedWorkspace.isProjectRepo),
+            {
+              rateKey: `intake:${safeDraftId}`,
+              usageMeta: {
+                runId,
+                taskId: `draft:${safeDraftId}`,
+                stage: "intake",
+                rosterRole: "pm",
+                sessionReused,
+              },
             },
-          },
-        );
+          );
+        } catch (err) {
+          if (!sessionReused) {
+            await activeBackend.cancel(sessionRef).catch(() => {});
+          }
+          throw err;
+        }
+        if (pendingSessionRef) {
+          persistDraftSessionRefIfPresent(this.store, safeDraftId, pendingSessionRef);
+        }
+        appendNdjsonLine(chatFile, userRecord);
         replyText = consumed.replyText;
         toolMessages = consumed.toolMessages;
       }

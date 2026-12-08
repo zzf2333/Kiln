@@ -458,15 +458,18 @@ describe("v0.0.5 usage normalizer V2, SQLite migration, provider health, and 5-f
         fetchImpl: (async () =>
           new Response(
             JSON.stringify({
-              anthropic: {
-                models: {
-                  "claude-sonnet-4-6": {
-                    id: "claude-sonnet-4-6",
-                    cost: { input: 3, cache_read: 0.3, cache_write: 3.75, output: 15 },
-                    limit: { context: 1_000_000 },
+              data: [
+                {
+                  id: "anthropic/claude-sonnet-4-6",
+                  context_length: 1_000_000,
+                  pricing: {
+                    prompt: "0.000003",
+                    completion: "0.000015",
+                    input_cache_read: "0.0000003",
+                    input_cache_write: "0.00000375",
                   },
                 },
-              },
+              ],
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           )) as unknown as typeof fetch,

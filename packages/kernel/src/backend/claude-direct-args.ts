@@ -2,7 +2,22 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { BackendCapabilities } from "@kiln/protocol";
 import type { BackendModeDescriptor, BackendModelDescriptor, BackendRunSpec } from "./types.js";
+
+export const CLAUDE_DIRECT_CAPABILITIES: BackendCapabilities = {
+  interactiveChat: true,
+  approvals: false,
+  mcpInjection: true,
+  usageCacheBreakdown: true,
+  interrupt: true,
+  imageInput: true,
+  cacheWriteTelemetry: true,
+  contextWindowTelemetry: false,
+  nativeQuotaWindow: false,
+  readOnlySandbox: true,
+  warmSessionReuse: true,
+};
 
 export const CLAUDE_MODES: readonly BackendModeDescriptor[] = [
   { id: "plan", label: "Plan (read-only)" },

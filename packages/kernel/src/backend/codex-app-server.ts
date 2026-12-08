@@ -8,6 +8,7 @@ import {
   type RunEvent,
   type SessionRef,
 } from "@kiln/protocol";
+import { buildCodexThreadParams, buildCodexTurnStartParams } from "./attachment-input.js";
 import { prepareIsolatedCodexHome, resolveIsolatedCodexHome } from "./codex-home.js";
 import type { ProviderHealthTracker } from "./provider-health.js";
 import {
@@ -71,16 +72,6 @@ const CODEX_MODES: readonly BackendModeDescriptor[] = [
   { id: "workspace-write", label: "Workspace Write" },
   { id: "read-only", label: "Read Only" },
 ];
-
-const GRANULAR_APPROVAL_POLICY = {
-  granular: {
-    mcp_elicitations: true,
-    rules: false,
-    sandbox_approval: false,
-    request_permissions: false,
-    skill_approval: false,
-  },
-} as const;
 
 export interface CodexAppServerBackendOptions {
   provider: ProviderEntry;
@@ -785,17 +776,13 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
         try {
           threadRes = (await proc.request(
             "thread/resume",
-            {
+            buildCodexThreadParams({
               threadId: resumeThreadId,
               cwd: runSpec.cwd,
               model: runSpec.model,
-              approvalPolicy: GRANULAR_APPROVAL_POLICY,
-              sandbox: isReadOnly ? "read-only" : "workspace-write",
-              excludeTurns: true,
-              ...(Object.keys(mcpServersConfig).length > 0
-                ? { config: { mcp_servers: mcpServersConfig } }
-                : {}),
-            },
+              isReadOnly,
+              mcpServersConfig,
+            }),
             { includeJsonRpcField: false, timeoutMs: this.rpcTimeoutMs },
           )) as { thread?: { id?: string; path?: string | null } };
         } catch (err) {
@@ -811,16 +798,12 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
       } else {
         threadRes = (await proc.request(
           "thread/start",
-          {
+          buildCodexThreadParams({
             cwd: runSpec.cwd,
             model: runSpec.model,
-            approvalPolicy: GRANULAR_APPROVAL_POLICY,
-            sandbox: isReadOnly ? "read-only" : "workspace-write",
-            ephemeral: false,
-            ...(Object.keys(mcpServersConfig).length > 0
-              ? { config: { mcp_servers: mcpServersConfig } }
-              : {}),
-          },
+            isReadOnly,
+            mcpServersConfig,
+          }),
           { includeJsonRpcField: false, timeoutMs: this.rpcTimeoutMs },
         )) as { thread?: { id?: string; path?: string | null } };
       }
@@ -853,21 +836,15 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
 
       const startTurnRes = (await proc.request(
         "turn/start",
-        {
+        buildCodexTurnStartParams({
           threadId,
-          input: [{ type: "text", text: initialPrompt }],
-          ...(runSpec.reasoningEffort ? { effort: runSpec.reasoningEffort } : {}),
-          approvalPolicy: GRANULAR_APPROVAL_POLICY,
-          sandboxPolicy: isReadOnly
-            ? { type: "readOnly", networkAccess: false }
-            : {
-                type: "workspaceWrite",
-                writableRoots: runSpec.allowedWriteRoots?.length
-                  ? runSpec.allowedWriteRoots
-                  : [runSpec.cwd],
-                networkAccess: false,
-              },
-        },
+          promptText: initialPrompt,
+          attachments: runSpec.attachments,
+          reasoningEffort: runSpec.reasoningEffort,
+          isReadOnly,
+          allowedWriteRoots: runSpec.allowedWriteRoots,
+          cwd: runSpec.cwd,
+        }),
         { includeJsonRpcField: false, timeoutMs: this.rpcTimeoutMs },
       )) as { turn?: { id?: string } };
       if (typeof startTurnRes?.turn?.id === "string" && startTurnRes.turn.id.trim().length > 0) {
@@ -907,21 +884,14 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
     try {
       const startTurnRes = (await session.proc.request(
         "turn/start",
-        {
+        buildCodexTurnStartParams({
           threadId: session.threadId,
-          input: [{ type: "text", text: message }],
-          ...(session.runSpec.reasoningEffort ? { effort: session.runSpec.reasoningEffort } : {}),
-          approvalPolicy: GRANULAR_APPROVAL_POLICY,
-          sandboxPolicy: session.isReadOnly
-            ? { type: "readOnly", networkAccess: false }
-            : {
-                type: "workspaceWrite",
-                writableRoots: session.runSpec.allowedWriteRoots?.length
-                  ? session.runSpec.allowedWriteRoots
-                  : [session.runSpec.cwd],
-                networkAccess: false,
-              },
-        },
+          promptText: message,
+          reasoningEffort: session.runSpec.reasoningEffort,
+          isReadOnly: session.isReadOnly,
+          allowedWriteRoots: session.runSpec.allowedWriteRoots,
+          cwd: session.runSpec.cwd,
+        }),
         { includeJsonRpcField: false, timeoutMs: this.rpcTimeoutMs },
       )) as { turn?: { id?: string } };
       if (typeof startTurnRes?.turn?.id === "string" && startTurnRes.turn.id.trim().length > 0) {

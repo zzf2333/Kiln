@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  type BackendCapabilities,
-  type ProviderEntry,
-  type RunEvent,
-  type SessionRef,
-} from "@kiln/protocol";
+import { type ProviderEntry, type RunEvent, type SessionRef } from "@kiln/protocol";
+import { buildClaudeUserContent } from "./attachment-input.js";
 import type { ProviderHealthTracker } from "./provider-health.js";
 import {
   StdioRpcProcess,
@@ -40,6 +36,7 @@ import {
 } from "./usage-normalizer.js";
 
 import {
+  CLAUDE_DIRECT_CAPABILITIES,
   CLAUDE_MODES,
   DEFAULT_CLAUDE_MODELS,
   buildClaudeCliArgs,
@@ -50,19 +47,7 @@ import {
 
 const DEFAULT_CANCEL_TIMEOUT_MS = 3_000;
 
-export const CLAUDE_DIRECT_CAPABILITIES: BackendCapabilities = {
-  interactiveChat: true,
-  approvals: false,
-  mcpInjection: true,
-  usageCacheBreakdown: true,
-  interrupt: true,
-  imageInput: true,
-  cacheWriteTelemetry: true,
-  contextWindowTelemetry: false,
-  nativeQuotaWindow: false,
-  readOnlySandbox: true,
-  warmSessionReuse: true,
-};
+export { CLAUDE_DIRECT_CAPABILITIES };
 
 export interface ClaudeDirectBackendOptions {
   provider: ProviderEntry;
@@ -199,7 +184,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     return mergeClaudeCustomModels(DEFAULT_CLAUDE_MODELS, this.provider.custom_models);
   }
 
-  async capabilities(_agent: string): Promise<BackendCapabilities> {
+  async capabilities(_agent: string) {
     this.assertNotDisposed();
     return { ...CLAUDE_DIRECT_CAPABILITIES };
   }
@@ -379,7 +364,10 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
         : runSpec.prompt;
       session.proc.send({
         type: "user",
-        message: { role: "user", content: initialPrompt },
+        message: {
+          role: "user",
+          content: buildClaudeUserContent(initialPrompt, runSpec.attachments),
+        },
       });
       if (resumeHandshakePromise) {
         await resumeHandshakePromise;

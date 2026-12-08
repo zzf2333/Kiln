@@ -305,6 +305,9 @@ export const MAX_ACTIVE_LEDGER_INJECT = 20;
 
 export const DEFAULT_MAX_CARD_TOKENS = 5_000_000;
 
+export const PRICING_SYNC_SOURCES = ["openrouter", "models.dev", "litellm", "builtin"] as const;
+export type PricingSyncSource = (typeof PRICING_SYNC_SOURCES)[number];
+
 export const TUI_TERMINAL_IDS = [
   "auto",
   "ghostty",

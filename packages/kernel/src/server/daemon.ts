@@ -1076,7 +1076,7 @@ export class KilndServer {
   }
 
   /**
-   * Synchronizes `config/pricing.yaml` from public price catalogs (`models.dev` / `litellm`)
+   * Synchronizes `config/pricing.yaml` from OpenRouter (`openrouter.ai`)
    * or the built-in offline baseline while keeping user custom overrides intact.
    */
   async syncModelPricing(input: SyncPricingRequest = {}): Promise<SyncPricingResponse> {

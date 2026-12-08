@@ -1,13 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { type ProviderEntry, type RunEvent, type SessionRef } from "@kiln/protocol";
+import { buildPiPromptPayload } from "./attachment-input.js";
 import {
-  type BackendCapabilities,
-  type ProviderEntry,
-  type RunEvent,
-  type SessionRef,
-} from "@kiln/protocol";
-import {
+  PI_RPC_CAPABILITIES,
   extractPiRawUsage,
   extractPiToolResultDetail,
   mergePiModels,
@@ -55,19 +52,7 @@ import { emitPiFallbackUsageEvent, flushPiTurnUsageEvent } from "./pi-rpc-usage.
 const DEFAULT_CANCEL_TIMEOUT_MS = 3_000;
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
-export const PI_RPC_CAPABILITIES: BackendCapabilities = {
-  interactiveChat: true,
-  approvals: false,
-  mcpInjection: false,
-  usageCacheBreakdown: true,
-  interrupt: true,
-  imageInput: true,
-  cacheWriteTelemetry: true,
-  contextWindowTelemetry: true,
-  nativeQuotaWindow: false,
-  readOnlySandbox: true,
-  warmSessionReuse: true,
-};
+export { PI_RPC_CAPABILITIES };
 
 export interface PiRpcBackendOptions {
   provider: ProviderEntry;
@@ -354,7 +339,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
     return mergePiModels(this.discoveredModels ?? [], this.provider.custom_models);
   }
 
-  async capabilities(_agent: string): Promise<BackendCapabilities> {
+  async capabilities(_agent: string) {
     this.assertNotDisposed();
     return { ...PI_RPC_CAPABILITIES };
   }
@@ -539,7 +524,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       const initialPrompt = runSpec.systemPrompt
         ? `${runSpec.systemPrompt.trim()}\n\n${runSpec.prompt}`
         : runSpec.prompt;
-      await proc.request({ type: "prompt", message: initialPrompt }, undefined, {
+      await proc.request(buildPiPromptPayload(initialPrompt, runSpec.attachments), undefined, {
         id: `${sessionId}-prompt-1`,
         timeoutMs: this.rpcTimeoutMs,
       });

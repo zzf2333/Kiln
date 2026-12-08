@@ -19,9 +19,7 @@ import { readOptionalText } from "./pending-decisions.js";
 
 export { BUILTIN_MODEL_PRICING, lookupModelPrice };
 
-export const MODELS_DEV_PRICING_URL = "https://models.dev/api.json";
-export const LITELLM_PRICING_URL =
-  "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+export const OPENROUTER_PRICING_URL = "https://openrouter.ai/api/v1/models";
 export const DEFAULT_PRICING_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_PRICING_FETCH_TIMEOUT_MS = 6_000;
 
@@ -30,12 +28,10 @@ const OFFICIAL_PROVIDER_PRIORITY = [
   "anthropic",
   "google",
   "deepseek",
-  "xai",
-  "mistral",
-  "alibaba",
+  "x-ai",
+  "mistralai",
   "qwen",
-  "zhipuai",
-  "zai",
+  "z-ai",
   "moonshotai",
   "minimax",
 ] as const;
@@ -57,7 +53,25 @@ function isNonNegativeFinite(value: unknown): value is number {
 }
 
 function isPositiveFiniteInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function parseNonNegativePerMillionPrice(value: unknown): number | undefined {
+  let parsed: number;
+  if (typeof value === "number") {
+    parsed = value;
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    parsed = Number(trimmed);
+  } else {
+    return undefined;
+  }
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return undefined;
+  }
+  const perMillion = roundPricePerMillion(parsed * 1_000_000);
+  return Number.isFinite(perMillion) && perMillion >= 0 ? perMillion : undefined;
 }
 
 function storeCatalogEntry(
@@ -73,135 +87,118 @@ function storeCatalogEntry(
   }
 }
 
-/**
- * Parses `https://models.dev/api.json` where prices are already USD per 1M tokens.
- * Prioritizes official vendor providers over proxy aggregators when populating bare model keys.
- */
-export function parseModelsDevCatalog(raw: unknown): Record<string, ModelPricing> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return {};
+function classifyOpenRouterEntry(rawId: string): {
+  tier: 0 | 1 | 2 | 3;
+  providerRank: number;
+  slashIdx: number;
+} {
+  const lower = rawId.toLowerCase();
+  const slashIdx = rawId.indexOf("/");
+  const provider = slashIdx > 0 ? lower.slice(0, slashIdx).replace(/^~/, "") : "";
+  if (lower.includes(":") || provider === "openrouter") {
+    return { tier: 3, providerRank: Number.MAX_SAFE_INTEGER, slashIdx };
   }
-
-  const providers = raw as Record<string, unknown>;
-  const providerEntries = Object.entries(providers).sort(([a], [b]) => {
-    const rankA = OFFICIAL_PROVIDER_PRIORITY.indexOf(
-      a.toLowerCase() as (typeof OFFICIAL_PROVIDER_PRIORITY)[number],
-    );
-    const rankB = OFFICIAL_PROVIDER_PRIORITY.indexOf(
-      b.toLowerCase() as (typeof OFFICIAL_PROVIDER_PRIORITY)[number],
-    );
-    const effA = rankA === -1 ? Number.MAX_SAFE_INTEGER : rankA;
-    const effB = rankB === -1 ? Number.MAX_SAFE_INTEGER : rankB;
-    if (effA !== effB) return effA - effB;
-    return a.localeCompare(b);
-  });
-
-  const catalog: Record<string, ModelPricing> = {};
-  for (const [providerId, providerVal] of providerEntries) {
-    if (!providerVal || typeof providerVal !== "object") continue;
-    const modelsObj = (providerVal as { models?: unknown }).models;
-    if (!modelsObj || typeof modelsObj !== "object" || Array.isArray(modelsObj)) continue;
-
-    const isOfficial = OFFICIAL_PROVIDER_PRIORITY.includes(
-      providerId.toLowerCase() as (typeof OFFICIAL_PROVIDER_PRIORITY)[number],
-    );
-
-    for (const [modelKey, modelVal] of Object.entries(modelsObj as Record<string, unknown>)) {
-      if (!modelVal || typeof modelVal !== "object") continue;
-      const cost = (modelVal as { cost?: unknown }).cost;
-      if (!cost || typeof cost !== "object") continue;
-
-      const c = cost as Record<string, unknown>;
-      if (!isNonNegativeFinite(c.input) || !isNonNegativeFinite(c.output)) continue;
-      const cached = isNonNegativeFinite(c.cache_read) ? c.cache_read : c.input;
-      const limitObj = (modelVal as { limit?: unknown }).limit;
-      const contextRaw =
-        limitObj && typeof limitObj === "object" && !Array.isArray(limitObj)
-          ? (limitObj as Record<string, unknown>).context
-          : undefined;
-      const pricing: ModelPricing = {
-        in: roundPricePerMillion(c.input),
-        cached: roundPricePerMillion(cached),
-        ...(isNonNegativeFinite(c.cache_write)
-          ? { cache_write: roundPricePerMillion(c.cache_write) }
-          : {}),
-        out: roundPricePerMillion(c.output),
-        ...(isPositiveFiniteInt(contextRaw) ? { context_window: Math.trunc(contextRaw) } : {}),
-      };
-
-      const explicitId =
-        typeof (modelVal as { id?: unknown }).id === "string"
-          ? (modelVal as { id: string }).id.trim()
-          : modelKey.trim();
-
-      if (explicitId) {
-        storeCatalogEntry(catalog, `${providerId}/${explicitId}`, pricing, true);
-        storeCatalogEntry(
-          catalog,
-          explicitId,
-          pricing,
-          isOfficial && catalog[explicitId.toLowerCase()] === undefined,
-        );
-      }
-      storeCatalogEntry(catalog, `${providerId}/${modelKey}`, pricing, true);
-      storeCatalogEntry(catalog, modelKey, pricing, false);
-    }
+  if (lower.startsWith("~")) {
+    return { tier: 2, providerRank: Number.MAX_SAFE_INTEGER, slashIdx };
   }
-
-  return catalog;
+  const officialIdx = OFFICIAL_PROVIDER_PRIORITY.indexOf(
+    provider as (typeof OFFICIAL_PROVIDER_PRIORITY)[number],
+  );
+  if (officialIdx !== -1) {
+    return { tier: 0, providerRank: officialIdx, slashIdx };
+  }
+  return { tier: 1, providerRank: Number.MAX_SAFE_INTEGER, slashIdx };
 }
 
 /**
- * Parses LiteLLM `model_prices_and_context_window.json`, converting per-token USD prices
- * (`input_cost_per_token`, `cache_read_input_token_cost`, `output_cost_per_token`) into $/1M tokens.
+ * Parses `https://openrouter.ai/api/v1/models` (`{ data: [...] }`), converting per-token USD
+ * strings (`prompt`, `completion`, `input_cache_read`, `input_cache_write`) into $/1M tokens.
+ * Prioritizes canonical official entries so `:batch` / `:free` / `:tee` / `~alias` never clobber bare keys.
  */
-export function parseLiteLlmCatalog(raw: unknown): Record<string, ModelPricing> {
+export function parseOpenRouterCatalog(raw: unknown): Record<string, ModelPricing> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return {};
   }
+  const data = (raw as { data?: unknown }).data;
+  if (!Array.isArray(data)) {
+    return {};
+  }
 
-  const entries = Object.entries(raw as Record<string, unknown>).sort(([a], [b]) => {
-    const hasSlashA = a.includes("/") ? 1 : 0;
-    const hasSlashB = b.includes("/") ? 1 : 0;
-    if (hasSlashA !== hasSlashB) return hasSlashA - hasSlashB;
-    return a.localeCompare(b);
+  const normalized: Array<{
+    id: string;
+    rec: Record<string, unknown>;
+    tier: 0 | 1 | 2 | 3;
+    providerRank: number;
+    slashIdx: number;
+  }> = [];
+
+  for (const item of data) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!rawId) continue;
+    const rank = classifyOpenRouterEntry(rawId);
+    normalized.push({ id: rawId, rec, ...rank });
+  }
+
+  normalized.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.providerRank !== b.providerRank) return a.providerRank - b.providerRank;
+    return a.id.localeCompare(b.id);
   });
 
   const catalog: Record<string, ModelPricing> = {};
-  for (const [rawKey, entryVal] of entries) {
-    if (rawKey === "sample_spec" || !entryVal || typeof entryVal !== "object") continue;
-    const entry = entryVal as Record<string, unknown>;
-    if (
-      !isNonNegativeFinite(entry.input_cost_per_token) ||
-      !isNonNegativeFinite(entry.output_cost_per_token)
-    ) {
-      continue;
-    }
-    const rawCache = isNonNegativeFinite(entry.cache_read_input_token_cost)
-      ? entry.cache_read_input_token_cost
-      : entry.input_cost_per_token;
-    const rawCacheWrite = isNonNegativeFinite(entry.cache_creation_input_token_cost)
-      ? roundPricePerMillion(entry.cache_creation_input_token_cost * 1_000_000)
-      : undefined;
-    const rawContext = isPositiveFiniteInt(entry.max_input_tokens)
-      ? Math.trunc(entry.max_input_tokens)
-      : isPositiveFiniteInt(entry.max_tokens)
-        ? Math.trunc(entry.max_tokens)
+  for (const { id: rawId, rec, tier, slashIdx } of normalized) {
+    const pricingObj = rec.pricing;
+    if (!pricingObj || typeof pricingObj !== "object" || Array.isArray(pricingObj)) continue;
+    const p = pricingObj as Record<string, unknown>;
+    const promptPerMillion = parseNonNegativePerMillionPrice(p.prompt);
+    const completionPerMillion = parseNonNegativePerMillionPrice(p.completion);
+    if (promptPerMillion === undefined || completionPerMillion === undefined) continue;
+
+    const cacheReadPerMillion =
+      parseNonNegativePerMillionPrice(p.input_cache_read) ?? promptPerMillion;
+    const cacheWritePerMillion = parseNonNegativePerMillionPrice(p.input_cache_write);
+    const topCtx =
+      rec.top_provider && typeof rec.top_provider === "object" && !Array.isArray(rec.top_provider)
+        ? (rec.top_provider as Record<string, unknown>).context_length
+        : undefined;
+    const contextRaw = isPositiveFiniteInt(rec.context_length)
+      ? rec.context_length
+      : isPositiveFiniteInt(topCtx)
+        ? topCtx
         : undefined;
 
     const pricing: ModelPricing = {
-      in: roundPricePerMillion(entry.input_cost_per_token * 1_000_000),
-      cached: roundPricePerMillion(rawCache * 1_000_000),
-      ...(rawCacheWrite !== undefined ? { cache_write: rawCacheWrite } : {}),
-      out: roundPricePerMillion(entry.output_cost_per_token * 1_000_000),
-      ...(rawContext !== undefined ? { context_window: rawContext } : {}),
+      in: promptPerMillion,
+      cached: cacheReadPerMillion,
+      ...(cacheWritePerMillion !== undefined ? { cache_write: cacheWritePerMillion } : {}),
+      out: completionPerMillion,
+      ...(contextRaw !== undefined ? { context_window: contextRaw } : {}),
     };
 
-    storeCatalogEntry(catalog, rawKey, pricing, true);
-    const slashIdx = rawKey.lastIndexOf("/");
-    if (slashIdx >= 0 && slashIdx + 1 < rawKey.length) {
-      const bare = rawKey.slice(slashIdx + 1);
-      storeCatalogEntry(catalog, bare, pricing, false);
+    storeCatalogEntry(catalog, rawId, pricing, true);
+    if (tier <= 1) {
+      if (slashIdx >= 0 && slashIdx + 1 < rawId.length) {
+        storeCatalogEntry(catalog, rawId.slice(slashIdx + 1), pricing, false);
+      }
+      const slug = typeof rec.canonical_slug === "string" ? rec.canonical_slug.trim() : "";
+      if (slug && !slug.includes(":") && !slug.startsWith("~")) {
+        storeCatalogEntry(catalog, slug, pricing, false);
+        const slugSlash = slug.indexOf("/");
+        if (slugSlash >= 0 && slugSlash + 1 < slug.length) {
+          storeCatalogEntry(catalog, slug.slice(slugSlash + 1), pricing, false);
+        }
+      }
+    } else if (tier === 2) {
+      const stripped = rawId.slice(1).trim();
+      if (stripped) {
+        storeCatalogEntry(catalog, stripped, pricing, false);
+        const sIdx = stripped.indexOf("/");
+        if (sIdx >= 0 && sIdx + 1 < stripped.length) {
+          storeCatalogEntry(catalog, stripped.slice(sIdx + 1), pricing, false);
+        }
+      }
     }
   }
 
@@ -311,7 +308,7 @@ function readFreshDiskCache(
   if (raw === null) return null;
   try {
     const parsed = PricingCatalogCacheSchema.parse(JSON.parse(raw) as unknown);
-    if (parsed.source === "builtin") return null;
+    if (parsed.source !== "openrouter") return null;
     if (nowMs - parsed.fetched_at_ms >= ttlMs) return null;
     return {
       source: parsed.source,
@@ -337,7 +334,7 @@ export interface SyncModelPricingOptions {
 
 /**
  * Synchronizes `config/pricing.yaml` strictly for configured role models, historically billed
- * turns, and user custom overrides using local agent catalogs -> `models.dev` -> `litellm` ->
+ * turns, and user custom overrides using local agent catalogs -> OpenRouter (`openrouter.ai`) ->
  * built-in offline baseline, pruning unused auto-synced entries cleanly.
  */
 export async function syncModelPricing(
@@ -351,7 +348,7 @@ export async function syncModelPricing(
   const force = options.request?.force === true;
   const restoreModel = options.request?.restore_model?.trim();
 
-  // 1. Resolve catalog: fresh 24h disk cache -> models.dev -> litellm -> builtin offline snapshot
+  // 1. Resolve catalog: fresh 24h OpenRouter disk cache -> OpenRouter API -> builtin offline snapshot
   let source: PricingSyncSource = "builtin";
   let fromCache = false;
   let syncedAt = new Date(nowMs).toISOString();
@@ -368,32 +365,17 @@ export async function syncModelPricing(
     catalog = cached.catalog;
     fromCache = true;
   } else {
-    const errors: string[] = [];
-
+    let fetchError: string | null = null;
     try {
-      const modelsDevRaw = await fetchJsonReadOnly(MODELS_DEV_PRICING_URL, fetchImpl, timeoutMs);
-      const parsed = parseModelsDevCatalog(modelsDevRaw);
+      const openRouterRaw = await fetchJsonReadOnly(OPENROUTER_PRICING_URL, fetchImpl, timeoutMs);
+      const parsed = parseOpenRouterCatalog(openRouterRaw);
       if (Object.keys(parsed).length === 0) {
-        throw new Error("models.dev catalog returned zero pricing entries");
+        throw new Error("OpenRouter catalog returned zero pricing entries");
       }
-      source = "models.dev";
+      source = "openrouter";
       catalog = parsed;
     } catch (err) {
-      errors.push(`models.dev: ${err instanceof Error ? err.message : String(err)}`);
-    }
-
-    if (source === "builtin") {
-      try {
-        const liteLlmRaw = await fetchJsonReadOnly(LITELLM_PRICING_URL, fetchImpl, timeoutMs);
-        const parsed = parseLiteLlmCatalog(liteLlmRaw);
-        if (Object.keys(parsed).length === 0) {
-          throw new Error("LiteLLM catalog returned zero pricing entries");
-        }
-        source = "litellm";
-        catalog = parsed;
-      } catch (err) {
-        errors.push(`litellm: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      fetchError = err instanceof Error ? err.message : String(err);
     }
 
     if (source !== "builtin") {
@@ -407,7 +389,7 @@ export async function syncModelPricing(
       writeFileAtomic(options.store.paths.pricingCacheFile, `${JSON.stringify(cachePayload)}\n`);
     } else {
       catalog = { ...BUILTIN_MODEL_PRICING };
-      warning = `远程单价源不可用，已使用内置离线基线（${errors.join("; ")}）`;
+      warning = `OpenRouter 单价同步不可用，已使用内置离线基线（${fetchError ?? "unknown error"}）`;
     }
   }
 
@@ -529,6 +511,9 @@ export function isPricingSyncStale(
 ): boolean {
   if (!pricing?.sync?.synced_at) {
     return pricing === null;
+  }
+  if (pricing.sync.source === "models.dev" || pricing.sync.source === "litellm") {
+    return true;
   }
   const parsedMs = Date.parse(pricing.sync.synced_at);
   if (!Number.isFinite(parsedMs)) {

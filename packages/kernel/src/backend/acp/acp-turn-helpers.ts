@@ -1,6 +1,5 @@
-import fs from "node:fs";
 import type { ContentBlock, SessionNotification } from "@agentclientprotocol/sdk";
-import { MAX_ATTACHMENT_BYTES } from "@kiln/protocol";
+import { readValidAttachmentsBase64 } from "../attachment-input.js";
 import type { TurnEventQueue } from "../stdio-rpc.js";
 import type { RunAttachmentInput } from "../types.js";
 import { createContextWindowEvent } from "../usage-normalizer.js";
@@ -18,21 +17,12 @@ export function buildAcpPromptBlocks(
     return blocks;
   }
 
-  for (const att of attachments) {
-    try {
-      const st = fs.statSync(att.path);
-      if (!st.isFile() || st.size <= 0 || st.size > MAX_ATTACHMENT_BYTES) {
-        continue;
-      }
-      const data = fs.readFileSync(att.path).toString("base64");
-      blocks.push({
-        type: "image",
-        mimeType: att.mimeType,
-        data,
-      });
-    } catch {
-      // Ignore unreadable attachment files so text execution still proceeds.
-    }
+  for (const att of readValidAttachmentsBase64(attachments)) {
+    blocks.push({
+      type: "image",
+      mimeType: att.mimeType,
+      data: att.data,
+    });
   }
   return blocks;
 }

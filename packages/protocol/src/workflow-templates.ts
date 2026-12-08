@@ -4,7 +4,7 @@ export function createDefaultWorkflowTemplates(): WorkflowTemplate[] {
   return [
     {
       id: "standard_dev",
-      name: "标准开发（含 3↔4 循环与真实验收）",
+      name: "标准开发（闭环审查与真实验收）",
       description: "调研/方案（可选）→ [实施 ↔ 门禁 ↔ 真实验收 ↔ 独立审查] → 合并交付",
       builtin: true,
       blueprint: buildCustomWorkflow({
