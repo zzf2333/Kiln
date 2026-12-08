@@ -52,6 +52,23 @@ import { emitPiFallbackUsageEvent, flushPiTurnUsageEvent } from "./pi-rpc-usage.
 const DEFAULT_CANCEL_TIMEOUT_MS = 3_000;
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
+export const PI_WORKER_TOOL_HYGIENE_PROMPT = [
+  "Kiln worker tool-hygiene & context discipline:",
+  "1. ALWAYS use native `read` (with `offset` and `limit`, max ~120 lines per read) and `grep`/`find`/`ls` to inspect code; NEVER run `bash` `cat`, `head`, `tail`, `sed -n`, or `nl` to dump files.",
+  "2. ALWAYS use native `edit` or `write` to modify/create files; NEVER use `bash` `python3 <<EOF` or `cat <<EOF` heredoc rewrites.",
+  "3. Bound noisy `bash` command outputs (`| tail -n 30` or `--reporter=dot` for test/lint runs) and avoid redundant re-runs of already-passing full suites when only targeted checks are needed mid-flight.",
+  "4. Stay strictly inside `cwd`: NEVER read external `tasks/*/accept_probes`, `tasks/*/runs/`, or run `git clone` against external/upstream repositories.",
+].join("\n");
+
+function readNonNegativeInt(...candidates: unknown[]): number | undefined {
+  for (const val of candidates) {
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+      return Math.trunc(val);
+    }
+  }
+  return undefined;
+}
+
 export { PI_RPC_CAPABILITIES };
 
 export interface PiRpcBackendOptions {
@@ -383,6 +400,13 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       args.push("--tools", "read,grep,find,ls", "--no-mcp");
     } else if (runSpec.role === "verifier") {
       args.push("--exclude-tools", "edit");
+    } else {
+      const hasExplicitAppendSystemPrompt = this.provider.args.some(
+        (arg) => arg === "--append-system-prompt" || arg.startsWith("--append-system-prompt="),
+      );
+      if (!hasExplicitAppendSystemPrompt) {
+        args.push("--append-system-prompt", PI_WORKER_TOOL_HYGIENE_PROMPT);
+      }
     }
 
     const hasExplicitSessionFlag =
@@ -831,6 +855,46 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
           accumulateMessageUsage(session.usageState, extracted);
           this.flushPendingTurnUsage(session, turn, at);
         }
+        break;
+      }
+      case "auto_compaction_end":
+      case "compaction_end":
+      case "compaction": {
+        if (msg.aborted === true) {
+          break;
+        }
+        const resultObj =
+          msg.result && typeof msg.result === "object"
+            ? (msg.result as Record<string, unknown>)
+            : null;
+        if (
+          !resultObj &&
+          typeof msg.errorMessage === "string" &&
+          msg.errorMessage.trim().length > 0 &&
+          msg.tokensBefore === undefined &&
+          msg.tokensAfter === undefined
+        ) {
+          break;
+        }
+        const tokensBefore = readNonNegativeInt(
+          resultObj?.tokensBefore,
+          msg.tokensBefore,
+          msg.tokens_before,
+        );
+        const tokensAfter = readNonNegativeInt(
+          resultObj?.tokensAfter,
+          resultObj?.estimatedTokensAfter,
+          msg.tokensAfter,
+          msg.estimatedTokensAfter,
+          msg.tokens_after,
+        );
+        turn.queue.push({
+          kind: "compaction",
+          at,
+          ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+          ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+          source: "provider",
+        });
         break;
       }
       case "agent_end": {
