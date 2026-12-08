@@ -28,6 +28,8 @@ function isRateLimitErrorMessage(message: string): boolean {
   return RATE_LIMIT_MESSAGE_RE.test(message);
 }
 import { resolveRunAttachmentInputs } from "./attachments.js";
+import { shouldPreferSequentialAcceptBeforeReview } from "./accept-guidance.js";
+import { recordParallelVerifyBoardOutcomes } from "./orchestrator-board-log.js";
 import { resolveParallelAcceptAndReviewOutcome } from "./parallel-verify-resolve.js";
 import {
   buildParallelMcpMount,
@@ -44,6 +46,17 @@ export async function dispatchParallelAcceptReviewStageRun(
   acceptAssign: ResolvedRoleAssignment,
   pair: ParallelVerifyPair,
 ): Promise<boolean> {
+  const ep =
+    plan.card.contract.evidence_policy ?? host.store.readSpace(plan.card.space)?.evidence_policy;
+  if (
+    shouldPreferSequentialAcceptBeforeReview({
+      card: plan.card,
+      ...(ep !== undefined ? { evidencePolicy: ep } : {}),
+    })
+  ) {
+    return false;
+  }
+
   const reviewAssign = resolveReviewPeerAssignment(host, plan, pair, acceptAssign);
   if (!reviewAssign) return false;
 
@@ -508,6 +521,14 @@ export async function dispatchParallelAcceptReviewStageRun(
           ? { reviewRateLimitDetail: reviewRes.rateLimitDetail }
           : {}),
         ...(reviewStart.error !== undefined ? { reviewStartError: reviewStart.error } : {}),
+      });
+      recordParallelVerifyBoardOutcomes({
+        store: host.store,
+        taskId: plan.taskId,
+        acceptDirName,
+        reviewDirName,
+        acceptRunMeta,
+        reviewRunMeta,
       });
     } finally {
       cleanupVerifierBlackboxWorkspace(host.store.paths.runDir(plan.taskId, acceptDirName));

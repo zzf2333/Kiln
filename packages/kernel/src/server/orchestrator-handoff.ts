@@ -270,6 +270,7 @@ export interface BuildHandoffParams {
   boardDiskPath?: string;
   activeSlice?: string;
   completedSlices?: readonly string[];
+  probeCheckHint?: string | null;
 }
 
 function buildLayer0WorkspaceSafetyNote(card: TaskCard, role: RoleId, stage: StageId): string {
@@ -469,6 +470,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     boardDiskPath,
     activeSlice,
     completedSlices,
+    probeCheckHint,
   } = params;
 
   const brief = readOptionalText(store.paths.briefMd(card.id)) ?? "";
@@ -806,6 +808,11 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
       ].join("\n")
     : "";
 
+  const probeCheckHintSection =
+    probeCheckHint && probeCheckHint.trim().length > 0
+      ? [`## 冻结探针快速自检提示`, probeCheckHint.trim()].join("\n")
+      : "";
+
   const tailSections = [
     advisorContextSection,
     escalationDeltaSection,
@@ -814,6 +821,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
     verifierPlaybookSection,
     spaceAcceptScenariosSection,
     taskBoardSection,
+    probeCheckHintSection,
     acceptDeltaSection,
     derivedPickupSection,
     failureDeltaSection,

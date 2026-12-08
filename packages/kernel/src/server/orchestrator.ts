@@ -29,7 +29,6 @@ import {
   resolveTaskWorkflow,
   resolveWorkflowStepAt,
   serializeFrontmatterMarkdown,
-  validateSplitCardsDag,
   type AcceptEntryConfig,
   type AcceptEvidencePolicy,
   type AcceptVerificationReport,
@@ -223,22 +222,42 @@ import {
   type AcceptEnvStarterFn,
 } from "./accept-env.js";
 import {
+  DEFAULT_COLD_RESET_CONTEXT_PERCENT,
   buildAcceptFailureDeltaSummary,
   buildAcceptMissingEvidenceEscalation,
   buildGateFailureDeltaSummary,
   buildIntegrationVerifyFailureQuestion,
   countConsecutiveAcceptFailures,
+  isReceiptSchemaOnlyGateFailure,
   shouldForceColdImplementSession,
+  shouldPreferSequentialAcceptBeforeReview,
 } from "./accept-guidance.js";
 import { validateVerifierEvidenceGate } from "./accept-evidence.js";
 import { extractDeterministicTaskRetro, runAiTaskRetro } from "./retro-engine.js";
 import {
+  DEFAULT_CROSS_STAGE_REWORK_TTL_MS,
   DEFAULT_WARM_CACHE_TTL_MS,
   WARM_CONTEXT_PERCENT_LIMIT,
   WARM_MAX_CONSECUTIVE_REUSES,
   WarmSessionPool,
   buildStageSessionSlotKey,
 } from "./orchestrator-warm-pool.js";
+import {
+  appendTaskBoardEntryBestEffort,
+  buildReworkProbeCheckHint,
+  collectLatestImplementReworkContext,
+  compactBoardText,
+  computeAndRecordSubtaskWaves,
+  decideWarmImplementPrompt,
+  evaluateOrchestratorImplementEscalation,
+  getTaskBoardDiskPath,
+  readRecentTaskBoardEntriesSafe,
+  recordAcceptBoardEntry,
+  recordReviewBoardEntry,
+  recordWorkerGateBoardEntries,
+  resolveImplementColdContextThreshold,
+  validateMidFlightSubtaskPartition,
+} from "./orchestrator-efficiency.js";
 import {
   buildAcceptCmdAdvisorRequest,
   buildAcceptCmdErrorDecision,
@@ -456,7 +475,7 @@ export class KilnOrchestrator {
     req: ApprovalRequestEvent;
   }> = [];
   private readonly scheduler: KilnScheduler;
-  private readonly warmPool = new WarmSessionPool();
+  private readonly warmPool: WarmSessionPool;
   private readonly spaceMergeLock = new SpaceMergeLock();
   private readonly recentSpaceCompletedAtMs = new Map<string, number>();
   private readonly stallCheckIntervalMs: number;
@@ -494,6 +513,7 @@ export class KilnOrchestrator {
     this.overnightDecisionTimeoutMs =
       options.overnightDecisionTimeoutMs ?? DEFAULT_OVERNIGHT_DECISION_TIMEOUT_MS;
     this.nowMs = options.nowMs ?? (() => Date.now());
+    this.warmPool = new WarmSessionPool({ now: () => this.nowMs() });
 
     this.scheduler = new KilnScheduler({
       store: this.store,
@@ -1322,6 +1342,14 @@ export class KilnOrchestrator {
     this.pendingDecisions.set(parsed);
     try {
       const nextState = this.stateMachine.requestDecision(taskId, parsed, parsed.created_at);
+      appendTaskBoardEntryBestEffort(this.store, taskId, {
+        stage: "system",
+        role: "kernel",
+        ...(parsed.run_id ? { run_id: parsed.run_id } : {}),
+        kind: "decision",
+        status: "info",
+        summary: `待裁决 (${parsed.reason}/${parsed.category}): ${compactBoardText(parsed.question, 140)}`,
+      });
       this.syncCaffeinate();
       this.sseHub.publish({
         type: "decision.requested",
@@ -1897,6 +1925,17 @@ export class KilnOrchestrator {
         : null;
     const { previousFailureSummary, previousReviewSummary, previousAcceptSummary } =
       this.buildPreviousDeltaSummaries(params.card.id, params.card, params.stage);
+    const boardEntries = readRecentTaskBoardEntriesSafe(this.store, params.card.id, 12);
+    const probeCheckHint = buildReworkProbeCheckHint({
+      store: this.store,
+      card: params.card,
+      stage: params.stage,
+      round: params.round,
+      mcpEnabled: params.mcpEnabled,
+      hasPriorReworkSignal: Boolean(
+        previousFailureSummary || previousReviewSummary || previousAcceptSummary,
+      ),
+    });
     return buildHandoffPayload({
       store: this.store,
       ...params,
@@ -1904,6 +1943,10 @@ export class KilnOrchestrator {
       previousFailureSummary,
       previousReviewSummary,
       previousAcceptSummary,
+      ...(boardEntries.length > 0
+        ? { boardEntries, boardDiskPath: getTaskBoardDiskPath(this.store, params.card.id) }
+        : {}),
+      ...(probeCheckHint !== null ? { probeCheckHint } : {}),
     });
   }
 
@@ -2876,7 +2919,29 @@ export class KilnOrchestrator {
       );
     }
 
-    const assignment = plan.roleAssignment;
+    let assignment = plan.roleAssignment;
+    if (plan.stage === "implement" && plan.role === "worker" && !assignment.escalatedFrom) {
+      const esc = evaluateOrchestratorImplementEscalation({
+        store: this.store,
+        card: plan.card,
+        currentWindowRuns: this.listCurrentWindowRuns(plan.taskId, plan.card),
+        assignment,
+        rosterConfig: this.store.readEffectiveRosterConfig(),
+        agentCapabilitiesMap: this.agentCapabilitiesMap,
+        isCoolingDown: (key) => this.providerHealth?.isInCooldown(key.agent, this.nowMs()) ?? false,
+      });
+      if (esc) {
+        const prevRole = assignment.rosterRoleId ?? "fast_fix";
+        assignment = esc.escalatedAssignment;
+        appendTaskBoardEntryBestEffort(this.store, plan.taskId, {
+          stage: "system",
+          role: "kernel",
+          kind: "decision",
+          status: "info",
+          summary: `实施槽位自动升档: ${prevRole} -> ${assignment.rosterRoleId ?? "main_dev"} (${esc.reason})`,
+        });
+      }
+    }
     const backend = await this.findBackendWithAgent(assignment.backendId, assignment.agent);
     if (!backend) {
       throw new Error(
@@ -3077,7 +3142,20 @@ export class KilnOrchestrator {
 
     if (plan.stage === "accept" && plan.role === "verifier") {
       const pair = resolveParallelVerifyPair(plan.card, plan.stepIndex ?? null, plan.card.track);
-      if (pair && (effectiveAcceptEntry ?? { kind: "none" as const }).kind === "none") {
+      const effectiveEvidencePolicy =
+        plan.card.contract.evidence_policy ??
+        this.store.readSpace(plan.card.space)?.evidence_policy;
+      const preferSequential = shouldPreferSequentialAcceptBeforeReview({
+        card: plan.card,
+        ...(effectiveEvidencePolicy !== undefined
+          ? { evidencePolicy: effectiveEvidencePolicy }
+          : {}),
+      });
+      if (
+        pair &&
+        !preferSequential &&
+        (effectiveAcceptEntry ?? { kind: "none" as const }).kind === "none"
+      ) {
         if (
           await dispatchParallelAcceptReviewStageRun(
             this.buildParallelVerifyHost(),
@@ -3435,15 +3513,41 @@ export class KilnOrchestrator {
     }
 
     let pathologicallyBlocked = false;
+    let implReworkCtx: ReturnType<typeof collectLatestImplementReworkContext> | null = null;
+    let implPreservedForRework = false;
+    let implContextLimit = WARM_CONTEXT_PERCENT_LIMIT;
+    let implConsecutiveGateFailure = false;
+    let implConsecutiveAcceptFailures = 0;
     if (plan.stage === "implement") {
+      const currentWindowRuns = this.listCurrentWindowRuns(plan.taskId, plan.card);
+      implReworkCtx = collectLatestImplementReworkContext({
+        store: this.store,
+        taskId: plan.taskId,
+        currentWindowRuns,
+      });
+      const peekedWarm = this.warmPool.peekWarmEntry(
+        plan.taskId,
+        stageSlot,
+        this.nowMs(),
+        this.getWarmCacheTtlMs(),
+      );
+      implPreservedForRework = peekedWarm?.preservedForRework === true;
+      implContextLimit = resolveImplementColdContextThreshold({
+        preservedForRework: implPreservedForRework,
+        lastGate: implReworkCtx.lastGate,
+      });
+      implConsecutiveGateFailure = this.hasConsecutiveSameGateFailure(plan.taskId, plan.card, 2);
+      implConsecutiveAcceptFailures = countConsecutiveAcceptFailures(
+        this.store,
+        plan.taskId,
+        currentWindowRuns,
+      );
       pathologicallyBlocked = shouldForceColdImplementSession({
         round: plan.round,
-        hasConsecutiveGateFailure: this.hasConsecutiveSameGateFailure(plan.taskId, plan.card, 2),
-        consecutiveAcceptFailures: countConsecutiveAcceptFailures(
-          this.store,
-          plan.taskId,
-          this.listCurrentWindowRuns(plan.taskId, plan.card),
-        ),
+        hasConsecutiveGateFailure: implConsecutiveGateFailure,
+        consecutiveAcceptFailures: implConsecutiveAcceptFailures,
+        contextPercent: peekedWarm?.lastContextPercent ?? null,
+        coldContextThreshold: implContextLimit,
       });
     } else if (plan.stage === "verify") {
       pathologicallyBlocked = this.hasConsecutiveSameGateFailure(plan.taskId, plan.card, 2);
@@ -3485,8 +3589,9 @@ export class KilnOrchestrator {
             stepLabel: assignment.stepLabel,
             customInstructions: assignment.customInstructions,
           },
-          Date.now(),
+          this.nowMs(),
           this.getWarmCacheTtlMs(),
+          plan.stage === "implement" ? { contextPercentLimit: implContextLimit } : undefined,
         )
       : null;
 
@@ -3498,13 +3603,68 @@ export class KilnOrchestrator {
       }
     }
 
+    let warmMessageOverride: string | null = null;
+    if (warmEntry !== null && plan.stage === "implement" && implReworkCtx !== null) {
+      const prevSummaries = this.buildPreviousDeltaSummaries(plan.taskId, plan.card, "implement");
+      const probeCheckHint = buildReworkProbeCheckHint({
+        store: this.store,
+        card: plan.card,
+        stage: "implement",
+        round: plan.round,
+        mcpEnabled: caps.mcpInjection,
+        hasPriorReworkSignal:
+          implReworkCtx.hasReworkSignal ||
+          Boolean(
+            prevSummaries.previousFailureSummary ||
+            prevSummaries.previousReviewSummary ||
+            prevSummaries.previousAcceptSummary,
+          ),
+      });
+      const warmDecision = decideWarmImplementPrompt({
+        store: this.store,
+        card: plan.card,
+        runId,
+        round: plan.round,
+        mcpEnabled: caps.mcpInjection,
+        ...(workerDropboxPath !== undefined
+          ? { receiptPath: workerDropboxPath }
+          : !caps.mcpInjection
+            ? { receiptPath: this.store.paths.receiptMd(plan.taskId, runDirName) }
+            : {}),
+        warmEntry,
+        preservedForRework: implPreservedForRework,
+        hasConsecutiveGateFailure: implConsecutiveGateFailure,
+        consecutiveAcceptFailures: implConsecutiveAcceptFailures,
+        reworkContext: implReworkCtx,
+        previousFailureSummary: prevSummaries.previousFailureSummary,
+        previousReviewSummary: prevSummaries.previousReviewSummary,
+        previousAcceptSummary: prevSummaries.previousAcceptSummary,
+        ...(opts?.deliverConflictNote !== undefined
+          ? { deliverConflictNote: opts.deliverConflictNote }
+          : {}),
+        probeCheckHint,
+        boardEntries: readRecentTaskBoardEntriesSafe(this.store, plan.taskId, 12),
+      });
+      if (warmDecision.mode === "cold_fresh") {
+        void backend.cancel(warmEntry.sessionRef).catch(() => {});
+        warmEntry = null;
+      } else {
+        warmMessageOverride = warmDecision.promptDelta;
+      }
+    }
+
     let alreadyPersistedLease = false;
     if (warmEntry !== null) {
       if (!this.isDispatchPlanStillRunnable(plan, allowRunning)) {
         const c = readYamlOptional(this.store.paths.cardYaml(plan.taskId), TaskCardSchema);
         const d = c ? deriveTaskStatus(c, this.store.readStateEvents(plan.taskId)) : null;
         if (d?.status === "paused" && c?.contract_version === plan.contractVersion) {
-          this.warmPool.park(warmEntry, this.getWarmCacheTtlMs());
+          this.warmPool.park(
+            warmEntry,
+            implPreservedForRework
+              ? Math.max(this.getWarmCacheTtlMs(), DEFAULT_CROSS_STAGE_REWORK_TTL_MS)
+              : this.getWarmCacheTtlMs(),
+          );
         } else {
           void backend.cancel(warmEntry.sessionRef).catch(() => {});
         }
@@ -3514,7 +3674,9 @@ export class KilnOrchestrator {
         }
         return;
       }
-      const warmMessage = `# HANDOFF (热会话续跑 · 继承自 ${warmEntry.lastRunId})\n\n${handoff.dynamicTail}`;
+      const warmMessage =
+        warmMessageOverride ??
+        `# HANDOFF (热会话续跑 · 继承自 ${warmEntry.lastRunId})\n\n${handoff.dynamicTail}`;
       const warmSessionRef: SessionRef = {
         ...warmEntry.sessionRef,
         meta: {
@@ -5856,11 +6018,15 @@ export class KilnOrchestrator {
           (card.workspace_mode === "git_worktree"
             ? this.getGitWorktreeDir(taskId)
             : this.store.paths.workspaceDir(taskId));
+        const parkContextLimit =
+          runMeta.stage === "implement"
+            ? DEFAULT_COLD_RESET_CONTEXT_PERCENT
+            : WARM_CONTEXT_PERCENT_LIMIT;
         if (
           backendForRun &&
           capsForRun?.warmSessionReuse === true &&
           reuseCount < WARM_MAX_CONSECUTIVE_REUSES &&
-          (lastContextPercent === null || lastContextPercent < WARM_CONTEXT_PERCENT_LIMIT)
+          (lastContextPercent === null || lastContextPercent < parkContextLimit)
         ) {
           this.warmPool.park(
             {
@@ -5881,7 +6047,7 @@ export class KilnOrchestrator {
               lastRunId: latestRunMeta.run_id,
               reuseCount,
               lastContextPercent,
-              lastUsedAtMs: Date.now(),
+              lastUsedAtMs: this.nowMs(),
             },
             this.getWarmCacheTtlMs(),
           );
@@ -6570,6 +6736,22 @@ export class KilnOrchestrator {
     });
   }
 
+  private preserveImplementWarmSessionForRework(taskId: string, stepIndex?: number | null): void {
+    const slot = buildStageSessionSlotKey("implement", stepIndex ?? null);
+    this.warmPool.preserveForRework(taskId, slot, DEFAULT_CROSS_STAGE_REWORK_TTL_MS, this.nowMs());
+  }
+
+  private refreshLatestImplementWarmSessionForRework(taskId: string, card: TaskCard): void {
+    const runs = this.listCurrentWindowRuns(taskId, card);
+    for (let i = runs.length - 1; i >= 0; i -= 1) {
+      const r = runs[i]!;
+      if (r.meta.stage === "implement") {
+        this.preserveImplementWarmSessionForRework(taskId, r.meta.step_index ?? null);
+        return;
+      }
+    }
+  }
+
   private async advanceToNextStage(
     taskId: string,
     nextStage: StageId,
@@ -6929,6 +7111,14 @@ export class KilnOrchestrator {
         this.syncCaffeinate();
         return;
       }
+      appendTaskBoardEntryBestEffort(this.store, taskId, {
+        stage: "gate",
+        role: "kernel",
+        run_id: runMeta.run_id,
+        kind: "gate",
+        status: "fail",
+        summary: `${effectiveStage} round ${runMeta.round} 缺少回执 (Missing RECEIPT.md)`,
+      });
       await this.applyStageFailure(
         taskId,
         effectiveStage,
@@ -7202,6 +7392,17 @@ export class KilnOrchestrator {
         });
       }
 
+      appendTaskBoardEntryBestEffort(this.store, taskId, {
+        stage: "implement",
+        role: "worker",
+        run_id: runMeta.run_id,
+        kind: "implement",
+        status: "ok",
+        summary: `中间实施步完成 (round ${runMeta.round}, files=${parsedReceipt.frontmatter.changed_paths.length})`,
+        ...(parsedReceipt.frontmatter.changed_paths.length > 0
+          ? { refs: parsedReceipt.frontmatter.changed_paths.slice(0, 8) }
+          : {}),
+      });
       await this.advanceToNextStage(taskId, preNextStep.stage, guard, preNextStep.stepIndex);
       return;
     }
@@ -7351,6 +7552,16 @@ export class KilnOrchestrator {
       }
     }
 
+    recordWorkerGateBoardEntries({
+      store: this.store,
+      taskId,
+      stage: effectiveStage,
+      runMeta,
+      parsedReceipt,
+      gateReport: gateResult.report,
+      gatePassed: gateResult.passed,
+    });
+
     if (stageDecision.action === "advance_stage") {
       const postNext = nextWorkflowStepAfter(
         latestCard,
@@ -7384,6 +7595,7 @@ export class KilnOrchestrator {
           latestCard.workspace_mode !== "host_scoped" &&
           !this.hasCompletedAgentRunInTail(taskId, latestCard, "verify", "implement")
         ) {
+          this.preserveImplementWarmSessionForRework(taskId, runMeta.step_index ?? null);
           await this.advanceToNextStage(taskId, "verify", guard, postNext.stepIndex);
           return;
         }
@@ -7408,6 +7620,7 @@ export class KilnOrchestrator {
           if (fastForwarded) {
             return;
           }
+          this.preserveImplementWarmSessionForRework(taskId, runMeta.step_index ?? null);
         }
         await this.advanceToNextStage(
           taskId,
@@ -7433,12 +7646,30 @@ export class KilnOrchestrator {
         if (fastForwarded) {
           return;
         }
+        this.refreshLatestImplementWarmSessionForRework(taskId, latestCard);
       }
       if (postNext !== null) {
+        if (
+          effectiveStage === "implement" &&
+          (postNext.stage === "verify" ||
+            postNext.stage === "accept" ||
+            postNext.stage === "review")
+        ) {
+          this.preserveImplementWarmSessionForRework(taskId, runMeta.step_index ?? null);
+        }
         await this.advanceToNextStage(taskId, postNext.stage, guard, postNext.stepIndex);
         return;
       }
-      await this.advanceToNextStage(taskId, stageDecision.nextStage ?? "deliver", guard);
+      const fallbackNextStage = stageDecision.nextStage ?? "deliver";
+      if (
+        effectiveStage === "implement" &&
+        (fallbackNextStage === "verify" ||
+          fallbackNextStage === "accept" ||
+          fallbackNextStage === "review")
+      ) {
+        this.preserveImplementWarmSessionForRework(taskId, runMeta.step_index ?? null);
+      }
+      await this.advanceToNextStage(taskId, fallbackNextStage, guard);
       return;
     }
 
@@ -7485,6 +7716,17 @@ export class KilnOrchestrator {
     }
 
     if (stageDecision.action === "retry_stage") {
+      if (effectiveStage === "implement" && !isReceiptSchemaOnlyGateFailure(gateResult.report)) {
+        const implSlot = buildStageSessionSlotKey("implement", runMeta.step_index ?? null);
+        const peeked = this.warmPool.peekWarmEntry(taskId, implSlot, this.nowMs());
+        if (
+          peeked &&
+          peeked.lastContextPercent !== null &&
+          peeked.lastContextPercent >= WARM_CONTEXT_PERCENT_LIMIT
+        ) {
+          this.warmPool.evictStageSlot(taskId, implSlot);
+        }
+      }
       const retryStepIndex =
         stageDecision.stage === "implement"
           ? this.resolveImplementReworkStepIndex(
@@ -8257,6 +8499,12 @@ export class KilnOrchestrator {
       consecutiveSameFailureCount,
       advisorAvailable,
     });
+    recordReviewBoardEntry({
+      store: this.store,
+      taskId,
+      runMeta,
+      parsedReview: parsedReceipt,
+    });
 
     const activeNode = resolveWorkflowStepAt(
       card,
@@ -8586,6 +8834,12 @@ export class KilnOrchestrator {
       );
 
       if (parsed.frontmatter.verdict === "pass") {
+        recordAcceptBoardEntry({
+          store: this.store,
+          taskId,
+          runMeta,
+          acceptReport,
+        });
         if (!acceptReport.gate_ok) {
           const missingEvidencePaths = acceptReport.evidence_files
             .filter((ev) => !ev.valid)
@@ -8619,6 +8873,9 @@ export class KilnOrchestrator {
           "accept",
           card.track,
         );
+        if (nextStep?.stage === "review") {
+          this.refreshLatestImplementWarmSessionForRework(taskId, card);
+        }
         await this.advanceToNextStage(
           taskId,
           nextStep?.stage ?? "deliver",
@@ -8679,11 +8936,12 @@ export class KilnOrchestrator {
           );
           return;
         }
+        let archivedProbes: string[] = [];
         if (
           Array.isArray(parsed.frontmatter.probe_files) &&
           parsed.frontmatter.probe_files.length > 0
         ) {
-          archiveVerifierProbes({
+          archivedProbes = archiveVerifierProbes({
             store: this.store,
             taskId,
             runDirName,
@@ -8691,8 +8949,15 @@ export class KilnOrchestrator {
             contractVersion: card.contract_version,
             runStartedAtIso: runMeta.started_at,
             probeFiles: parsed.frontmatter.probe_files,
-          });
+          }).archived;
         }
+        recordAcceptBoardEntry({
+          store: this.store,
+          taskId,
+          runMeta,
+          acceptReport,
+          archivedProbes,
+        });
         const { counters, triageAttempted } = this.computeStageCounters(
           taskId,
           card,
@@ -9161,6 +9426,15 @@ export class KilnOrchestrator {
         ``,
       ].join("\n");
       writeFileAtomic(outputPath, markdown);
+      appendTaskBoardEntryBestEffort(this.store, taskId, {
+        stage,
+        role: "advisor",
+        run_id: runMeta.run_id,
+        kind: "plan",
+        status: "ok",
+        summary: `${stage === "plan" ? "方案定稿" : "调研完成"}: ${compactBoardText(parsed.frontmatter.chosen_approach, 150)}`,
+        refs: [stage === "plan" ? "PLAN.md" : "RESEARCH.md"],
+      });
       if (stage === "plan" && parsed.frontmatter.spawn_subtasks !== undefined) {
         await this.handleMidFlightSubtaskSplitProposal({
           taskId,
@@ -9421,6 +9695,14 @@ export class KilnOrchestrator {
       }
 
       if (parsed.frontmatter.spawn_subtasks !== undefined) {
+        appendTaskBoardEntryBestEffort(this.store, taskId, {
+          stage: "advise",
+          role: "advisor",
+          run_id: runMeta.run_id,
+          kind: "advise",
+          status: "ok",
+          summary: `顾问提议裂变 ${parsed.frontmatter.spawn_subtasks.length} 张子卡: ${compactBoardText(parsed.frontmatter.chosen_approach, 130)}`,
+        });
         this.clearAdvisorRequest(taskId);
         await this.handleMidFlightSubtaskSplitProposal({
           taskId,
@@ -9540,6 +9822,14 @@ export class KilnOrchestrator {
         );
 
         this.clearAdvisorRequest(taskId);
+        appendTaskBoardEntryBestEffort(this.store, taskId, {
+          stage: "advise",
+          role: "advisor",
+          run_id: runMeta.run_id,
+          kind: "advise",
+          status: "ok",
+          summary: `顾问重排流程 -> ${patchRes.resumeStage}: ${compactBoardText(parsed.frontmatter.workflow_patch.rationale, 130)}`,
+        });
         this.warmPool.evictTask(taskId);
         const nextState = this.store.appendStateEvent(taskId, {
           type: "workflow_patched",
@@ -9646,6 +9936,14 @@ export class KilnOrchestrator {
           : {}),
       });
       this.clearAdvisorRequest(taskId);
+      appendTaskBoardEntryBestEffort(this.store, taskId, {
+        stage: "advise",
+        role: "advisor",
+        run_id: runMeta.run_id,
+        kind: "advise",
+        status: "ok",
+        summary: `顾问裁决 -> ${nextTargetStage}: ${compactBoardText(parsed.frontmatter.chosen_approach, 140)}`,
+      });
       await this.advanceToNextStage(taskId, nextTargetStage, guard, targetStepIdx);
       return;
     }
@@ -10363,14 +10661,9 @@ export class KilnOrchestrator {
       escalateInvalid("子卡禁止再次裂变孙卡（仅支持单层父卡裂变）");
       return;
     }
-    const dag = validateSplitCardsDag(
-      subtasks.map((s) => ({
-        temp_id: s.temp_id,
-        depends_on_temp_ids: s.depends_on_temp_ids,
-      })),
-    );
-    if (!dag.ok) {
-      escalateInvalid(dag.errors.join("; "));
+    const partition = validateMidFlightSubtaskPartition(subtasks, card.contract.scope);
+    if (partition.hardErrors.length > 0) {
+      escalateInvalid(partition.hardErrors.join("; "));
       return;
     }
 
@@ -10388,9 +10681,7 @@ export class KilnOrchestrator {
       }
     }
 
-    const scopeSubsetOk = subtasks.every((s) =>
-      isChildScopeSubsetOfParent(s.contract.scope, card.contract.scope),
-    );
+    const scopeSubsetOk = partition.scopeSubsetOk;
     const autoApproveEligible = subtasks.length >= 2 && subtasks.length <= 4 && scopeSubsetOk;
 
     if (!autoApproveEligible) {
@@ -10512,6 +10803,15 @@ export class KilnOrchestrator {
       ? [...baseScope]
       : Array.from(new Set([...baseScope, ...splitSpec.subtasks.flatMap((s) => s.contract.scope)]));
 
+    const approvalPartition = validateMidFlightSubtaskPartition(splitSpec.subtasks, mergedScope);
+    if (approvalPartition.hardErrors.length > 0) {
+      throw new ServerHttpError(400, {
+        error: "subtask_split_scope_conflict",
+        taskId: safeTaskId,
+        message: approvalPartition.hardErrors.join("; "),
+      });
+    }
+
     const nextParentEnd = options?.contractUpdate?.contractPatch.end ?? initialCard.contract.end;
     const nextParentAcceptCmd =
       options?.contractUpdate?.contractPatch.accept_cmd ?? initialCard.contract.accept_cmd;
@@ -10603,14 +10903,15 @@ export class KilnOrchestrator {
       return;
     }
 
-    const dag = validateSplitCardsDag(
-      subtasks.map((s) => ({
-        temp_id: s.temp_id,
-        depends_on_temp_ids: s.depends_on_temp_ids,
-      })),
-    );
-    if (!dag.ok) {
-      throw new Error(`Invalid subtask split DAG: ${dag.errors.join("; ")}`);
+    const partition = validateMidFlightSubtaskPartition(subtasks, card.contract.scope);
+    if (partition.hardErrors.length > 0) {
+      throw new Error(`Invalid subtask split partition: ${partition.hardErrors.join("; ")}`);
+    }
+    const waveInfoByTempId = new Map<string, { waveIndex: number; mode: "parallel" | "serial" }>();
+    for (const wave of partition.waves) {
+      for (const tid of wave.tempIds) {
+        waveInfoByTempId.set(tid, { waveIndex: wave.waveIndex, mode: wave.mode });
+      }
     }
 
     let baseRefSha: string | undefined;
@@ -10661,7 +10962,7 @@ export class KilnOrchestrator {
 
     const existingIds = new Set(this.store.listTasks().map((row) => row.id));
     const tempToRealId = new Map<string, string>();
-    for (const tempId of dag.order) {
+    for (const tempId of partition.topologicalOrder) {
       let candidate = `t-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
       while (existingIds.has(candidate)) {
         candidate = `t-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
@@ -10678,7 +10979,7 @@ export class KilnOrchestrator {
     const createdChildIds: string[] = [];
 
     try {
-      for (const tempId of dag.order) {
+      for (const tempId of partition.topologicalOrder) {
         const spec = specByTempId.get(tempId)!;
         const childId = tempToRealId.get(tempId)!;
         const childWorkflow = buildCustomWorkflow({
@@ -10761,11 +11062,15 @@ export class KilnOrchestrator {
         });
         validateCommitContract(this.store, childCard.contract);
 
+        const waveInfo = waveInfoByTempId.get(tempId);
         const briefParts = [
           spec.brief_markdown.trim(),
           ``,
           `---`,
           `- 父卡: \`${card.id}\` (${card.title})`,
+          ...(waveInfo !== undefined
+            ? [`- 执行波次: Wave ${waveInfo.waveIndex} (${waveInfo.mode})`]
+            : []),
           `- 拆分理由: ${rationale}`,
         ];
         if (parentPlanText.trim().length > 0) {
@@ -10818,6 +11123,16 @@ export class KilnOrchestrator {
       rationale,
       decided_at: now,
     });
+    const { waveSummaryLines } = computeAndRecordSubtaskWaves({
+      store: this.store,
+      taskId,
+      runId,
+      rationale,
+      subtasks,
+      parentScope: updatedParentCard.contract.scope,
+      tempToRealId,
+    });
+
     const splitBlock = serializeFrontmatterMarkdown(
       {
         schema_version: 1,
@@ -10836,6 +11151,9 @@ export class KilnOrchestrator {
         ``,
         `- 拆分依据: ${rationale}`,
         `- 子卡列表: ${createdChildIds.join(", ")}`,
+        ...(waveSummaryLines.length > 0
+          ? [`- 执行波次:`, ...waveSummaryLines.map((line) => `  - ${line}`)]
+          : []),
         `- 父卡集成屏障: verify (step #${lastVerifyIdx})`,
         ``,
       ].join("\n"),

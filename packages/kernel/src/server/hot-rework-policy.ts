@@ -363,7 +363,7 @@ function gateProbeSection(input: WarmReworkDeltaInput): string {
     );
   }
   if (input.gateFailureSummary?.trim()) lines.push(headOf(input.gateFailureSummary, 700));
-  return sectionOf("门禁与冻结探针失败", lines);
+  return sectionOf("上轮门禁失败摘要（门禁与冻结探针）", lines);
 }
 
 function acceptSection(input: WarmReworkDeltaInput): string {
@@ -416,7 +416,7 @@ function reviewSection(input: WarmReworkDeltaInput): string {
 
 export function buildWarmReworkDeltaMessage(input: WarmReworkDeltaInput): string {
   const header = runHeader(
-    `# 热返工定向缺陷增量 (warm_rework · round ${input.round}${input.parentRunId ? ` · 继承自 ${input.parentRunId}` : ""})`,
+    `# 热返工定向缺陷增量 (热会话续跑${input.parentRunId ? ` · 继承自 ${input.parentRunId}` : ""} · warm_rework · round ${input.round})`,
     input,
     `- 处于热会话中，已保留工作区上下文；严禁重复全仓扫描，请仅针对下方失败项定点修复并重提 \`worker\` 回执（\`run_id: ${input.runId}\`）。`,
   );
