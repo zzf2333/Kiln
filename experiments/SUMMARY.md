@@ -6,12 +6,16 @@
 
 ## 1. Round-by-Round Comparison Table
 
-| Round       | Scope      | Lever / Hypothesis         | Status     |        Pass Rate |   Active Wall |     Raw Tokens | Effective Tokens |   Turns | Compactions | Bash Ratio |  Rework Wasted |     Cost USD | Net Gain vs R0 | Reviewer              |
-| ----------- | ---------- | -------------------------- | ---------- | ---------------: | ------------: | -------------: | ---------------: | ------: | ----------: | ---------: | -------------: | -----------: | -------------: | --------------------- |
-| **0 (S1)**  | `S1`       | Baseline (`standard_dev`)  | `baseline` |     100.0% (4/4) |       596.3 s |      6,090,952 |          212,546 |      72 |           0 |      71.9% |      3,534,213 |      $0.7841 |          0.00% | pass (P0:0,P1:0,P2:0) |
-| **0 (S2)**  | `S2`       | Baseline (`standard_dev`)  | `baseline` |     100.0% (4/4) |     1,154.3 s |      9,957,286 |          443,035 |     102 |           1 |      61.9% |      7,868,714 |      $1.4933 |          0.00% | pass (P0:0,P1:0,P2:0) |
-| **0 (S3)**  | `S3`       | Baseline (`full_delivery`) | `baseline` |     100.0% (4/4) |     2,937.2 s |     28,243,642 |        1,549,494 |     241 |           1 |      47.4% |              0 |      $7.7971 |          0.00% | pass (P0:0,P1:0,P2:0) |
-| **0 (All)** | `S1+S2+S3` | **Stage 0 Baseline Total** | `baseline` | **100.0% (3/3)** | **4,687.8 s** | **44,291,880** |    **2,205,075** | **415** |       **2** |  **53.6%** | **11,402,927** | **$10.0746** |      **0.00%** | pass (P0:0,P1:0,P2:0) |
+| Round       | Scope      | Lever / Hypothesis                     | Status      |        Pass Rate |   Active Wall |     Raw Tokens | Effective Tokens |   Turns | Compactions | Bash Ratio |  Rework Wasted |     Cost USD | Net Gain vs R0 | Reviewer                 |
+| ----------- | ---------- | -------------------------------------- | ----------- | ---------------: | ------------: | -------------: | ---------------: | ------: | ----------: | ---------: | -------------: | -----------: | -------------: | ------------------------ |
+| **0 (S1)**  | `S1`       | Baseline (`standard_dev`)              | `baseline`  |     100.0% (4/4) |       596.3 s |      6,090,952 |          212,546 |      72 |           0 |      71.9% |      3,534,213 |      $0.7841 |          0.00% | pass (P0:0,P1:0,P2:0)    |
+| **0 (S2)**  | `S2`       | Baseline (`standard_dev`)              | `baseline`  |     100.0% (4/4) |     1,154.3 s |      9,957,286 |          443,035 |     102 |           1 |      61.9% |      7,868,714 |      $1.4933 |          0.00% | pass (P0:0,P1:0,P2:0)    |
+| **0 (S3)**  | `S3`       | Baseline (`full_delivery`)             | `baseline`  |     100.0% (4/4) |     2,937.2 s |     28,243,642 |        1,549,494 |     241 |           1 |      47.4% |              0 |      $7.7971 |          0.00% | pass (P0:0,P1:0,P2:0)    |
+| **0 (All)** | `S1+S2+S3` | **Stage 0 Baseline Total**             | `baseline`  | **100.0% (3/3)** | **4,687.8 s** | **44,291,880** |    **2,205,075** | **415** |       **2** |  **53.6%** | **11,402,927** | **$10.0746** |      **0.00%** | pass (P0:0,P1:0,P2:0)    |
+| **1 (S1)**  | `S1`       | `lever1_pi_bash_context` (`0020e31`)   | `discarded` |     100.0% (4/4) |       537.8 s |      5,891,705 |          205,073 |      72 |           0 |      68.8% |              0 |      $0.6043 |         +6.60% | not reviewed (discarded) |
+| **1 (S2)**  | `S2`       | `lever1_pi_bash_context` (`0020e31`)   | `discarded` |     100.0% (4/4) |     1,947.5 s |     14,227,405 |          661,932 |     131 |           0 |      45.9% |     13,156,498 |      $3.6771 |        -55.26% | not reviewed (discarded) |
+| **1 (S3)**  | `S3`       | `lever1_pi_bash_context` (`0020e31`)   | `discarded` |     100.0% (4/4) |     3,406.3 s |     27,836,533 |        1,748,733 |     272 |           0 |      45.0% |      7,966,278 |      $8.5302 |         -6.91% | not reviewed (discarded) |
+| **1 (All)** | `S1+S2+S3` | **Round 1 Total (reverted `06d64ca`)** | `discarded` | **100.0% (3/3)** | **5,891.6 s** | **47,955,643** |    **2,615,738** | **475** |       **0** |  **48.0%** | **21,122,776** | **$12.8117** |    **-15.74%** | not reviewed (discarded) |
 
 ### Round 0 Bottleneck Observations
 
@@ -19,6 +23,14 @@
 2. **`S2` review-rework loop**: `S2` passed `accept_cmd` and `s2-repro-pitfall.mjs` (`probes_ok: true`) in Round 1, then entered 2 warm rework rounds (`003-implement`, `005-implement`) due to `reviewer` rejections on `BlockRenderer` transparent-hole semantics and `charEncoders.ts` color blending (`79.0%` rework wasted tokens, `hot_rework_hit_rate: 100.0% (2/2)`).
 3. **`S3` plan + child orchestration**: `S3` split cleanly in `plan#1` (`13m29s`, `$3.0678`) into 3 serial/wave children (`t-44e1e49a`, `t-a380eb33`, `t-f04a5b4d`), reached `done`, and passed `s3-verify.mjs` `4/4` (verified after updating `s3-verify.mjs:100` to accept RLE-merged `"  "` transparent row segments before Stage 0 freeze).
 4. **Parent `S3` `accept` + `review` cost**: In `full_delivery`, `001-plan` (`$3.0678`), `003-accept` (`$2.0370`), and `004-review` (`$0.8812`) accounted for `$5.9860` (`76.8%` of `S3` cost) and `22m51s` of wall time on top of child execution (`26m07s`).
+
+### Round 1 Discard Root-Cause Analysis (`lever1_pi_bash_context`, `0020e31` -> reverted `06d64ca`)
+
+- **Targeted mechanism validated**: `truncateBashToolOutput` + native Pi compaction telemetry + bash `cat`-dump discipline reduced `compaction_count` from **`2 -> 0`** across all 3 tiers (`S1`: 0, `S2`: 0, `S3`: 0), cut aggregate `bash_ratio` from `53.6% -> 48.0%` (`S2`: `61.9% -> 45.9%`), and improved `S1` cleanly (`+6.60%`, 1-shot `implement -> review -> deliver`, `0` rework wasted tokens).
+- **Why overall `CompositeGain_vs_R0` regressed (`-15.74%`)**:
+  1. **`S2` (`-55.26%`)**: `001-implement` failed `s2-repro-pitfall.mjs` (`rgba-png-validation-and-crc`), warm-reworked in `002-implement`, then `003-review` rejected `BlockRenderer` / `charEncoders.ts`, causing `004-implement` to escalate to `005-advise` (`agy/gemini-4-carbon-high`, **`+760s` / `+$2.49`** including the advisor call & post-advise cold implement).
+  2. **`S3` (`-6.91%`)**: Although `compactions` dropped `1 -> 0` and raw tokens edged down (`28.24M -> 27.84M`), 2 of 3 child subtasks (`t-a5460989`, `t-8cc6a471`) required a 2nd implement round (`rework_wasted_tokens = 7.97M` vs `0` in R0), raising wall time `2,937.2s -> 3,406.3s`.
+- **Verdict**: Discarded per SPEC §4.4 (`CompositeGain_vs_R0 = -15.74% <= 0%`); consecutive `< 15%` counter = `1/2`.
 
 ---
 
