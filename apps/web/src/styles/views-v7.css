@@ -7,14 +7,14 @@
 
   /* ---------- 1. Shared Centered Page Shell & Copper Underline Tabs ---------- */
   .v7-page {
-    padding: 20px 24px 56px;
+    padding: 20px clamp(18px, 2vw, 32px) 56px;
     font-variant-numeric: tabular-nums;
   }
 
   .v7-page .page-inner {
-    max-width: 1120px;
+    max-width: none;
     width: 100%;
-    margin: 0 auto;
+    margin: 0;
   }
 
   .v7-page .tabs {
@@ -409,8 +409,8 @@
   }
 
   .ib-detail-in {
-    max-width: 860px;
-    padding: 22px 28px 52px;
+    max-width: min(1160px, 100%);
+    padding: 22px clamp(20px, 2.4vw, 36px) 52px;
   }
 
   .ib-head {

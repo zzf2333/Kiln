@@ -4,13 +4,13 @@
      ===================================================================== */
 
   .usage-v7-page {
-    padding: 20px 24px 56px;
+    padding: 20px clamp(18px, 2vw, 32px) 56px;
     font-variant-numeric: tabular-nums;
   }
   .usage-v7-shell {
-    max-width: 1380px;
+    max-width: none;
     width: 100%;
-    margin: 0 auto;
+    margin: 0;
     display: flex;
     flex-direction: column;
     gap: 20px;
