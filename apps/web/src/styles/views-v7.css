@@ -493,6 +493,53 @@
     background: var(--panel);
   }
 
+  .resolve-panel .staged-diffs {
+    padding: 0;
+    margin-bottom: 16px;
+  }
+
+  .resolve-panel .staged-diffs-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 10px 8px 12px;
+  }
+
+  .resolve-panel .staged-filter-search {
+    flex: none;
+    justify-content: space-between;
+  }
+
+  .resolve-panel .staged-filter-input {
+    max-width: none;
+  }
+
+  .resolve-panel .staged-diffs-list {
+    max-height: min(50vh, 400px);
+  }
+
+  .resolve-panel .staged-diff-file-head {
+    flex-wrap: wrap;
+    padding: 7px 10px 7px 12px;
+    gap: 4px 6px;
+  }
+
+  .resolve-panel .staged-diff-toggle {
+    flex: 1 1 100%;
+  }
+
+  .resolve-panel .staged-diff-file-meta {
+    width: 100%;
+    justify-content: flex-start;
+    padding-left: 22px;
+  }
+
+  .resolve-panel .staged-diff-pre {
+    max-height: 220px;
+    font-size: 11.5px;
+    padding: 8px 10px;
+  }
+
   /* ---------- 6. RemoteAuthView V7 Gate ---------- */
   .auth-gate {
     background:

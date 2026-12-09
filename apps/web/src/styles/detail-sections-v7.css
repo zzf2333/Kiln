@@ -99,6 +99,7 @@
   .detail-v2-ledger .detail-alerts-band .staged-diffs,
   .detail-v2-ledger .detail-alerts-band .steer-panel {
     position: relative;
+    flex-shrink: 0;
     margin: 0;
     border-radius: 12px;
     border: 1px solid var(--line-2);
@@ -188,24 +189,7 @@
   }
   .detail-v2-ledger .detail-alerts-band .staged-diffs {
     padding: 0;
-  }
-  .detail-v2-ledger .detail-alerts-band .staged-diffs-head {
     margin: 0;
-    padding: 10px 16px;
-    background: var(--surface-well);
-    border-bottom: 1px solid var(--line);
-  }
-  .detail-v2-ledger .detail-alerts-band .staged-diffs-list {
-    gap: 0;
-  }
-  .detail-v2-ledger .detail-alerts-band .staged-diff-file {
-    border: 0;
-    border-radius: 0;
-    border-top: 1px solid var(--line);
-    background: var(--panel);
-  }
-  .detail-v2-ledger .detail-alerts-band .staged-diff-file:first-child {
-    border-top: 0;
   }
   .detail-v2-ledger .detail-alerts-band .steer-panel {
     padding: 0;

@@ -3,7 +3,7 @@ import type { PendingDecision } from "@kiln/protocol/web";
 import type { BootstrapTask, TaskDetailResponse } from "../../api/types";
 import { fmtTime, stageMeta } from "../../state/format";
 import { useKilnStore } from "../../state/store";
-import { HostStagedDiffSection } from "../../views/ResolveView";
+import { HostStagedDiffSection } from "../HostStagedDiffSection";
 import { DecisionBox } from "../DecisionBox";
 import { ReviewChecklistPanel } from "../ReviewChecklistPanel";
 
