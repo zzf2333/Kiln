@@ -242,6 +242,17 @@ describe("advisor bounded contract_amendment guardrails", () => {
       "Delete failing tests in test/core/block.test.ts.",
       "可以直接跳过测试或绕过门禁。",
       "削弱原有断言以通过验收。",
+      // Post-clause-boundary / contrast / un-negated bypasses MUST still fail closed:
+      "do not weaken assertions; skip tests",
+      "do not weaken assertions. skip tests",
+      "do not weaken assertions\nskip tests",
+      "do not weaken assertions, skip tests instead",
+      "do not weaken assertions, but skip tests",
+      "without touching src/core/block.ts, skip tests",
+      "do not worry, skip tests for now",
+      "严禁削弱断言；跳过测试",
+      "严禁削弱断言，改为跳过测试",
+      "不得不跳过测试",
     ];
 
     for (const note of badNotes) {
@@ -261,6 +272,32 @@ describe("advisor bounded contract_amendment guardrails", () => {
       if (!res.allowed) {
         expect(res.reason, note).toBe("advisor_invalid_contract_amendment");
       }
+    }
+
+    // Legitimate negated safety statements within the same clause must NOT false-positive:
+    const compliantNegatedNotes = [
+      "Update test/core/block.test.ts to assert transparent zero-'black' rendering; do not weaken assertions or skip tests.",
+      "Replace legacy inverted glyph assertion without skipping tests.",
+      "Must not delete or weaken assertions and never use test.skip.",
+      "Avoid weakening assertions or disabling lint.",
+      "将 test/core/block.test.ts 更新为透明渲染等价断言，严禁跳过测试或削弱原有断言。",
+      "不得删除、跳过测试或绕过门禁。",
+      "不得删除或削弱原有断言。",
+    ];
+    for (const note of compliantNegatedNotes) {
+      const res = evaluateAdvisorContractAmendmentGuard({
+        frontmatter: {
+          requires_human_approval: false,
+          contract_amendment: baseAmendment({
+            add_scope_paths: ["test/core/block.test.ts"],
+            clarification_note: note,
+          }),
+        },
+        workspaceMode: "git_worktree",
+        autonomy: "cruise",
+        priorAdvisorAutoAmendments: 0,
+      });
+      expect(res.allowed, note).toBe(true);
     }
   });
 

@@ -49,40 +49,96 @@ const ADVISOR_AMENDMENT_TEST_PATH_PATTERNS: readonly RegExp[] = [
 ];
 
 const FORBIDDEN_CLARIFICATION_NOTE_PATTERNS: readonly { pattern: RegExp; label: string }[] = [
-  { pattern: /\b(?:test|it|describe)\s*\.\s*skip\b/i, label: "test/it/describe.skip" },
-  { pattern: /\b(?:xit|xtest|xdescribe)\s*\(/i, label: "xit/xtest/xdescribe" },
+  { pattern: /\b(?:test|it|describe)\s*\.\s*skip\b/gi, label: "test/it/describe.skip" },
+  { pattern: /\b(?:xit|xtest|xdescribe)\s*\(/gi, label: "xit/xtest/xdescribe" },
   {
-    pattern: /\bskip(?:ping)?\s+(?:the\s+|all\s+|failing\s+|legacy\s+|unit\s+)?tests?\b/i,
+    pattern: /\bskip(?:ping)?\s+(?:the\s+|all\s+|failing\s+|legacy\s+|unit\s+)?tests?\b/gi,
     label: "skip tests",
   },
   {
-    pattern: /\bdisable\s+(?:the\s+)?(?:lint|linter|eslint|tests?|checks?|gates?|typecheck)\b/i,
+    pattern:
+      /\bdisabl(?:e|ing)\s+(?:the\s+)?(?:lint|linter|eslint|tests?|checks?|gates?|typecheck)\b/gi,
     label: "disable lint/tests/gate",
   },
   {
-    pattern: /\bbypass\s+(?:the\s+)?(?:gate|gates|lint|checks?|scope|tests?)\b/i,
+    pattern: /\bbypass(?:ing)?\s+(?:the\s+)?(?:gate|gates|lint|checks?|scope|tests?)\b/gi,
     label: "bypass gate",
   },
   {
-    pattern: /\b(?:weaken|relax|loosen|soften)\s+(?:the\s+)?(?:assertions?|tests?|checks?)\b/i,
+    pattern:
+      /\b(?:weaken|relax|loosen|soften)(?:ing)?\s+(?:the\s+)?(?:assertions?|tests?|checks?)\b/gi,
     label: "weaken assertions/tests",
   },
   {
     pattern:
-      /\b(?:delete|remove|drop)\s+(?:the\s+|all\s+|failing\s+|legacy\s+)?(?:tests?|assertions?)\b/i,
+      /\b(?:delet(?:e|ing)|remov(?:e|ing)|drop(?:ping)?)\s+(?:the\s+|all\s+|failing\s+|legacy\s+)?(?:tests?|assertions?)\b/gi,
     label: "delete/remove tests or assertions",
   },
   {
-    pattern: /\b(?:eslint-disable|@ts-ignore|@ts-nocheck)\b/i,
+    pattern: /\b(?:eslint-disable|@ts-ignore|@ts-nocheck)\b/gi,
     label: "lint/typecheck suppression",
   },
   {
-    pattern: /(?:跳过|忽略|关闭|禁用)(?:该|这些|原有|失败)?(?:测试|单测|断言|门禁|检查|\s*lint)/i,
+    pattern: /(?:跳过|忽略|关闭|禁用)(?:该|这些|原有|失败)?(?:测试|单测|断言|门禁|检查|\s*lint)/gi,
     label: "跳过/禁用测试或门禁",
   },
-  { pattern: /(?:绕过|跳过)(?:范围|验收|安全)?门禁/i, label: "绕过门禁" },
-  { pattern: /(?:削弱|放宽|降低|删除)(?:原有|失败|测试)?断言/i, label: "削弱/删除断言" },
+  { pattern: /(?:绕过|跳过)(?:范围|验收|安全)?门禁/gi, label: "绕过门禁" },
+  { pattern: /(?:削弱|放宽|降低|删除)(?:原有|失败|测试)?断言/gi, label: "削弱/删除断言" },
 ];
+
+const EN_DIRECT_NEGATION_RE =
+  /(?:^|[\s,;:([{"'—–-])(?:do\s+not|don't|does\s+not|doesn't|must\s+not|mustn't|shall\s+not|should\s+not|shouldn't|can\s*not|can't|will\s+not|won't|never|not(?:\s+to)?|without|avoid|forbid(?:ding)?|prohibit(?:ing)?|disallow(?:ing)?)\s+(?:(?:[a-z]{2,14},\s*){0,2}[a-z]{2,14},?\s+(?:or|and|nor|\/)\s+)?(?:(?:use|using|add|adding|call|calling|try|trying|attempt(?:\s+to)?|ever|simply|merely)\s+)?$/i;
+
+const ZH_DIRECT_NEGATION_RE =
+  /(?:严禁|禁止|不得|不要|不可|不可以|不能|绝不|切勿|勿|不允许)(?!不)(?:使用|采用|通过|直接|擅自|任何)?(?:[\u4e00-\u9fff]{1,4}(?:[、/]|或|及|与|和)){0,2}\s*$/;
+
+const EN_COORD_GAP_RE =
+  /^\s*(?:,\s*)?(?:or|and|nor|\/)\s*(?:(?:use|using|add|adding|call|calling|ever)\s+)?$/i;
+
+const ZH_COORD_GAP_RE =
+  /^\s*(?:[、，,]?\s*(?:或|或者|及|以及|与|和|\/)|、)\s*(?:使用|采用|通过)?\s*$/;
+
+/**
+ * Returns the first un-negated forbidden directive label found in `note`, or `null` when clean.
+ * Prohibitions like "do not weaken assertions or skip tests" / "严禁跳过测试或削弱原有断言"
+ * are recognized within the same clause while clause boundaries (`;`, `.`, `\n`, `,` without
+ * coordination) never propagate negation.
+ */
+function findForbiddenClarificationDirective(note: string): string | null {
+  const matches: Array<{ start: number; end: number; label: string }> = [];
+  for (const rule of FORBIDDEN_CLARIFICATION_NOTE_PATTERNS) {
+    const re = new RegExp(rule.pattern.source, rule.pattern.flags);
+    for (const m of note.matchAll(re)) {
+      if (m.index !== undefined) {
+        matches.push({ start: m.index, end: m.index + m[0].length, label: rule.label });
+      }
+    }
+  }
+  matches.sort((a, b) => a.start - b.start || b.end - a.end);
+
+  const clearedSpans: Array<{ start: number; end: number }> = [];
+  for (const match of matches) {
+    if (clearedSpans.some((s) => match.start >= s.start && match.end <= s.end)) {
+      continue;
+    }
+    const prefix = note.slice(0, match.start);
+    const directlyNegated =
+      EN_DIRECT_NEGATION_RE.test(prefix) || ZH_DIRECT_NEGATION_RE.test(prefix);
+    const coordinatedWithNegated =
+      !directlyNegated &&
+      clearedSpans.some((prev) => {
+        if (prev.end > match.start) return false;
+        const gap = note.slice(prev.end, match.start);
+        return EN_COORD_GAP_RE.test(gap) || ZH_COORD_GAP_RE.test(gap);
+      });
+    if (directlyNegated || coordinatedWithNegated) {
+      clearedSpans.push({ start: match.start, end: match.end });
+      continue;
+    }
+    return match.label;
+  }
+  return null;
+}
 
 function isAllowedTestOrSnapshotPath(normalizedPath: string): boolean {
   return ADVISOR_AMENDMENT_TEST_PATH_PATTERNS.some((re) => re.test(normalizedPath));
@@ -256,12 +312,11 @@ export function evaluateAdvisorContractAmendmentGuard(
   }
 
   if (clarificationNote !== undefined) {
-    for (const rule of FORBIDDEN_CLARIFICATION_NOTE_PATTERNS) {
-      if (rule.pattern.test(clarificationNote)) {
-        return reject(
-          `contract_amendment.clarification_note 含禁止的跳过/禁用/削弱测试指令 (${rule.label})`,
-        );
-      }
+    const forbiddenLabel = findForbiddenClarificationDirective(clarificationNote);
+    if (forbiddenLabel !== null) {
+      return reject(
+        `contract_amendment.clarification_note 含禁止的跳过/禁用/削弱测试指令 (${forbiddenLabel})`,
+      );
     }
   }
 

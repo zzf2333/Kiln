@@ -21,7 +21,7 @@ import { resolveEffectiveTaskAutonomy } from "./autonomy-policy.js";
 import { appendTaskBoardEntryBestEffort, compactBoardText } from "./orchestrator-efficiency.js";
 import { readOptionalText } from "./pending-decisions.js";
 
-const FrozenBaselineGuardSchema = z.object({
+export const FrozenSnapshotFileSchema = z.object({
   hash: z.string(),
   acceptCmd: z.string(),
   files: z.array(
@@ -93,6 +93,7 @@ export interface ExecuteAdvisorContractAmendmentParams {
   workspaceMutated: boolean;
   frozenBaselineFilePath: string;
   activeContractTestsLockFiles: readonly string[];
+  isRunStillCurrent: () => boolean;
   clearAdvisorRequest: () => void;
   transitionTaskToWaiting: (pending: PendingDecision) => void;
   evictWarmTask: () => void;
@@ -113,7 +114,7 @@ function readFrozenBaselinePathsFailClosed(
   const rawBaseline = readOptionalText(frozenBaselineFilePath);
   if (rawBaseline !== null) {
     try {
-      const parsed = FrozenBaselineGuardSchema.parse(JSON.parse(rawBaseline) as unknown);
+      const parsed = FrozenSnapshotFileSchema.parse(JSON.parse(rawBaseline) as unknown);
       for (const entry of parsed.files) {
         frozenPaths.add(entry.path);
       }
@@ -145,6 +146,10 @@ export function executeAdvisorContractAmendment(params: ExecuteAdvisorContractAm
   } = params;
   const amendment = parsed.frontmatter.contract_amendment;
   if (!amendment) {
+    return { applied: false };
+  }
+  if (!params.isRunStillCurrent()) {
+    params.syncCaffeinate();
     return { applied: false };
   }
 
@@ -190,7 +195,13 @@ export function executeAdvisorContractAmendment(params: ExecuteAdvisorContractAm
     spaceFreezePatterns.length > 0
       ? (normalizedPath: string): boolean => {
           try {
-            return checkScope([normalizedPath], spaceFreezePatterns).ok;
+            if (checkScope([normalizedPath], spaceFreezePatterns).ok) {
+              return true;
+            }
+            return checkScope(
+              [normalizedPath.toLowerCase()],
+              spaceFreezePatterns.map((p) => p.toLowerCase()),
+            ).ok;
           } catch {
             // Fail closed if freeze pattern compilation fails.
             return true;
@@ -220,8 +231,18 @@ export function executeAdvisorContractAmendment(params: ExecuteAdvisorContractAm
     return escalateRejected(authGuard.reason, authGuard.detail);
   }
 
+  if (!params.isRunStillCurrent()) {
+    params.syncCaffeinate();
+    return { applied: false };
+  }
+  const freshCard = store.readTaskCard(taskId);
+  if (freshCard.contract_version !== card.contract_version) {
+    params.syncCaffeinate();
+    return { applied: false };
+  }
+
   const existingScopeSet = new Set(
-    card.contract.scope.map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim()),
+    freshCard.contract.scope.map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim()),
   );
   const newlyAddedPaths: string[] = [];
   for (const p of amendGuard.normalizedAddScopePaths) {
@@ -230,7 +251,7 @@ export function executeAdvisorContractAmendment(params: ExecuteAdvisorContractAm
       newlyAddedPaths.push(p);
     }
   }
-  const mergedScope = [...card.contract.scope, ...newlyAddedPaths];
+  const mergedScope = [...freshCard.contract.scope, ...newlyAddedPaths];
 
   const candidateAffectedStages: StageId[] = ["implement", "verify", "accept", "review", "deliver"];
   const affectedStages: StageId[] = candidateAffectedStages.filter((s) =>

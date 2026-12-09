@@ -168,6 +168,7 @@ import {
   sweepOvernightWaitingDecisions,
 } from "./autonomy-policy.js";
 import {
+  FrozenSnapshotFileSchema,
   appendAdvisorDecisionRecordMd,
   executeAdvisorContractAmendment,
 } from "./orchestrator-advisor-amendment.js";
@@ -314,7 +315,6 @@ import {
   type EvaluateRunStallResult,
   type RunActivityState,
 } from "./stall-watchdog.js";
-import { z } from "zod";
 
 const RATE_LIMIT_MESSAGE_RE = /\b429\b|rate[_ -]?limit|too many requests|quota exceeded/i;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 15_000;
@@ -408,18 +408,6 @@ interface ScannedRunDir {
   hasReceipt: boolean;
   rateLimited: boolean;
 }
-
-const FrozenSnapshotFileSchema = z.object({
-  hash: z.string(),
-  acceptCmd: z.string(),
-  files: z.array(
-    z.object({
-      path: z.string(),
-      exists: z.boolean(),
-      sha256: z.string().nullable(),
-    }),
-  ),
-});
 
 function isRateLimitErrorMessage(message: string): boolean {
   return RATE_LIMIT_MESSAGE_RE.test(message);
@@ -9685,6 +9673,8 @@ export class KilnOrchestrator {
           workspaceMutated,
           frozenBaselineFilePath: this.frozenBaselineFilePath(taskId),
           activeContractTestsLockFiles: activeLock?.test_files ?? [],
+          isRunStillCurrent: () =>
+            this.isRunStillCurrent(taskId, guard.runId, guard.contractVersion),
           clearAdvisorRequest: () => this.clearAdvisorRequest(taskId),
           transitionTaskToWaiting: (pending) =>
             this.transitionTaskToWaiting(taskId, pending, guard),
