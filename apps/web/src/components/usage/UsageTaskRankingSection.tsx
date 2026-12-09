@@ -1,9 +1,13 @@
+import type { TaskStatus } from "@kiln/protocol/web";
 import type { BootstrapTask } from "../../api/types";
 import { STATUS_CHIP, fmtTokens, fmtUsd } from "../../state/format";
 
 export interface RankedTaskUsage {
   task: BootstrapTask;
   cost: number;
+  totalTokens?: number;
+  effectiveStatus?: TaskStatus;
+  sliceCount?: number;
 }
 
 export interface UsageTaskRankingSectionProps {
@@ -27,7 +31,7 @@ export function UsageTaskRankingSection({
     <section className="v7-u-section" aria-label="按任务费用排行">
       <div className="v7-u-bar">
         <div className="v7-u-bar-left">
-          <h3>按任务（本卡真实累计消耗，与任务详情一致）</h3>
+          <h3>按任务（含裂变切片累计消耗，与任务详情一致）</h3>
           <span className="v7-period-chip">区间：{periodLabel} · Top 10</span>
         </div>
         <div className="v7-u-bar-right">
@@ -39,8 +43,9 @@ export function UsageTaskRankingSection({
 
       <div className="v7-u-frame">
         {rankedTasks.length > 0 ? (
-          rankedTasks.map(({ task, cost }, index) => {
-            const [statusText, statusClass] = STATUS_CHIP[task.status];
+          rankedTasks.map(({ task, cost, totalTokens, effectiveStatus, sliceCount }, index) => {
+            const [statusText, statusClass] = STATUS_CHIP[effectiveStatus ?? task.status];
+            const displayTokens = totalTokens ?? task.tokens.total_tokens;
             const barWidthPct = Math.min(
               100,
               Math.round((cost / Math.max(maxRankedCost, 0.01)) * 100),
@@ -59,12 +64,15 @@ export function UsageTaskRankingSection({
                 <span className="v7-rank-main">
                   <span className="v7-rank-title">{task.title}</span>
                   <span className="v7-rank-id mono">{task.id}</span>
+                  {sliceCount && sliceCount > 0 ? (
+                    <span className="chip mono">{sliceCount} 切片</span>
+                  ) : null}
                   <span className={`chip ${statusClass}`}>{statusText}</span>
                 </span>
                 <div className="rank-bar" aria-hidden="true">
                   <i style={{ width: `${barWidthPct}%` }} />
                 </div>
-                <span className="mono">{fmtTokens(task.tokens.total_tokens)}</span>
+                <span className="mono">{fmtTokens(displayTokens)}</span>
                 <span className="mono v7-rank-cost">{fmtUsd(cost)}</span>
                 <span className="mono v7-rank-share">
                   {sharePct !== null ? `${sharePct}%` : "—"}

@@ -1,5 +1,5 @@
-import { PRIORITY_RANK, type Priority } from "@kiln/protocol/web";
-import type { BootstrapTask } from "../api/types";
+import type { Priority } from "@kiln/protocol/web";
+import type { ReactNode } from "react";
 import { CloseIcon } from "../components/Icons";
 import { KilnSelect } from "../components/KilnSelect";
 import { MiniRail } from "../components/MiniRail";
@@ -22,9 +22,17 @@ import {
   stageMeta,
   summarizeDecisionQuestion,
 } from "../state/format";
-import { computeTaskCostUsd } from "../state/pricing";
 import { diagnoseDispatchErrorCard, summarizeProviderReadiness } from "../state/readiness";
 import { getProjectSpaces, useKilnStore } from "../state/store";
+import {
+  collectWaitingTasks,
+  describeQueuedRequirement,
+  describeRunningRequirement,
+  partitionBoardRequirements,
+  resolveMergeQueueTarget,
+  rollupTopLevelTasks,
+  type RolledUpRequirement,
+} from "../state/task-rollup";
 
 export function BoardView() {
   const { store, state } = useKilnStore();
@@ -35,15 +43,14 @@ export function BoardView() {
     spaceFilter,
     periodFilter,
     priorityFilter,
-    showParentSlices,
     ratesByTask,
     pricing,
     limits,
     mergeQueue,
   } = state;
 
-  const taskStatusById = new Map(tasks.map((task) => [task.id, task.status]));
-  const globalWaitingCount = tasks.filter((task) => task.status === "waiting").length;
+  const taskById = new Map(tasks.map((task) => [task.id, task]));
+  const globalWaitingCount = collectWaitingTasks(tasks).length;
   const mergeQueueByTaskId = new Map(mergeQueue.map((entry) => [entry.task_id, entry]));
   const providerSummary = summarizeProviderReadiness(state.providerStatuses);
   const projectSpaces = getProjectSpaces(spaces);
@@ -53,67 +60,29 @@ export function BoardView() {
     providerSummary.hasTelemetry &&
     providerSummary.readyCount === 0;
 
-  const parentIds = new Set<string>();
-  for (const t of tasks) {
-    if (t.parent_id) parentIds.add(t.parent_id);
-  }
-  for (const t of tasks) {
-    if (t.kind === "epic") parentIds.add(t.id);
-  }
-
-  const decisionByTask = new Map(pendingDecisions.map((d) => [d.task_id, d]));
-
-  const visibleAll = tasks
-    .filter(
-      (t) =>
-        t.status !== "cancelled" &&
-        (spaceFilter === "all" || t.space === spaceFilter) &&
-        isInPeriod(t.updated_at || t.created_at, periodFilter) &&
-        (priorityFilter === "all" ||
-          t.effective_priority === priorityFilter ||
-          t.priority === priorityFilter),
-    )
-    .sort((a, b) => {
-      const pa = PRIORITY_RANK[a.effective_priority];
-      const pb = PRIORITY_RANK[b.effective_priority];
-      if (pa !== pb) return pa - pb;
-      return b.updated_at.localeCompare(a.updated_at);
-    });
-
-  const visibleParentIds = new Set(visibleAll.filter((t) => parentIds.has(t.id)).map((t) => t.id));
-
-  // Parent collapse rule: hide child slices under visible parent by default, EXCEPT waiting child slices always float out
-  const boardItems = visibleAll.filter(
-    (t) =>
-      !(
-        t.parent_id &&
-        visibleParentIds.has(t.parent_id) &&
-        !showParentSlices &&
-        t.status !== "waiting"
-      ),
+  const {
+    waitingCol,
+    activeCol,
+    externalCol,
+    doneCol,
+    runningReqCount,
+    pausedReqCount,
+    waitingCount,
+  } = partitionBoardRequirements(
+    rollupTopLevelTasks(tasks, pendingDecisions, ratesByTask, pricing),
+    {
+      spaceFilter,
+      priorityFilter,
+      matchPeriod: (iso) => isInPeriod(iso, periodFilter),
+    },
   );
-
-  const waitingCol = boardItems.filter((t) => t.status === "waiting");
-  const activeCol = boardItems.filter(
-    (t) => t.status === "running" || t.status === "queued" || t.status === "paused",
-  );
-  const externalCol = boardItems.filter((t) => t.status === "external");
-  const doneCol = boardItems.filter((t) => t.status === "done");
-
-  const runningLeafCount = visibleAll.filter(
-    (t) => t.status === "running" && !parentIds.has(t.id),
-  ).length;
-  const pausedLeafCount = visibleAll.filter(
-    (t) => t.status === "paused" && !parentIds.has(t.id),
-  ).length;
-  const waitingTotal = waitingCol.length;
 
   const cols: Array<{
     key: "waiting" | "active" | "external" | "done";
     name: string;
     hint: string;
     color: string;
-    items: BootstrapTask[];
+    items: RolledUpRequirement[];
   }> = [
     {
       key: "waiting",
@@ -136,86 +105,61 @@ export function BoardView() {
       color: "var(--s-intake)",
       items: externalCol,
     },
-    {
-      key: "done",
-      name: "已完成",
-      hint: "已到达交付终点",
-      color: "var(--ok)",
-      items: doneCol,
-    },
+    { key: "done", name: "已完成", hint: "已到达交付终点", color: "var(--ok)", items: doneCol },
   ];
 
-  const renderCard = (t: BootstrapTask) => {
+  const renderCard = (req: RolledUpRequirement) => {
+    const t = req.task;
     const spaceName = spaces[t.space]?.name ?? t.space;
-    const isParent = parentIds.has(t.id);
-    const p0Class = t.effective_priority === "P0" ? " is-p0" : "";
+    const p0Class = req.effectivePriority === "P0" ? " is-p0" : "";
+    const metaLeft = (showTrack: boolean, extra?: ReactNode) => (
+      <span>
+        <PrioritySelect
+          value={t.priority}
+          onChange={(next) => void store.updatePriority(t.id, next)}
+        />
+        <span className="card-space">
+          {showTrack ? `${spaceName} · ${TRACK_LABEL[t.track]}` : spaceName}
+        </span>
+        {extra}
+      </span>
+    );
 
-    if (isParent) {
-      const children = tasks.filter((c) => c.parent_id === t.id && c.status !== "cancelled");
-      const cnt = (st: string) => children.filter((c) => c.status === st).length;
-      return (
-        <article key={t.id} className={`card${p0Class}`} onClick={() => store.openTask(t.id)}>
-          <div className="card-meta">
-            <span>
-              <PrioritySelect
-                value={t.priority}
-                onChange={(next) => void store.updatePriority(t.id, next)}
-              />
-              <span className="card-space">{spaceName} · 父任务</span>
-            </span>
-            <span className="mono">{children.length} 切片</span>
-          </div>
-          <h3 className="card-title" title={t.title}>
-            {t.title}
-          </h3>
-          {t.summary ? <p className="card-desc">{t.summary}</p> : null}
-          <div className="card-foot">
-            <span>
-              {cnt("done")} 完成 · {cnt("running")} 在跑 · {cnt("queued")} 排队
-              {cnt("waiting") > 0 ? ` · ${cnt("waiting")} 待决` : ""}
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                store.toggleParentSlices();
-              }}
-            >
-              {showParentSlices ? "收拢切片" : "展开切片"}
-            </button>
-          </div>
-        </article>
-      );
-    }
-
-    if (t.status === "waiting") {
-      const dec = decisionByTask.get(t.id);
-      const dispatchDiag = diagnoseDispatchErrorCard(state, t, dec);
+    if (req.effectiveStatus === "waiting") {
+      const waitTarget = req.activeWaitingTarget ?? t;
+      const isChildWaiting = waitTarget.id !== t.id;
+      const dec = req.activeWaitingDecision ?? undefined;
+      const dispatchDiag = diagnoseDispatchErrorCard(state, waitTarget, dec);
       const isConfigDispatch = dispatchDiag.kind !== "normal";
       const recOpt = isConfigDispatch
         ? dec?.options.find((o) => o.recommended)
         : (dec?.options.find((o) => o.recommended) ?? dec?.options[0]);
-      const waitAnchorIso = dec?.created_at ?? t.waiting_since ?? t.updated_at;
+      const waitAnchorIso = dec?.created_at ?? waitTarget.waiting_since ?? waitTarget.updated_at;
       const waitMs = Date.now() - Date.parse(waitAnchorIso);
       const isOverdue = Number.isFinite(waitMs) && waitMs >= 30 * 60_000;
       const categoryText =
         dispatchDiag.kind !== "normal"
           ? dispatchDiag.badgeLabel
-          : waitingCategoryLabel(dec?.category ?? t.waiting_reason);
-      const askSummary = summarizeDecisionQuestion(dec ? dec.question : t.waiting_reason);
+          : waitingCategoryLabel(dec?.category ?? waitTarget.waiting_reason);
+      const askSummary = summarizeDecisionQuestion(dec ? dec.question : waitTarget.waiting_reason);
+
       return (
         <article key={t.id} className={`card${p0Class}`} onClick={() => store.openTask(t.id)}>
           <div className="card-meta">
-            <span>
-              <PrioritySelect
-                value={t.priority}
-                onChange={(next) => void store.updatePriority(t.id, next)}
-              />
-              <span className="card-space">{spaceName}</span>
-              {t.parent_id ? <span className="mono">· {t.parent_id}</span> : null}
-              <span className="chip">{categoryText}</span>
-            </span>
+            {metaLeft(
+              false,
+              <>
+                {isChildWaiting ? (
+                  <span className="chip chip-ask board-slice-chip mono">
+                    子切片待决 · {waitTarget.id}
+                  </span>
+                ) : null}
+                {req.waitingCount > 1 ? (
+                  <span className="chip board-split-chip mono">共 {req.waitingCount} 处待决</span>
+                ) : null}
+                <span className="chip">{categoryText}</span>
+              </>,
+            )}
             <span className={`wait-badge${isOverdue ? " is-overdue" : ""}`}>
               等了 {fmtRelativeSince(waitAnchorIso)}
             </span>
@@ -257,7 +201,12 @@ export function BoardView() {
               </>
             )}
           </div>
-          <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
+          <MiniRail
+            track={t.track}
+            workflow={t.workflow}
+            status="waiting"
+            activeStage={isChildWaiting ? "implement" : t.stage}
+          />
           <div className="card-actions">
             {dispatchDiag.kind === "needs_config" ? (
               <button
@@ -265,7 +214,7 @@ export function BoardView() {
                 className="btn btn-sm btn-light"
                 onClick={(e) => {
                   e.stopPropagation();
-                  store.openConfigForBlockedTask(t.id, dispatchDiag.primaryAction);
+                  store.openConfigForBlockedTask(waitTarget.id, dispatchDiag.primaryAction);
                 }}
               >
                 {dispatchDiag.primaryAction.label}
@@ -276,7 +225,7 @@ export function BoardView() {
                 className="btn btn-sm btn-light"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void store.submitDecision(t.id, {
+                  void store.submitDecision(waitTarget.id, {
                     decision_id: dec.id,
                     option_id: dispatchDiag.resumeOptionId,
                     action: "resume",
@@ -292,7 +241,7 @@ export function BoardView() {
                 className="btn btn-sm btn-light"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void store.submitDecision(t.id, {
+                  void store.submitDecision(waitTarget.id, {
                     decision_id: dec.id,
                     option_id: recOpt.id,
                     action: recOpt.action,
@@ -309,9 +258,9 @@ export function BoardView() {
               onClick={(e) => {
                 e.stopPropagation();
                 if (dec) {
-                  store.openResolve(t.id);
+                  store.openResolve(waitTarget.id);
                 } else {
-                  store.openTask(t.id);
+                  store.openTask(waitTarget.id);
                 }
               }}
             >
@@ -324,14 +273,14 @@ export function BoardView() {
                 e.stopPropagation();
                 const cancelOpt = dec?.options.find((o) => o.action === "cancel");
                 if (dec && cancelOpt) {
-                  void store.submitDecision(t.id, {
+                  void store.submitDecision(waitTarget.id, {
                     decision_id: dec.id,
                     option_id: cancelOpt.id,
                     action: "cancel",
                     apply_ledger_rule: false,
                   });
                 } else {
-                  void store.cancelTask(t.id, "用户在待裁决列取消任务");
+                  void store.cancelTask(waitTarget.id, "用户在待裁决列取消任务");
                 }
               }}
             >
@@ -342,35 +291,37 @@ export function BoardView() {
       );
     }
 
-    if (t.status === "running") {
-      const rate = Math.round(ratesByTask[t.id] ?? 0);
-      const stMeta = stageMeta(t.stage ?? "implement");
-      const stageTitle = stMeta.label + (t.round && t.round > 1 ? ` · 第 ${t.round} 轮` : "");
-      const execLabel =
-        t.executor ?? (t.agent && t.model ? `${t.agent} · ${t.model}` : (t.agent ?? ""));
+    if (req.effectiveStatus === "running") {
+      const rate = Math.round(req.liveRate);
+      const isSplit = req.hasSplitChildren;
+      const done = req.doneChildren.length;
+      const total = req.children.length;
+      const { isChildRunning, stageTitle, execSource, execLabel, stallSec } =
+        describeRunningRequirement(req, stageMeta(t.stage ?? "implement").label);
+      const footMetric =
+        isSplit && req.rolledUpTokens.total_tokens > 0
+          ? `${fmtTokens(req.rolledUpTokens.total_tokens)} · ${fmtUsd(req.rolledUpCostUsd)}`
+          : fmtTokens(req.rolledUpTokens.total_tokens);
 
       return (
         <article key={t.id} className={`card${p0Class}`} onClick={() => store.openTask(t.id)}>
           <div className="card-meta">
-            <span>
-              <PrioritySelect
-                value={t.priority}
-                onChange={(next) => void store.updatePriority(t.id, next)}
-              />
-              <span className="card-space">
-                {spaceName} · {TRACK_LABEL[t.track]}
+            {metaLeft(true)}
+            {isSplit ? (
+              <span className="chip board-split-chip mono">
+                已裂变 {done}/{total}
               </span>
-              {t.parent_id ? <span className="mono">· {t.parent_id}</span> : null}
-            </span>
-            <span className="mono">{t.id}</span>
+            ) : (
+              <span className="mono">{t.id}</span>
+            )}
           </div>
           <h3 className="card-title" title={t.title}>
             {t.title}
           </h3>
           {t.summary ? <p className="card-desc">{t.summary}</p> : null}
-          {t.stall_silent_sec !== undefined ? (
+          {stallSec !== undefined ? (
             <div className="board-stall-row">
-              <span className="chip chip-warn">停滞告警 · {t.stall_silent_sec}s</span>
+              <span className="chip chip-warn">停滞告警 · {stallSec}s</span>
             </div>
           ) : null}
           <div className="live-row">
@@ -385,53 +336,77 @@ export function BoardView() {
           <MiniRail
             track={t.track}
             workflow={t.workflow}
-            status={t.status}
-            activeStage={t.stage}
+            status="running"
+            activeStage={isChildRunning ? "implement" : t.stage}
             rate={rate}
           />
           <div className="card-foot">
             <span className="card-exec">
-              {execLabel ? <ProviderAvatar providerId={t.agent ?? execLabel} size="xs" /> : null}
-              <span>{execLabel}</span>
+              {execLabel ? (
+                <>
+                  <ProviderAvatar providerId={execSource.agent ?? execLabel} size="xs" />
+                  <span>{execLabel}</span>
+                </>
+              ) : isSplit ? (
+                <span>
+                  {done} 完成 · {req.runningChildren.length} 在跑
+                  {req.queuedChildren.length > 0 ? ` · ${req.queuedChildren.length} 排队` : ""}
+                </span>
+              ) : null}
             </span>
-            <span className="mono">{fmtTokens(t.tokens.total_tokens)}</span>
+            <span className="mono">{footMetric}</span>
           </div>
         </article>
       );
     }
 
-    if (t.status === "paused") {
+    if (req.effectiveStatus === "paused") {
       const stMeta = stageMeta(t.stage);
+      const isChildPaused =
+        req.hasSplitChildren && req.pausedChildren.length > 0 && t.status !== "paused";
       return (
         <article key={t.id} className={`card${p0Class}`} onClick={() => store.openTask(t.id)}>
           <div className="card-meta">
-            <span>
-              <PrioritySelect
-                value={t.priority}
-                onChange={(next) => void store.updatePriority(t.id, next)}
-              />
-              <span className="card-space">
-                {spaceName} · {TRACK_LABEL[t.track]}
-              </span>
-              {t.parent_id ? <span className="mono">· {t.parent_id}</span> : null}
+            {metaLeft(true)}
+            <span className="board-meta-chips">
+              {req.hasSplitChildren ? (
+                <span className="chip board-split-chip mono">
+                  已裂变 {req.doneChildren.length}/{req.children.length}
+                </span>
+              ) : null}
+              <span className="chip chip-paused board-paused-chip">已暂停</span>
             </span>
-            <span className="chip chip-paused board-paused-chip">已暂停</span>
           </div>
           <h3 className="card-title" title={t.title}>
             {t.title}
           </h3>
           {t.summary ? <p className="card-desc">{t.summary}</p> : null}
-          <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
+          <MiniRail
+            track={t.track}
+            workflow={t.workflow}
+            status="paused"
+            activeStage={isChildPaused ? "implement" : t.stage}
+          />
           <div className="card-actions board-paused-actions">
             <span className="muted board-paused-hint">
-              {t.stage ? `${stMeta.label} · 现场已保留` : "已暂停 · 现场已保留"}
+              {isChildPaused
+                ? `实施 · ${req.pausedChildren.length}/${req.children.length} 切片已暂停`
+                : t.stage
+                  ? `${stMeta.label} · 现场已保留`
+                  : "已暂停 · 现场已保留"}
             </span>
             <button
               type="button"
               className="btn btn-sm btn-light"
               onClick={(e) => {
                 e.stopPropagation();
-                void store.resumeTask(t.id);
+                if (isChildPaused) {
+                  for (const child of req.pausedChildren) {
+                    void store.resumeTask(child.id);
+                  }
+                } else {
+                  void store.resumeTask(t.id);
+                }
               }}
             >
               继续推进
@@ -441,62 +416,56 @@ export function BoardView() {
       );
     }
 
-    if (t.status === "queued") {
-      const unfinishedDeps = t.depends_on.filter((depId) => taskStatusById.get(depId) !== "done");
-      const mqEntry = mergeQueueByTaskId.get(t.id);
-      const attentionBlocked =
-        globalWaitingCount >= limits.max_waiting_wip &&
-        (t.effective_priority === "P2" || t.effective_priority === "P3");
-      const queueReason =
-        unfinishedDeps.length > 0
-          ? `阻塞于前置依赖：${unfinishedDeps.join("、")}`
-          : mqEntry
-            ? `合并队列 #${mqEntry.position} · 等当前合入完成`
-            : attentionBlocked
-              ? `注意力闸门限流（待决 ${globalWaitingCount}/${limits.max_waiting_wip}）`
-              : "等执行槽位";
-
+    if (req.effectiveStatus === "queued") {
+      const queueReason = describeQueuedRequirement(
+        req,
+        taskById,
+        mergeQueueByTaskId,
+        globalWaitingCount,
+        limits.max_waiting_wip,
+      );
       return (
         <article key={t.id} className={`card${p0Class}`} onClick={() => store.openTask(t.id)}>
           <div className="card-meta">
-            <span>
-              <PrioritySelect
-                value={t.priority}
-                onChange={(next) => void store.updatePriority(t.id, next)}
-              />
-              <span className="card-space">
-                {spaceName} · {TRACK_LABEL[t.track]}
+            {metaLeft(true)}
+            {req.hasSplitChildren ? (
+              <span className="chip board-split-chip mono">
+                已裂变 {req.doneChildren.length}/{req.children.length}
               </span>
-              {t.parent_id ? <span className="mono">· {t.parent_id}</span> : null}
-            </span>
-            <span className="wait-badge">
-              排队 · {fmtRelativeSince(t.updated_at || t.created_at)}
-            </span>
+            ) : (
+              <span className="wait-badge">排队 · {fmtRelativeSince(req.effectiveUpdatedAt)}</span>
+            )}
           </div>
           <h3 className="card-title" title={t.title}>
             {t.title}
           </h3>
           {t.summary ? <p className="card-desc">{t.summary}</p> : null}
-          <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
+          <MiniRail
+            track={t.track}
+            workflow={t.workflow}
+            status="queued"
+            activeStage={
+              req.hasSplitChildren && req.queuedChildren.length > 0 ? "implement" : t.stage
+            }
+          />
           <div className="card-foot">
             <span className="block-reason">{queueReason}</span>
+            {req.hasSplitChildren && req.rolledUpTokens.total_tokens > 0 ? (
+              <span className="mono">
+                {fmtTokens(req.rolledUpTokens.total_tokens)} · {fmtUsd(req.rolledUpCostUsd)}
+              </span>
+            ) : null}
           </div>
         </article>
       );
     }
 
-    if (t.status === "external") {
+    if (req.effectiveStatus === "external") {
       return (
         <article key={t.id} className={`card${p0Class}`} onClick={() => store.openTask(t.id)}>
           <div className="card-meta">
-            <span>
-              <PrioritySelect
-                value={t.priority}
-                onChange={(next) => void store.updatePriority(t.id, next)}
-              />
-              <span className="card-space">{spaceName}</span>
-            </span>
-            <span className="wait-badge">{fmtRelativeSince(t.updated_at)}</span>
+            {metaLeft(false)}
+            <span className="wait-badge">{fmtRelativeSince(req.effectiveUpdatedAt)}</span>
           </div>
           <h3 className="card-title" title={t.title}>
             {t.title}
@@ -505,13 +474,20 @@ export function BoardView() {
           <MiniRail track={t.track} workflow={t.workflow} status={t.status} activeStage={t.stage} />
           <div className="card-foot">
             <span className="mono">{t.id}</span>
-            <span>外部等待</span>
+            <span>
+              外部等待
+              {req.hasSplitChildren && req.children.length > 0
+                ? ` · ${req.children.length} 切片`
+                : ""}
+            </span>
           </div>
         </article>
       );
     }
 
-    const taskCost = computeTaskCostUsd(t, pricing);
+    const totalTokens = req.rolledUpTokens.total_tokens;
+    const sliceSuffix =
+      req.hasSplitChildren && req.children.length > 0 ? ` · ${req.children.length} 切片` : "";
     return (
       <article key={t.id} className="card card-done" onClick={() => store.openTask(t.id)}>
         <h3 className="card-title" title={t.title}>
@@ -521,12 +497,12 @@ export function BoardView() {
         <div className="card-foot">
           <span className="mono" title={t.delivered_ref ?? undefined}>
             {t.delivered_ref
-              ? formatBoardRef(t.delivered_ref)
-              : t.tokens.total_tokens > 0
-                ? `${fmtTokens(t.tokens.total_tokens)} · ${fmtUsd(taskCost)}`
-                : t.id}
+              ? `${formatBoardRef(t.delivered_ref)}${sliceSuffix}`
+              : totalTokens > 0
+                ? `${fmtTokens(totalTokens)} · ${fmtUsd(req.rolledUpCostUsd)}${sliceSuffix}`
+                : `${t.id}${sliceSuffix}`}
           </span>
-          <span>{fmtDateShort(t.updated_at)}</span>
+          <span>{fmtDateShort(req.effectiveUpdatedAt)}</span>
         </div>
       </article>
     );
@@ -551,9 +527,9 @@ export function BoardView() {
             </button>
           ) : null}
           <span className="tb-sub">
-            {runningLeafCount} 个任务在跑
-            {pausedLeafCount > 0 ? `，${pausedLeafCount} 个已暂停` : ""}
-            {waitingTotal > 0 ? `，${waitingTotal} 件事等你决定` : ""}
+            {runningReqCount} 个任务在跑
+            {pausedReqCount > 0 ? `，${pausedReqCount} 个已暂停` : ""}
+            {waitingCount > 0 ? `，${waitingCount} 件事等你决定` : ""}
           </span>
         </>
       }
@@ -656,20 +632,23 @@ export function BoardView() {
           {state.mergeQueue.length > 0 ? (
             <div className="merge-queue-bar" aria-label="串行合并队列">
               <span className="merge-queue-title">串行合并队列</span>
-              {state.mergeQueue.map((mq) => (
-                <button
-                  key={mq.task_id}
-                  type="button"
-                  className={`chip ${mq.state === "merging" ? "chip-ok" : ""}`}
-                  onClick={() => store.openTask(mq.task_id)}
-                >
-                  <span className="mono">{mq.space}</span>
-                  <span>·</span>
-                  <span>{mq.state === "merging" ? "正在合入" : `排队 #${mq.position}`}</span>
-                  <span>·</span>
-                  <span>{mq.title}</span>
-                </button>
-              ))}
+              {state.mergeQueue.map((mq) => {
+                const { targetId, displayTitle } = resolveMergeQueueTarget(mq, taskById);
+                return (
+                  <button
+                    key={mq.task_id}
+                    type="button"
+                    className={`chip ${mq.state === "merging" ? "chip-ok" : ""}`}
+                    onClick={() => store.openTask(targetId)}
+                  >
+                    <span className="mono">{mq.space}</span>
+                    <span>·</span>
+                    <span>{mq.state === "merging" ? "正在合入" : `排队 #${mq.position}`}</span>
+                    <span>·</span>
+                    <span>{displayTitle}</span>
+                  </button>
+                );
+              })}
             </div>
           ) : null}
           <div className="board">

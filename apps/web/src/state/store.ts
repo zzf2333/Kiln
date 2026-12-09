@@ -286,7 +286,6 @@ export interface KilnStoreState {
   spaceFilter: string;
   periodFilter: PeriodFilter;
   priorityFilter: "all" | Priority;
-  showParentSlices: boolean;
   navOpen: boolean;
   sidebarCollapsed: boolean;
   draftOpen: boolean;
@@ -995,7 +994,6 @@ export class KilnWebStore {
       spaceFilter: "all",
       periodFilter: "all",
       priorityFilter: "all",
-      showParentSlices: false,
       navOpen: false,
       sidebarCollapsed: false,
       draftOpen: false,
@@ -2164,10 +2162,6 @@ export class KilnWebStore {
 
   setPriorityFilter(priorityFilter: "all" | Priority): void {
     this.setState({ priorityFilter });
-  }
-
-  toggleParentSlices(): void {
-    this.setState({ showParentSlices: !this.state.showParentSlices });
   }
 
   selectRun(idx: number): void {

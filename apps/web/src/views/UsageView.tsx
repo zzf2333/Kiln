@@ -8,10 +8,10 @@ import { fmtTokens, fmtUsd } from "../state/format";
 import {
   computeGrandSavedUsd,
   computeGrandTotalCostUsd,
-  computeTaskCostUsd,
   extractEffectiveQuotas,
 } from "../state/pricing";
 import { useKilnStore } from "../state/store";
+import { rollupTopLevelTasks } from "../state/task-rollup";
 
 type UsagePeriod = "day" | "week" | "month" | "all";
 
@@ -46,12 +46,14 @@ export function UsageView() {
     ratesByTask,
     liveTotals,
     tasks,
+    pendingDecisions,
   } = state;
 
   const parentIds = new Set<string>();
   for (const t of tasks) {
     if (t.parent_id) parentIds.add(t.parent_id);
   }
+  const rolledUp = rollupTopLevelTasks(tasks, pendingDecisions, ratesByTask, pricing);
 
   const totalCostUsd =
     Object.keys(usage.byModel).length > 0
@@ -75,6 +77,9 @@ export function UsageView() {
   const runningLeaves = tasks.filter(
     (t) => t.status === "running" && !parentIds.has(t.id) && t.kind !== "epic",
   );
+  const runningReqCount = rolledUp.filter(
+    (r) => r.effectiveStatus !== "cancelled" && r.hasLiveWork,
+  ).length;
   const ratesSum = Object.values(ratesByTask).reduce(
     (sum, r) => sum + (Number.isFinite(r) ? r : 0),
     0,
@@ -95,18 +100,19 @@ export function UsageView() {
   const quotas = extractEffectiveQuotas(providerStatuses, providerUsage);
   const agentNames = Array.from(new Set([...Object.keys(usage.byAgent), ...Object.keys(quotas)]));
 
-  const rankedTasks = tasks
+  const rankedTasks = rolledUp
     .filter(
-      (t) =>
-        t.status !== "cancelled" &&
-        !parentIds.has(t.id) &&
-        t.kind !== "epic" &&
-        t.tokens.total_tokens > 0 &&
-        matchUsagePeriod(t.updated_at || t.created_at, usagePeriod),
+      (r) =>
+        r.effectiveStatus !== "cancelled" &&
+        r.rolledUpTokens.total_tokens > 0 &&
+        matchUsagePeriod(r.effectiveUpdatedAt, usagePeriod),
     )
-    .map((t) => ({
-      task: t,
-      cost: computeTaskCostUsd(t, pricing),
+    .map((r) => ({
+      task: r.task,
+      effectiveStatus: r.effectiveStatus,
+      totalTokens: r.rolledUpTokens.total_tokens,
+      cost: r.rolledUpCostUsd,
+      sliceCount: r.children.length,
     }))
     .sort((a, b) => b.cost - a.cost)
     .slice(0, 10);
@@ -194,7 +200,7 @@ export function UsageView() {
                 <dd className={totalRate > 0 ? "v7-u-live-val" : ""}>
                   {totalRate} <span className="v7-u-kpi-unit">tok/s</span>
                 </dd>
-                <p>{runningLeaves.length} 个任务在跑</p>
+                <p>{runningReqCount} 个任务在跑</p>
               </div>
             </dl>
 

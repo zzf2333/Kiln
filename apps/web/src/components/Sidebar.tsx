@@ -1,4 +1,5 @@
 import { isProjectSpace, useKilnStore } from "../state/store";
+import { collectWaitingTasks, rollupTopLevelTasks } from "../state/task-rollup";
 import {
   BoardIcon,
   BrandIcon,
@@ -15,22 +16,16 @@ import {
 
 export function Sidebar() {
   const { store, state } = useKilnStore();
-  const { view, tasks, spaces, spaceFilter } = state;
+  const { view, tasks, pendingDecisions, ratesByTask, pricing, spaces, spaceFilter } = state;
 
-  const parentIds = new Set<string>();
-  for (const t of tasks) {
-    if (t.parent_id) parentIds.add(t.parent_id);
-  }
-
-  const nonCancelledCount = tasks.filter(
-    (t) => t.status !== "cancelled" && !parentIds.has(t.id) && t.kind !== "epic",
-  ).length;
-  const waitingCount = tasks.filter((t) => t.status === "waiting").length;
+  const rolledUp = rollupTopLevelTasks(tasks, pendingDecisions, ratesByTask, pricing);
+  const nonCancelledCount = rolledUp.filter((r) => r.effectiveStatus !== "cancelled").length;
+  const waitingCount = collectWaitingTasks(tasks).length;
 
   const runningBySpace: Record<string, number> = {};
-  for (const t of tasks) {
-    if (t.status === "running" && !parentIds.has(t.id) && t.kind !== "epic") {
-      runningBySpace[t.space] = (runningBySpace[t.space] ?? 0) + 1;
+  for (const r of rolledUp) {
+    if (r.effectiveStatus !== "cancelled" && r.hasLiveWork) {
+      runningBySpace[r.task.space] = (runningBySpace[r.task.space] ?? 0) + 1;
     }
   }
 

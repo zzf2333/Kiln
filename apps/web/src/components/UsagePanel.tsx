@@ -15,7 +15,6 @@ import {
   computeBucketCostUsd,
   computeGrandSavedUsd,
   computeGrandTotalCostUsd,
-  computeTaskCostUsd,
   extractEffectiveQuotas,
   formatModelPricingCompact,
   formatModelPricingSummary,
@@ -24,6 +23,7 @@ import {
 import { CloseIcon } from "./Icons";
 import { ProviderAvatar, formatAdapterLabel } from "./ProviderAvatar";
 import { useKilnStore } from "../state/store";
+import { rollupTopLevelTasks, type RolledUpRequirement } from "../state/task-rollup";
 
 type L3Target = { kind: "task"; taskId: string } | { kind: "provider"; providerId: string } | null;
 
@@ -137,6 +137,7 @@ export function UsagePanel() {
     ratesByTask,
     liveTotals,
     tasks,
+    pendingDecisions,
     drafts,
     intakeBusy,
     intakeDraftId,
@@ -271,6 +272,12 @@ export function UsagePanel() {
       .filter((t) => t.status === "running" && !parentIds.has(t.id) && t.kind !== "epic")
       .sort((a, b) => (ratesByTask[b.id] ?? 0) - (ratesByTask[a.id] ?? 0));
   }, [tasks, parentIds, ratesByTask]);
+
+  const runningRequirements = useMemo(() => {
+    return rollupTopLevelTasks(tasks, pendingDecisions, ratesByTask, pricing)
+      .filter((r) => r.effectiveStatus !== "cancelled" && r.hasLiveWork)
+      .sort((a, b) => b.liveRate - a.liveRate);
+  }, [tasks, pendingDecisions, ratesByTask, pricing]);
 
   const activeChatSessions = useMemo<ActiveChatSessionItem[]>(() => {
     const intakeWf = workflows?.stage_bindings?.intake;
@@ -472,9 +479,9 @@ export function UsagePanel() {
   const dailyRatio = budget?.daily.ratio ?? null;
   const dailyPct = dailyRatio !== null ? Math.min(999, Math.round(dailyRatio * 100)) : null;
 
-  const activeTaskForL3 =
+  const activeReqForL3 =
     l3Target?.kind === "task"
-      ? (runningLeafTasks.find((t) => t.id === l3Target.taskId) ?? null)
+      ? (runningRequirements.find((r) => r.task.id === l3Target.taskId) ?? null)
       : null;
   const activeProviderForL3 =
     l3Target?.kind === "provider"
@@ -679,7 +686,7 @@ export function UsagePanel() {
                       {runningLeafTasks.length}/{limits.max_concurrent_slots} · {totalRate} tok/s
                     </span>
                   </div>
-                  {runningLeafTasks.length === 0 && activeChatSessions.length === 0 ? (
+                  {runningRequirements.length === 0 && activeChatSessions.length === 0 ? (
                     <div className="up-pop-empty">
                       当前空闲（{runningLeafTasks.length}/{limits.max_concurrent_slots}{" "}
                       并发槽位可用）
@@ -735,30 +742,44 @@ export function UsagePanel() {
                           </button>
                         );
                       })}
-                      {runningLeafTasks.map((t) => {
-                        const rate = Math.round(ratesByTask[t.id] ?? 0);
-                        const cost = computeTaskCostUsd(t, pricing);
-                        const modelId = t.model ?? "默认模型";
-                        const modelPrice = t.model ? pricing.models[t.model] : undefined;
-                        const stMeta = stageMeta(t.stage);
-                        const selected = l3Target?.kind === "task" && l3Target.taskId === t.id;
+                      {runningRequirements.map((req) => {
+                        const rate = Math.round(req.liveRate);
+                        const execTask = req.activeRunningChild ?? req.task;
+                        const modelId = execTask.model ?? "默认模型";
+                        const modelPrice = execTask.model
+                          ? pricing.models[execTask.model]
+                          : undefined;
+                        const runningCount = req.runningChildren.length;
+                        const stMeta =
+                          runningCount > 0 ? stageMeta("implement") : stageMeta(req.task.stage);
+                        const stageLabel =
+                          runningCount > 1
+                            ? `实施 · ${runningCount} 切片并行`
+                            : runningCount === 1
+                              ? `实施 · 切片 ${req.activeRunningChild!.id}`
+                              : stMeta.label;
+                        const selected =
+                          l3Target?.kind === "task" && l3Target.taskId === req.task.id;
                         return (
                           <button
-                            key={t.id}
+                            key={req.task.id}
                             type="button"
                             className={`up-pop-row ${selected ? "on" : ""}`}
-                            onMouseEnter={() => setL3Target({ kind: "task", taskId: t.id })}
-                            onClick={() => setL3Target({ kind: "task", taskId: t.id })}
+                            onMouseEnter={() => setL3Target({ kind: "task", taskId: req.task.id })}
+                            onClick={() => {
+                              closeAll();
+                              store.openTask(req.task.id);
+                            }}
                           >
                             <div className="up-pop-row-top">
                               <span
                                 className="up-stage-pill"
                                 style={{ color: `var(${stMeta.colorVar})` }}
                               >
-                                {stMeta.label}
+                                {stageLabel}
                               </span>
-                              <span className="up-pop-row-title" title={t.title}>
-                                {t.title}
+                              <span className="up-pop-row-title" title={req.task.title}>
+                                {req.task.title}
                               </span>
                               <span className="mono up-pop-row-rate">
                                 {rate > 0 ? `${rate} tok/s` : "运行中"}
@@ -766,11 +787,12 @@ export function UsagePanel() {
                             </div>
                             <div className="up-pop-row-sub">
                               <span className="up-pop-row-model">
-                                <ProviderAvatar providerId={t.agent ?? "pm"} size="xs" />
+                                <ProviderAvatar providerId={execTask.agent ?? "pm"} size="xs" />
                                 <span className="mono">{modelId}</span>
                               </span>
                               <span className="mono up-pop-row-price">
-                                {formatModelPricingCompact(modelId, modelPrice)} · {fmtUsd(cost)}
+                                {formatModelPricingCompact(modelId, modelPrice)} ·{" "}
+                                {fmtUsd(req.rolledUpCostUsd)}
                               </span>
                             </div>
                           </button>
@@ -896,7 +918,7 @@ export function UsagePanel() {
                 </div>
               </div>
 
-              {activeTaskForL3 || activeProviderForL3 ? (
+              {activeReqForL3 || activeProviderForL3 ? (
                 <div
                   ref={l3Ref}
                   role="dialog"
@@ -906,18 +928,16 @@ export function UsagePanel() {
                   onMouseEnter={keepAliveEnter}
                   onMouseLeave={scheduleHoverClose}
                 >
-                  {activeTaskForL3 ? (
+                  {activeReqForL3 ? (
                     <TaskL3Content
-                      task={activeTaskForL3}
-                      spaceName={spaces[activeTaskForL3.space]?.name ?? activeTaskForL3.space}
-                      rate={Math.round(ratesByTask[activeTaskForL3.id] ?? 0)}
-                      costUsd={computeTaskCostUsd(activeTaskForL3, pricing)}
-                      modelPrice={
-                        activeTaskForL3.model ? pricing.models[activeTaskForL3.model] : undefined
+                      req={activeReqForL3}
+                      spaceName={
+                        spaces[activeReqForL3.task.space]?.name ?? activeReqForL3.task.space
                       }
+                      pricing={pricing}
                       onOpenTask={() => {
                         closeAll();
-                        store.openTask(activeTaskForL3.id);
+                        store.openTask(activeReqForL3.task.id);
                       }}
                     />
                   ) : activeProviderForL3 ? (
@@ -942,37 +962,46 @@ export function UsagePanel() {
 }
 
 function TaskL3Content({
-  task,
+  req,
   spaceName,
-  rate,
-  costUsd,
-  modelPrice,
+  pricing,
   onOpenTask,
 }: {
-  task: BootstrapTask;
+  req: RolledUpRequirement;
   spaceName: string;
-  rate: number;
-  costUsd: number;
-  modelPrice: ReturnType<typeof useKilnStore>["state"]["pricing"]["models"][string] | undefined;
+  pricing: ReturnType<typeof useKilnStore>["state"]["pricing"];
   onOpenTask: () => void;
 }) {
-  const stMeta = stageMeta(task.stage);
-  const modelId = task.model ?? "未知模型";
-  const uncachedIn = Math.max(0, task.tokens.input_tokens - task.tokens.cached_input_tokens);
-  const cacheWrite = task.tokens.cache_write_tokens ?? 0;
+  const { task } = req;
+  const execTask = req.activeRunningChild ?? task;
+  const runningCount = req.runningChildren.length;
+  const stMeta = runningCount > 0 ? stageMeta("implement") : stageMeta(task.stage);
+  const stageLabel =
+    runningCount > 1
+      ? `实施 · ${runningCount} 切片并行`
+      : runningCount === 1
+        ? `实施 · 切片 ${req.activeRunningChild!.id}`
+        : `${stMeta.label}${task.round ? ` R${task.round}` : ""}`;
+  const modelId = execTask.model ?? "未知模型";
+  const modelPrice = execTask.model ? pricing.models[execTask.model] : undefined;
+  const rate = Math.round(req.liveRate);
+  const uncachedIn = Math.max(
+    0,
+    req.rolledUpTokens.input_tokens - req.rolledUpTokens.cached_input_tokens,
+  );
+  const cacheWrite = req.rolledUpTokens.cache_write_tokens;
 
   return (
     <>
       <div className="up-l3-head">
         <span className="up-stage-pill" style={{ color: `var(${stMeta.colorVar})` }}>
-          {stMeta.label}
-          {task.round ? ` R${task.round}` : ""}
+          {stageLabel}
         </span>
         <span className="up-l3-space muted">{spaceName}</span>
       </div>
       <div className="up-l3-title">{task.title}</div>
       <div className="up-l3-model-bar">
-        <ProviderAvatar providerId={task.agent ?? "pm"} size="xs" />
+        <ProviderAvatar providerId={execTask.agent ?? "pm"} size="xs" />
         <span className="mono">{modelId}</span>
       </div>
 
@@ -987,15 +1016,15 @@ function TaskL3Content({
           <span>实时速度</span>
           <b>{rate > 0 ? `${rate} tok/s` : "活跃"}</b>
           <span>本任务标价</span>
-          <b>{fmtUsd(costUsd)}</b>
+          <b>{fmtUsd(req.rolledUpCostUsd)}</b>
           <span>未命中输入</span>
           <b>{fmtTokens(uncachedIn)}</b>
           <span>缓存读 / 写</span>
           <b>
-            {fmtTokens(task.tokens.cached_input_tokens)} / {fmtTokens(cacheWrite)}
+            {fmtTokens(req.rolledUpTokens.cached_input_tokens)} / {fmtTokens(cacheWrite)}
           </b>
           <span>输出 Token</span>
-          <b>{fmtTokens(task.tokens.output_tokens)}</b>
+          <b>{fmtTokens(req.rolledUpTokens.output_tokens)}</b>
         </div>
       </div>
 

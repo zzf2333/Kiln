@@ -1,5 +1,6 @@
 import { PRIORITY_RANK } from "@kiln/protocol/web";
 import { useEffect, useState } from "react";
+import type { BootstrapTask } from "../api/types";
 import { DecisionBox } from "../components/DecisionBox";
 import { InboxIcon } from "../components/Icons";
 import { MarkdownContent } from "../components/MarkdownContent";
@@ -8,18 +9,24 @@ import { PrioritySelect } from "../components/PrioritySelect";
 import { ViewFrame } from "../components/ViewFrame";
 import { TRACK_LABEL, fmtRelativeSince, summarizeDecisionQuestion } from "../state/format";
 import { useKilnStore } from "../state/store";
+import { collectWaitingTasks, isInternalChildTask } from "../state/task-rollup";
 
 export function InboxView() {
   const { store, state } = useKilnStore();
   const { tasks, pendingDecisions, spaces } = state;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
+  const taskById = new Map<string, BootstrapTask>(tasks.map((t) => [t.id, t]));
   const decisionByTask = new Map(pendingDecisions.map((d) => [d.task_id, d]));
-  const waitingTasks = tasks
-    .filter((t) => t.status === "waiting")
-    .sort((a, b) => PRIORITY_RANK[a.effective_priority] - PRIORITY_RANK[b.effective_priority]);
+  const waitingTasks = collectWaitingTasks(tasks).sort(
+    (a, b) => PRIORITY_RANK[a.effective_priority] - PRIORITY_RANK[b.effective_priority],
+  );
+
+  const resolveParent = (task: BootstrapTask): BootstrapTask | null =>
+    isInternalChildTask(task, taskById) ? (taskById.get(task.parent_id!) ?? null) : null;
 
   const selectedTask = waitingTasks.find((t) => t.id === selectedTaskId) ?? waitingTasks[0] ?? null;
+  const selectedParent = selectedTask ? resolveParent(selectedTask) : null;
   const selectedDecision = selectedTask ? decisionByTask.get(selectedTask.id) : undefined;
   const selectedTaskDetail = selectedTask ? state.taskDetails[selectedTask.id] : undefined;
 
@@ -50,9 +57,15 @@ export function InboxView() {
           <aside className="inbox-list" aria-label="待决定任务列表">
             {waitingTasks.map((t) => {
               const dec = decisionByTask.get(t.id);
+              const parent = resolveParent(t);
               const spaceName = spaces[t.space]?.name ?? t.space;
               const pri = t.effective_priority || t.priority;
               const isSelected = t.id === selectedTask.id;
+              const questionHeadline =
+                (dec ? summarizeDecisionQuestion(dec.question).headline : null) ||
+                t.summary ||
+                summarizeDecisionQuestion(t.waiting_reason).headline;
+
               return (
                 <button
                   key={t.id}
@@ -70,12 +83,21 @@ export function InboxView() {
                       {fmtRelativeSince(dec?.created_at ?? t.waiting_since ?? t.updated_at)}
                     </span>
                   </span>
-                  <b>{t.title}</b>
-                  <p>
-                    {t.summary ||
-                      (dec ? `${dec.category} · ${dec.reason}` : null) ||
-                      summarizeDecisionQuestion(t.waiting_reason).headline}
-                  </p>
+                  <b>{parent ? parent.title : t.title}</b>
+                  {parent ? (
+                    <>
+                      <span className="ib-slice-tag mono">子切片待决 · {t.id}</span>
+                      <p>
+                        {t.title} · {questionHeadline}
+                      </p>
+                    </>
+                  ) : (
+                    <p>
+                      {t.summary ||
+                        (dec ? `${dec.category} · ${dec.reason}` : null) ||
+                        summarizeDecisionQuestion(t.waiting_reason).headline}
+                    </p>
+                  )}
                 </button>
               );
             })}
@@ -88,7 +110,7 @@ export function InboxView() {
                   <InboxIcon />
                 </span>
                 <div className="ib-head-main">
-                  <h2>{selectedTask.title}</h2>
+                  <h2>{selectedParent ? selectedParent.title : selectedTask.title}</h2>
                   <div className="ib-meta">
                     <PrioritySelect
                       value={selectedTask.priority}
@@ -103,17 +125,47 @@ export function InboxView() {
                           selectedTask.updated_at,
                       )}
                     </span>
-                    <span>{TRACK_LABEL[selectedTask.track]}</span>
+                    <span>{TRACK_LABEL[(selectedParent ?? selectedTask).track]}</span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => store.openTask(selectedTask.id)}
-                >
-                  打开任务
-                </button>
+                <div className="ib-head-actions">
+                  {selectedParent ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-light"
+                        onClick={() => store.openTask(selectedParent.id)}
+                      >
+                        打开所属需求
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => store.openTask(selectedTask.id)}
+                      >
+                        查看切片现场
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => store.openTask(selectedTask.id)}
+                    >
+                      打开任务
+                    </button>
+                  )}
+                </div>
               </header>
+
+              {selectedParent ? (
+                <div className="ib-slice-banner" role="note">
+                  <span className="chip chip-ask mono">子切片待决 · {selectedTask.id}</span>
+                  <span>
+                    卡点位于实施切片 {selectedTask.id}：{selectedTask.title}
+                  </span>
+                </div>
+              ) : null}
 
               {selectedDecision ? (
                 <DecisionBox
@@ -142,10 +194,10 @@ export function InboxView() {
               <section className="ib-foot-card" aria-label="任务进度摘要">
                 {selectedTask.summary ? <p className="ib-summary">{selectedTask.summary}</p> : null}
                 <MiniRail
-                  track={selectedTask.track}
-                  workflow={selectedTask.workflow}
-                  status={selectedTask.status}
-                  activeStage={selectedTask.stage}
+                  track={(selectedParent ?? selectedTask).track}
+                  workflow={(selectedParent ?? selectedTask).workflow}
+                  status="waiting"
+                  activeStage={selectedParent ? "implement" : selectedTask.stage}
                 />
               </section>
             </div>

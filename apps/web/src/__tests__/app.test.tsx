@@ -313,47 +313,43 @@ afterEach(() => {
 });
 
 describe("@kiln/web M2-S3 MVP Workbench", () => {
-  it("renders 4 board columns, collapses non-waiting child slices under parent, floats waiting child slices, excludes paused from waiting count, and counts only running leaves", async () => {
+  it("renders 4 board columns, hides child slices, rolls waiting child onto parent, and counts top-level tasks", async () => {
     const now = new Date().toISOString();
+    const zeroTok = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 };
+    type T = BootstrapResponse["tasks"][number];
+    const mk = (id: string, title: string, status: T["status"], extra: Partial<T> = {}): T => ({
+      id,
+      space: "kiln",
+      parent_id: null,
+      title,
+      priority: "P2",
+      effective_priority: "P2",
+      track: "L2",
+      workspace_mode: "git_worktree",
+      status,
+      stage: "implement",
+      round: 1,
+      active_run_id: null,
+      contract_version: 1,
+      depends_on: [],
+      created_at: now,
+      updated_at: now,
+      tokens: zeroTok,
+      cost_usd: 0,
+      ...extra,
+    });
     const bootstrap = makeBaseBootstrap({
       tasks: [
-        {
-          id: "t-parent",
-          space: "kiln",
-          parent_id: null,
-          title: "大需求父卡",
+        mk("t-parent", "大需求父卡", "running", {
           priority: "P1",
           effective_priority: "P1",
-          track: "L2",
-          workspace_mode: "git_worktree",
-          status: "running",
-          stage: "implement",
-          round: 1,
           active_run_id: "r-parent",
-          contract_version: 1,
-          depends_on: [],
-          created_at: now,
-          updated_at: now,
-          tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
-          cost_usd: 0,
-        },
-        {
-          id: "t-child-run",
-          space: "kiln",
+        }),
+        mk("t-child-run", "子切片运行中（外层隐藏）", "running", {
           parent_id: "t-parent",
-          title: "子切片运行中（应被收拢）",
           priority: "P1",
           effective_priority: "P1",
-          track: "L2",
-          workspace_mode: "git_worktree",
-          status: "running",
-          stage: "implement",
-          round: 1,
           active_run_id: "r-c1",
-          contract_version: 1,
-          depends_on: [],
-          created_at: now,
-          updated_at: now,
           tokens: {
             input_tokens: 1000,
             cached_input_tokens: 0,
@@ -361,24 +357,11 @@ describe("@kiln/web M2-S3 MVP Workbench", () => {
             total_tokens: 1200,
           },
           cost_usd: 0.01,
-        },
-        {
-          id: "t-child-wait",
-          space: "kiln",
+        }),
+        mk("t-child-wait", "子切片待决（上卷至父卡）", "waiting", {
           parent_id: "t-parent",
-          title: "子切片待决（强制浮出）",
           priority: "P0",
           effective_priority: "P0",
-          track: "L2",
-          workspace_mode: "git_worktree",
-          status: "waiting",
-          stage: "implement",
-          round: 1,
-          active_run_id: null,
-          contract_version: 1,
-          depends_on: [],
-          created_at: now,
-          updated_at: now,
           tokens: {
             input_tokens: 1000,
             cached_input_tokens: 0,
@@ -386,64 +369,16 @@ describe("@kiln/web M2-S3 MVP Workbench", () => {
             total_tokens: 1200,
           },
           cost_usd: 0.01,
-        },
-        {
-          id: "t-paused",
-          space: "kiln",
-          parent_id: null,
-          title: "手动暂停任务",
-          priority: "P2",
-          effective_priority: "P2",
-          track: "L1",
-          workspace_mode: "scratch_dir",
-          status: "paused",
-          stage: "implement",
-          round: 1,
-          active_run_id: null,
-          contract_version: 1,
-          depends_on: [],
-          created_at: now,
-          updated_at: now,
-          tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
-          cost_usd: 0,
-        },
-        {
-          id: "t-ext",
-          space: "kiln",
-          parent_id: null,
-          title: "外部 PR 等待",
-          priority: "P2",
-          effective_priority: "P2",
-          track: "L2",
-          workspace_mode: "git_worktree",
-          status: "external",
-          stage: "deliver",
-          round: 1,
-          active_run_id: null,
-          contract_version: 1,
-          depends_on: [],
-          created_at: now,
-          updated_at: now,
-          tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
-          cost_usd: 0,
-        },
-        {
-          id: "t-done",
+        }),
+        mk("t-paused", "手动暂停任务", "paused", { track: "L1", workspace_mode: "scratch_dir" }),
+        mk("t-ext", "外部 PR 等待", "external", { stage: "deliver" }),
+        mk("t-done", "已完成任务", "done", {
           space: "local",
-          parent_id: null,
-          title: "已完成任务",
           priority: "P3",
           effective_priority: "P3",
           track: "L1",
           workspace_mode: "scratch_dir",
-          status: "done",
           stage: "deliver",
-          round: 1,
-          active_run_id: null,
-          contract_version: 1,
-          depends_on: [],
-          created_at: now,
-          updated_at: now,
           tokens: {
             input_tokens: 500,
             cached_input_tokens: 0,
@@ -451,27 +386,16 @@ describe("@kiln/web M2-S3 MVP Workbench", () => {
             total_tokens: 600,
           },
           cost_usd: 0.005,
-        },
-        {
-          id: "t-cancelled",
+        }),
+        mk("t-cancelled", "已取消不应展示", "cancelled", {
           space: "local",
-          parent_id: null,
-          title: "已取消不应展示",
           priority: "P3",
           effective_priority: "P3",
           track: "L1",
           workspace_mode: "scratch_dir",
-          status: "cancelled",
           stage: null,
           round: null,
-          active_run_id: null,
-          contract_version: 1,
-          depends_on: [],
-          created_at: now,
-          updated_at: now,
-          tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
-          cost_usd: 0,
-        },
+        }),
       ],
       pendingDecisions: [
         {
@@ -481,43 +405,38 @@ describe("@kiln/web M2-S3 MVP Workbench", () => {
           reason: "scope_change",
           category: "product_commitment",
           question: "子切片需要你确认是否修改接口？",
-          options: [
-            {
-              id: "opt-1",
-              label: "确认继续",
-              action: "resume",
-              recommended: true,
-            },
-          ],
+          options: [{ id: "opt-1", label: "确认继续", action: "resume", recommended: true }],
           created_at: now,
         },
       ],
     });
 
     fetchMock.mockImplementation(async () => jsonResponse(bootstrap));
-    render(<App />);
+    const { container } = render(<App />);
 
     await waitFor(() => {
       expect(screen.getByText("大需求父卡")).toBeTruthy();
     });
 
-    // Collapsed by default: running child slice hidden, waiting child slice forced visible
-    expect(screen.queryByText("子切片运行中（应被收拢）")).toBeNull();
-    expect(screen.getByText("子切片待决（强制浮出）")).toBeTruthy();
+    // All internal child slices stay hidden; waiting child rolls parent card into waiting lane
+    expect(screen.queryByText("子切片运行中（外层隐藏）")).toBeNull();
+    expect(screen.queryByText("子切片待决（上卷至父卡）")).toBeNull();
+    expect(screen.queryByRole("button", { name: "展开切片" })).toBeNull();
+    const waitingLane = container.querySelector('[data-col-status="waiting"]')!;
+    expect(waitingLane.textContent).toContain("大需求父卡");
+    expect(waitingLane.textContent).toContain("子切片待决 · t-child-wait");
+    expect(waitingLane.textContent).toContain("子切片需要你确认是否修改接口？");
 
-    // Paused stays in active column, not waiting; cancelled never displayed
+    // Paused stays in active column; cancelled never displayed
     expect(screen.getByText("手动暂停任务")).toBeTruthy();
     expect(screen.getByText("外部 PR 等待")).toBeTruthy();
     expect(screen.getByText("已完成任务")).toBeTruthy();
     expect(screen.queryByText("已取消不应展示")).toBeNull();
 
-    // Topbar running count only counts running leaf task (1), paused (1), waiting (1)
+    // Topbar counts running req (1), paused (1), waiting (1); #nBoard counts 4 top-level
     expect(screen.getByText("1 个任务在跑，1 个已暂停，1 件事等你决定")).toBeTruthy();
+    expect(document.getElementById("nBoard")?.textContent).toBe("4");
     expect(document.getElementById("nInbox")?.textContent).toBe("1");
-
-    // Expand slices -> running child becomes visible
-    fireEvent.click(screen.getByRole("button", { name: "展开切片" }));
-    expect(screen.getByText("子切片运行中（应被收拢）")).toBeTruthy();
 
     // GA-005: Unreleased placeholder entries (执行台, 动态) are removed from Sidebar
     expect(screen.queryByRole("button", { name: /执行台/ })).toBeNull();

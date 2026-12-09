@@ -1,4 +1,5 @@
 import { useKilnStore } from "../state/store";
+import { collectWaitingTasks } from "../state/task-rollup";
 import { BrandIcon, SidebarToggleIcon } from "./Icons";
 import { UsagePanel } from "./UsagePanel";
 
@@ -16,7 +17,7 @@ export function Statusbar() {
     sidebarCollapsed,
   } = state;
 
-  const waitingCount = tasks.filter((t) => t.status === "waiting").length;
+  const waitingCount = collectWaitingTasks(tasks).length;
 
   const cooldownProviders = providerStatuses.filter((p) => p.status === "cooldown");
   const isOffline = sseStatus === "reconnecting" || networkOffline;

@@ -1,8 +1,10 @@
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AutonomyMode } from "@kiln/protocol/web";
+import type { BootstrapTask } from "../api/types";
 import { submitExpressTask } from "../api/express-client";
 import { useKilnStore, type MvpView, type SettingsTab } from "../state/store";
+import { rollupTopLevelTasks } from "../state/task-rollup";
 import { AutonomyModeCapsule } from "./AutonomyModeCapsule";
 
 interface PaletteAction {
@@ -175,11 +177,31 @@ export function CommandPalette() {
 
   const q = query.trim().toLowerCase();
   const filteredActions = actions.filter((a) => a.label.toLowerCase().includes(q));
-  const filteredTasks = state.tasks.filter(
-    (t) =>
-      t.status !== "cancelled" &&
-      (!q || t.title.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)),
-  );
+  const rolledUpTasks = rollupTopLevelTasks(
+    state.tasks,
+    state.pendingDecisions,
+    state.ratesByTask,
+    state.pricing,
+  ).filter((r) => r.effectiveStatus !== "cancelled");
+  const filteredTasks: Array<{ parent: BootstrapTask; matchedChild: BootstrapTask | null }> = [];
+  for (const req of rolledUpTasks) {
+    const parent = req.task;
+    if (!q) {
+      filteredTasks.push({ parent, matchedChild: null });
+      continue;
+    }
+    const parentMatched =
+      parent.title.toLowerCase().includes(q) || parent.id.toLowerCase().includes(q);
+    const matchedChild =
+      req.children.find(
+        (c) => c.title.toLowerCase().includes(q) || c.id.toLowerCase().includes(q),
+      ) ?? null;
+    if (parentMatched) {
+      filteredTasks.push({ parent, matchedChild: null });
+    } else if (matchedChild) {
+      filteredTasks.push({ parent, matchedChild });
+    }
+  }
   const items = [
     ...filteredActions.map((a, idx) => ({
       id: `palette-action-${idx}`,
@@ -190,16 +212,16 @@ export function CommandPalette() {
       disabled: Boolean(a.disabled),
       run: a.run,
     })),
-    ...filteredTasks.map((t) => ({
-      id: `palette-task-${t.id}`,
-      key: `task:${t.id}`,
-      primary: t.title,
-      secondary: t.id,
+    ...filteredTasks.map(({ parent, matchedChild }) => ({
+      id: `palette-task-${parent.id}`,
+      key: `task:${parent.id}`,
+      primary: parent.title,
+      secondary: matchedChild ? `${parent.id} · 含切片 ${matchedChild.id}` : parent.id,
       secondaryClass: "mono muted",
       disabled: false,
       run: () => {
         store.setPaletteOpen(false);
-        store.openTask(t.id);
+        store.openTask(parent.id);
       },
     })),
   ];

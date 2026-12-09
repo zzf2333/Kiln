@@ -215,6 +215,31 @@
     height: 20px;
   }
 
+  .board-split-chip {
+    height: 20px;
+    padding: 0 6px;
+    font-size: 11px;
+    border: 1px solid var(--line-2);
+    background: var(--surface-well);
+    color: var(--t2);
+  }
+
+  .board-slice-chip {
+    height: 20px;
+    padding: 0 6px;
+    font-size: 11px;
+    border: 1px solid var(--ask-line);
+    background: var(--ask-soft);
+    color: var(--ask-fg);
+  }
+
+  .board-meta-chips {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
   .board-paused-actions {
     justify-content: space-between;
     align-items: center;
