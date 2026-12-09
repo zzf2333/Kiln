@@ -16,7 +16,6 @@ import {
   createDefaultProvidersConfig,
   createDefaultWorkflowTemplates,
   createDefaultWorkflowsConfig,
-  parseFrontmatterMarkdown,
   type DevicesConfig,
   type DraftCard,
   type LedgerFile,
@@ -67,7 +66,7 @@ import {
 } from "./sqlite.js";
 import {
   ChatUsageDiskEntrySchema,
-  STAGE_ORDER,
+  archiveSupersededReceipts,
   cleanupTaskDropboxFiles,
   deriveTaskStatus,
   isTerminalStatus,
@@ -334,6 +333,8 @@ export class KilnStore {
       from_version: oldVersion,
       to_version: newVersion,
       affected_stages: params.affectedStages,
+      ...(params.amendedBy !== undefined ? { amended_by: params.amendedBy } : {}),
+      ...(params.rationale !== undefined ? { rationale: params.rationale } : {}),
     });
     appendNdjsonLine(this.paths.stateEventsNdjson(taskId), contractEvent);
 
@@ -346,58 +347,12 @@ export class KilnStore {
       updated_at: timestamp,
     });
 
-    const affectedSet = new Set(params.affectedStages);
-    const minAffectedOrder =
-      params.affectedStages.length > 0
-        ? Math.min(...params.affectedStages.map((s) => STAGE_ORDER[s]))
-        : -1;
-
-    const archivedReceipts: string[] = [];
-    const runsDir = this.paths.runsDir(taskId);
-    if (fs.existsSync(runsDir)) {
-      for (const entry of fs.readdirSync(runsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-        const runDirName = assertSafeSegment(entry.name, "runDirName");
-        const receiptPath = this.paths.receiptMd(taskId, runDirName);
-        if (!fs.existsSync(receiptPath)) continue;
-
-        const meta = readYamlOptional(this.paths.runYaml(taskId, runDirName), RunMetaSchema);
-
-        let runId: string;
-        let runContractVersion: number;
-        let stageMatch: boolean;
-
-        if (meta) {
-          runId = meta.run_id;
-          runContractVersion = meta.contract_version;
-          stageMatch =
-            params.affectedStages.length === 0 ||
-            affectedSet.has(meta.stage) ||
-            STAGE_ORDER[meta.stage] >= minAffectedOrder;
-        } else {
-          const parsedFm = parseFrontmatterMarkdown(fs.readFileSync(receiptPath, "utf8"));
-          const rawRunId = parsedFm.frontmatter.run_id;
-          const rawVer = parsedFm.frontmatter.contract_version;
-          if (typeof rawRunId !== "string" || typeof rawVer !== "number") {
-            continue;
-          }
-          runId = rawRunId;
-          runContractVersion = rawVer;
-          stageMatch = true;
-        }
-
-        if (runContractVersion < newVersion && stageMatch) {
-          const historyDir = this.paths.runHistoryDir(taskId, runDirName);
-          ensureDir(historyDir);
-          const destPath = uniqueArchivePath(
-            historyDir,
-            `${assertSafeSegment(runId, "runId")}-superseded-v${runContractVersion}`,
-          );
-          fs.renameSync(receiptPath, destPath);
-          archivedReceipts.push(destPath);
-        }
-      }
-    }
+    const archivedReceipts = archiveSupersededReceipts(
+      this.paths,
+      taskId,
+      newVersion,
+      params.affectedStages,
+    );
 
     return { newVersion, archivedReceipts };
   }

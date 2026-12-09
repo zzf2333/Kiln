@@ -168,6 +168,10 @@ import {
   sweepOvernightWaitingDecisions,
 } from "./autonomy-policy.js";
 import {
+  appendAdvisorDecisionRecordMd,
+  executeAdvisorContractAmendment,
+} from "./orchestrator-advisor-amendment.js";
+import {
   executeDeliverStage,
   type DeliverContext,
   type DeliverHandler,
@@ -9667,6 +9671,31 @@ export class KilnOrchestrator {
     }
 
     if (versionMatches && parsed?.ok && parsed.frontmatter.outcome === "resolved") {
+      if (parsed.frontmatter.contract_amendment !== undefined) {
+        const activeLock = this.getActiveContractTestsLock(taskId, card.contract_version);
+        executeAdvisorContractAmendment({
+          store: this.store,
+          taskId,
+          card,
+          runMeta,
+          parsed,
+          advisorReq,
+          pipelineStages,
+          resumeTargetStage,
+          workspaceMutated,
+          frozenBaselineFilePath: this.frozenBaselineFilePath(taskId),
+          activeContractTestsLockFiles: activeLock?.test_files ?? [],
+          clearAdvisorRequest: () => this.clearAdvisorRequest(taskId),
+          transitionTaskToWaiting: (pending) =>
+            this.transitionTaskToWaiting(taskId, pending, guard),
+          evictWarmTask: () => this.warmPool.evictTask(taskId),
+          syncCaffeinate: () => this.syncCaffeinate(),
+          publishTaskUpdated: (patch) => this.publishTaskUpdated(taskId, patch),
+          wake: () => void this.wake(),
+        });
+        return;
+      }
+
       const authGuard = evaluateAdvisorAuthorityGuard(parsed.frontmatter, {
         workspaceMutated,
       });
@@ -9776,36 +9805,19 @@ export class KilnOrchestrator {
         });
         writeYamlAtomic(this.store.paths.cardYaml(taskId), updatedCard, TaskCardSchema);
 
-        const record = DecisionRecordSchema.parse({
-          schema_version: 1,
-          id: `adv-${runMeta.run_id}`,
-          task_id: taskId,
-          contract_version: card.contract_version,
-          category: advisorReq?.category ?? "workflow_replan",
-          decider: "advisor",
-          action: "resume",
-          affected_stages: [patchRes.resumeStage],
-          rationale: parsed.frontmatter.workflow_patch.rationale,
-          decided_at: now,
-        });
-        const decPath = this.store.paths.decisionsMd(taskId);
-        const existing = readOptionalText(decPath) ?? "";
+        const patchDecisionId = `adv-${runMeta.run_id}`;
         const bodyText = parsed.body.trim();
-        const block = serializeFrontmatterMarkdown(
-          {
-            schema_version: 1,
-            id: record.id,
-            task_id: record.task_id,
-            contract_version: record.contract_version,
-            category: record.category,
-            decider: record.decider,
-            action: record.action,
-            affected_stages: record.affected_stages,
-            rationale: record.rationale,
-            decided_at: record.decided_at,
-          },
-          [
-            `## 技术顾问动态重排流程 (${record.id})`,
+        appendAdvisorDecisionRecordMd({
+          store: this.store,
+          taskId,
+          id: patchDecisionId,
+          contractVersion: card.contract_version,
+          category: advisorReq?.category ?? "workflow_replan",
+          affectedStages: [patchRes.resumeStage],
+          rationale: parsed.frontmatter.workflow_patch.rationale,
+          now,
+          bodyLines: [
+            `## 技术顾问动态重排流程 (${patchDecisionId})`,
             ``,
             `- 选定方案: ${parsed.frontmatter.chosen_approach}`,
             `- 重排理由: ${parsed.frontmatter.workflow_patch.rationale}`,
@@ -9814,12 +9826,8 @@ export class KilnOrchestrator {
             ...(advisorReq ? [`- 触发原因: ${advisorReq.trigger} (${advisorReq.reason})`] : []),
             ...(bodyText ? [``, bodyText] : []),
             ``,
-          ].join("\n"),
-        );
-        writeFileAtomic(
-          decPath,
-          existing.trim().length > 0 ? `${existing.trimEnd()}\n\n${block}\n` : `${block}\n`,
-        );
+          ],
+        });
 
         this.clearAdvisorRequest(taskId);
         appendTaskBoardEntryBestEffort(this.store, taskId, {
@@ -9880,48 +9888,27 @@ export class KilnOrchestrator {
       const nextTargetStage: "implement" | "review" | "accept" =
         requestedTargetStage ?? resumeTargetStage;
       const now = new Date().toISOString();
-      const record = DecisionRecordSchema.parse({
-        schema_version: 1,
-        id: `adv-${runMeta.run_id}`,
-        task_id: taskId,
-        contract_version: card.contract_version,
-        category: advisorReq?.category ?? "advisor_resolution",
-        decider: "advisor",
-        action: "resume",
-        affected_stages: [nextTargetStage],
-        rationale: parsed.frontmatter.chosen_approach,
-        decided_at: now,
-      });
-      const decPath = this.store.paths.decisionsMd(taskId);
-      const existing = readOptionalText(decPath) ?? "";
+      const decisionId = `adv-${runMeta.run_id}`;
       const bodyText = parsed.body.trim();
-      const block = serializeFrontmatterMarkdown(
-        {
-          schema_version: 1,
-          id: record.id,
-          task_id: record.task_id,
-          contract_version: record.contract_version,
-          category: record.category,
-          decider: record.decider,
-          action: record.action,
-          affected_stages: record.affected_stages,
-          rationale: record.rationale,
-          decided_at: record.decided_at,
-        },
-        [
-          `## 技术顾问裁决 (${record.id})`,
+      appendAdvisorDecisionRecordMd({
+        store: this.store,
+        taskId,
+        id: decisionId,
+        contractVersion: card.contract_version,
+        category: advisorReq?.category ?? "advisor_resolution",
+        affectedStages: [nextTargetStage],
+        rationale: parsed.frontmatter.chosen_approach,
+        now,
+        bodyLines: [
+          `## 技术顾问裁决 (${decisionId})`,
           ``,
           `- 选定方案: ${parsed.frontmatter.chosen_approach}`,
           `- 回到阶段: ${nextTargetStage}`,
           ...(advisorReq ? [`- 触发原因: ${advisorReq.trigger} (${advisorReq.reason})`] : []),
           ...(bodyText ? [``, bodyText] : []),
           ``,
-        ].join("\n"),
-      );
-      writeFileAtomic(
-        decPath,
-        existing.trim().length > 0 ? `${existing.trimEnd()}\n\n${block}\n` : `${block}\n`,
-      );
+        ],
+      });
       const advSourceRunMeta = advisorReq
         ? this.listTaskRunDirs(taskId).find((r) => r.meta?.run_id === advisorReq.source_run_id)
             ?.meta

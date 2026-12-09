@@ -121,6 +121,24 @@ export const MidFlightSubtaskSpecSchema = z.object({
 });
 export type MidFlightSubtaskSpec = z.infer<typeof MidFlightSubtaskSpecSchema>;
 
+export const AdvisorContractAmendmentSchema = z
+  .object({
+    rationale: z.string().trim().min(10).max(1200),
+    add_scope_paths: z.array(z.string().trim().min(1)).max(5).default([]),
+    clarification_note: z.string().trim().min(1).max(1200).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.add_scope_paths.length === 0 && val.clarification_note === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "contract_amendment must specify at least one add_scope_paths entry or a clarification_note",
+        path: ["add_scope_paths"],
+      });
+    }
+  });
+export type AdvisorContractAmendment = z.infer<typeof AdvisorContractAmendmentSchema>;
+
 export const AdvisorReceiptFrontmatterSchema = z
   .object({
     run_id: z.string().min(1),
@@ -135,6 +153,7 @@ export const AdvisorReceiptFrontmatterSchema = z
         "stuck_recovery",
         "workflow_replan",
         "subtask_split",
+        "contract_amendment",
       ])
       .optional(),
     requires_contract_change: z.boolean().default(false),
@@ -143,6 +162,7 @@ export const AdvisorReceiptFrontmatterSchema = z
     target_stage: z.enum(["implement", "review", "accept"]).optional(),
     workflow_patch: AdvisorWorkflowPatchSchema.optional(),
     spawn_subtasks: z.array(MidFlightSubtaskSpecSchema).min(2).max(12).optional(),
+    contract_amendment: AdvisorContractAmendmentSchema.optional(),
   })
   .superRefine((val, ctx) => {
     if (val.workflow_patch !== undefined && val.spawn_subtasks !== undefined) {
@@ -151,6 +171,22 @@ export const AdvisorReceiptFrontmatterSchema = z
         message:
           "workflow_patch and spawn_subtasks are mutually exclusive in a single advisor receipt",
         path: ["spawn_subtasks"],
+      });
+    }
+    if (val.contract_amendment !== undefined && val.workflow_patch !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "contract_amendment and workflow_patch are mutually exclusive in a single advisor receipt",
+        path: ["contract_amendment"],
+      });
+    }
+    if (val.contract_amendment !== undefined && val.spawn_subtasks !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "contract_amendment and spawn_subtasks are mutually exclusive in a single advisor receipt",
+        path: ["contract_amendment"],
       });
     }
   });

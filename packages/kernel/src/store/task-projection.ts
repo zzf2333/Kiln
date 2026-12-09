@@ -7,6 +7,7 @@ import {
   RunEventSchema,
   RunMetaSchema,
   StageIdSchema,
+  parseFrontmatterMarkdown,
   type CardContract,
   type Priority,
   type RunEvent,
@@ -109,6 +110,8 @@ export interface BumpContractVersionInput {
   contractPatch: Partial<CardContract>;
   affectedStages: StageId[];
   acceptFilesHash?: string;
+  amendedBy?: "human" | "advisor";
+  rationale?: string;
   now?: string;
 }
 
@@ -411,6 +414,68 @@ export function syncChatUsageBeforeTaskDelete(
       appendNdjsonLine(paths.chatUsageNdjson, diskEntry);
     }
   }
+}
+
+export function archiveSupersededReceipts(
+  paths: KilnPaths,
+  taskId: string,
+  newVersion: number,
+  affectedStages: readonly StageId[],
+): string[] {
+  const affectedSet = new Set(affectedStages);
+  const minAffectedOrder =
+    affectedStages.length > 0 ? Math.min(...affectedStages.map((s) => STAGE_ORDER[s])) : -1;
+
+  const archivedReceipts: string[] = [];
+  const runsDir = paths.runsDir(taskId);
+  if (!fs.existsSync(runsDir)) {
+    return archivedReceipts;
+  }
+
+  for (const entry of fs.readdirSync(runsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const runDirName = assertSafeSegment(entry.name, "runDirName");
+    const receiptPath = paths.receiptMd(taskId, runDirName);
+    if (!fs.existsSync(receiptPath)) continue;
+
+    const meta = readYamlOptional(paths.runYaml(taskId, runDirName), RunMetaSchema);
+
+    let runId: string;
+    let runContractVersion: number;
+    let stageMatch: boolean;
+
+    if (meta) {
+      runId = meta.run_id;
+      runContractVersion = meta.contract_version;
+      stageMatch =
+        affectedStages.length === 0 ||
+        affectedSet.has(meta.stage) ||
+        STAGE_ORDER[meta.stage] >= minAffectedOrder;
+    } else {
+      const parsedFm = parseFrontmatterMarkdown(fs.readFileSync(receiptPath, "utf8"));
+      const rawRunId = parsedFm.frontmatter.run_id;
+      const rawVer = parsedFm.frontmatter.contract_version;
+      if (typeof rawRunId !== "string" || typeof rawVer !== "number") {
+        continue;
+      }
+      runId = rawRunId;
+      runContractVersion = rawVer;
+      stageMatch = true;
+    }
+
+    if (runContractVersion < newVersion && stageMatch) {
+      const historyDir = paths.runHistoryDir(taskId, runDirName);
+      ensureDir(historyDir);
+      const destPath = uniqueArchivePath(
+        historyDir,
+        `${assertSafeSegment(runId, "runId")}-superseded-v${runContractVersion}`,
+      );
+      fs.renameSync(receiptPath, destPath);
+      archivedReceipts.push(destPath);
+    }
+  }
+
+  return archivedReceipts;
 }
 
 export function cleanupTaskDropboxFiles(paths: KilnPaths, safeTaskId: string): void {

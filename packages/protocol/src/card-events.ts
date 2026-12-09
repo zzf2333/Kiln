@@ -89,6 +89,8 @@ export const StateEventSchema = z.discriminatedUnion("type", [
     from_version: z.number().int().positive(),
     to_version: z.number().int().positive(),
     affected_stages: z.array(StageIdSchema),
+    amended_by: z.enum(["human", "advisor"]).optional(),
+    rationale: z.string().optional(),
   }),
   z.object({
     type: z.literal("priority_changed"),

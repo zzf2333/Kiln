@@ -81,6 +81,7 @@ const SECURITY_GUARDRAIL_REDLINES: ReadonlySet<string> = new Set([
   "advisor_workspace_mutation",
   "advisor_invalid_workflow_patch",
   "advisor_invalid_target_stage",
+  "advisor_invalid_contract_amendment",
 ]);
 
 const MAJOR_DISAGREEMENT_REDLINES: ReadonlySet<string> = new Set([

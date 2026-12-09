@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   ADVISOR_ELIGIBLE_DECISION_CATEGORIES,
+  AdvisorContractAmendmentSchema,
   AdvisorReceiptFrontmatterSchema,
   AdvisorRequestSchema,
+  StateEventSchema,
+  classifyDecisionSovereignty,
   isAdvisorEligibleDecisionCategory,
   parseAndValidateReceipt,
   parseFrontmatterMarkdown,
@@ -255,5 +258,136 @@ verdict: maybe
     expect(isAdvisorEligibleDecisionCategory("advisor_need_decision")).toBe(false);
     expect(isAdvisorEligibleDecisionCategory("worker_decision")).toBe(true);
     expect(isAdvisorEligibleDecisionCategory("unknown_custom_reason")).toBe(true);
+  });
+
+  it("validates AdvisorContractAmendmentSchema, mutual exclusivity, contract_updated provenance, and redline sovereignty", () => {
+    const validBoth = AdvisorReceiptFrontmatterSchema.parse({
+      run_id: "r-amend-1",
+      contract_version: 1,
+      outcome: "resolved",
+      chosen_approach: "Expand scope to legacy block test and update assertion",
+      decision_kind: "contract_amendment",
+      requires_scope_expansion: true,
+      contract_amendment: {
+        rationale:
+          "BRIEF demands transparent zero-'black' rendering while test/core/block.test.ts asserts legacy '▄'.",
+        add_scope_paths: ["test/core/block.test.ts"],
+        clarification_note:
+          "Update test/core/block.test.ts to assert transparent zero-'black' rendering.",
+      },
+    });
+    expect(validBoth.contract_amendment?.add_scope_paths).toEqual(["test/core/block.test.ts"]);
+
+    const clarifyOnly = AdvisorContractAmendmentSchema.parse({
+      rationale: "Clarify rendering contract without modifying scope paths.",
+      clarification_note: "Use upper-half block glyph without black background.",
+    });
+    expect(clarifyOnly.add_scope_paths).toEqual([]);
+
+    // Rejects empty add_scope_paths without clarification_note
+    expect(
+      AdvisorContractAmendmentSchema.safeParse({
+        rationale: "Conflict exists with legacy test but no path or note provided.",
+        add_scope_paths: [],
+      }).success,
+    ).toBe(false);
+
+    // Rejects short rationale or >5 paths
+    expect(
+      AdvisorContractAmendmentSchema.safeParse({
+        rationale: "too short",
+        add_scope_paths: ["test/a.test.ts"],
+      }).success,
+    ).toBe(false);
+    expect(
+      AdvisorContractAmendmentSchema.safeParse({
+        rationale: "Too many test paths supplied in a single advisor amendment.",
+        add_scope_paths: [
+          "test/1.test.ts",
+          "test/2.test.ts",
+          "test/3.test.ts",
+          "test/4.test.ts",
+          "test/5.test.ts",
+          "test/6.test.ts",
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Mutually exclusive with workflow_patch and spawn_subtasks
+    expect(
+      AdvisorReceiptFrontmatterSchema.safeParse({
+        run_id: "r-amend-2",
+        contract_version: 1,
+        outcome: "resolved",
+        chosen_approach: "Conflict with workflow_patch",
+        contract_amendment: {
+          rationale: "Concrete conflict with legacy unit test assertion.",
+          add_scope_paths: ["test/core/block.test.ts"],
+        },
+        workflow_patch: {
+          rationale: "Replan remaining stages",
+          replace_remaining_steps: [
+            { kind: "agent", stage: "implement", role: "worker", fresh_context: false },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AdvisorReceiptFrontmatterSchema.safeParse({
+        run_id: "r-amend-3",
+        contract_version: 1,
+        outcome: "resolved",
+        chosen_approach: "Conflict with spawn_subtasks",
+        contract_amendment: {
+          rationale: "Concrete conflict with legacy unit test assertion.",
+          add_scope_paths: ["test/core/block.test.ts"],
+        },
+        spawn_subtasks: [
+          {
+            temp_id: "a",
+            title: "Sub A",
+            contract: { goal: "A", end: "A", scope: ["src/a.ts"] },
+            brief_markdown: "A",
+          },
+          {
+            temp_id: "b",
+            title: "Sub B",
+            contract: { goal: "B", end: "B", scope: ["src/b.ts"] },
+            brief_markdown: "B",
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // contract_updated optional amended_by & rationale (backwards-compatible)
+    const evAdvisor = StateEventSchema.parse({
+      type: "contract_updated",
+      at: "2026-12-09T00:00:00.000Z",
+      from_version: 1,
+      to_version: 2,
+      affected_stages: ["implement", "review", "deliver"],
+      amended_by: "advisor",
+      rationale: "Resolved legacy block test contradiction",
+    });
+    expect(evAdvisor.type).toBe("contract_updated");
+    if (evAdvisor.type === "contract_updated") {
+      expect(evAdvisor.amended_by).toBe("advisor");
+      expect(evAdvisor.rationale).toBe("Resolved legacy block test contradiction");
+    }
+
+    const evLegacy = StateEventSchema.parse({
+      type: "contract_updated",
+      at: "2026-12-09T00:00:00.000Z",
+      from_version: 1,
+      to_version: 2,
+      affected_stages: ["implement"],
+    });
+    expect(evLegacy.type).toBe("contract_updated");
+
+    expect(classifyDecisionSovereignty({ reason: "advisor_invalid_contract_amendment" })).toEqual({
+      owner: "human",
+      redline: "security_guardrail_breach",
+    });
   });
 });

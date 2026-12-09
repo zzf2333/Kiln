@@ -319,7 +319,7 @@ export function buildExhaustedWorkerOrReviewerAdvisorRequest(params: {
     runId: params.runId,
     role: params.role,
     reason: params.reason,
-    question: `任务 "${params.card.title}" ${roleLabel}连续重试未果 (${receiptBlocked ? "缺少合规回执" : params.reason})，请在不更改目标与 scope 前提下给出修复方案。`,
+    question: `任务 "${params.card.title}" ${roleLabel}连续重试未果 (${receiptBlocked ? "缺少合规回执" : params.reason})，请在不更改核心产品目标前提下诊断根因并给出修复方案（若实证确认范围外既有测试/快照与交付需求直接矛盾，可在允许护栏内使用 contract_amendment）。`,
   });
 }
 

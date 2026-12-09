@@ -1,7 +1,6 @@
 import {
   getWorkflowLoopPolicy,
   isGateReportPassed,
-  type AdvisorReceiptFrontmatter,
   type CardLimits,
   type GateReport,
   type ReceiptValidationResult,
@@ -43,61 +42,14 @@ export {
   computeVerifierFailureFingerprint,
 } from "./failure-fingerprints.js";
 
-export type AdvisorAuthorityBlockReason =
-  | "advisor_workspace_mutation"
-  | "advisor_requires_contract_change"
-  | "advisor_requires_scope_expansion"
-  | "advisor_requires_human_approval";
-
-export type AdvisorAuthorityGuardResult =
-  | { allowed: true }
-  | {
-      allowed: false;
-      reason: AdvisorAuthorityBlockReason;
-      detail: string;
-    };
-
-/**
- * Deterministic kernel guardrail blocking advisor resolutions that mutate workspaces,
- * require contract/goal changes, expand `scope`, or require human boundary approval.
- */
-export function evaluateAdvisorAuthorityGuard(
-  frontmatter: Pick<
-    AdvisorReceiptFrontmatter,
-    "requires_contract_change" | "requires_scope_expansion" | "requires_human_approval"
-  >,
-  opts?: { workspaceMutated?: boolean },
-): AdvisorAuthorityGuardResult {
-  if (opts?.workspaceMutated) {
-    return {
-      allowed: false,
-      reason: "advisor_workspace_mutation",
-      detail: "顾问仅限只读分析与方案裁决，禁止直接修改任务工作区文件",
-    };
-  }
-  if (frontmatter.requires_contract_change) {
-    return {
-      allowed: false,
-      reason: "advisor_requires_contract_change",
-      detail: "顾问判定该决策需修改产品目标、验收标准或交付契约，必须由本人批准",
-    };
-  }
-  if (frontmatter.requires_scope_expansion) {
-    return {
-      allowed: false,
-      reason: "advisor_requires_scope_expansion",
-      detail: "顾问判定该决策需扩大 contract.scope 范围，必须由本人批准",
-    };
-  }
-  if (frontmatter.requires_human_approval) {
-    return {
-      allowed: false,
-      reason: "advisor_requires_human_approval",
-      detail: "顾问显式标注触及人类审批红线（外部副作用/发布/删除等），必须由本人批准",
-    };
-  }
-  return { allowed: true };
-}
+export {
+  evaluateAdvisorAuthorityGuard,
+  evaluateAdvisorContractAmendmentGuard,
+  type AdvisorAuthorityBlockReason,
+  type AdvisorAuthorityGuardResult,
+  type AdvisorContractAmendmentGuardResult,
+  type EvaluateAdvisorContractAmendmentGuardInput,
+} from "./advisor-contract-amendment.js";
 
 /**
  * Raised when a role other than `"kernel"` or `"triage"` attempts to invoke `advisor`.

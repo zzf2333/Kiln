@@ -7,9 +7,7 @@ import {
   getImplementAgentMode,
   getVerifyGateCheckMode,
   parseFrontmatterMarkdown,
-  serializeFrontmatterMarkdown,
   type AcceptEntryKind,
-  type AcceptEvidencePolicy,
   type AcceptServiceStatus,
   type AdvisorRequest,
   type DecisionOption,
@@ -18,11 +16,11 @@ import {
   type StageId,
   type TaskCard,
   type VerifierCapability,
-  type VerifierEntryMode,
 } from "@kiln/protocol";
 import { isReadOnlyRole } from "../backend/index.js";
 import type { KilnStore } from "../store/index.js";
-import { buildVerifierReceiptTemplate, resolveHandoffVerifierPolicy } from "./accept-guidance.js";
+import { resolveHandoffVerifierPolicy } from "./accept-guidance.js";
+import { buildReceiptTemplateSection } from "./orchestrator-receipt-templates.js";
 import { parseContextMapHeader } from "./context-map.js";
 import {
   compactHandoffSection,
@@ -41,6 +39,7 @@ import { resolveVerifierPlaybookSection } from "./pickup-context.js";
 import { formatTaskBoardDigestForHandoff, type TaskBoardEntry } from "./task-board.js";
 
 export {
+  buildReceiptTemplateSection,
   compactPlanForActiveSlice,
   compactReworkHandoff,
   extractActiveSteerNotes,
@@ -56,169 +55,6 @@ export function extractSection(markdownBody: string, heading: string): string {
   const after = markdownBody.slice(match.index + match[0].length);
   const next = /^#{1,3}[ \t]+/m.exec(after);
   return (next ? after.slice(0, next.index) : after).trim();
-}
-
-export function buildReceiptTemplateSection(params: {
-  role: RoleId;
-  workspaceMode: TaskCard["workspace_mode"];
-  verifierEntryMode?: VerifierEntryMode;
-  evidencePolicy?: AcceptEvidencePolicy;
-}): string {
-  const {
-    role,
-    workspaceMode,
-    verifierEntryMode = "cli",
-    evidencePolicy = { kind: "none" },
-  } = params;
-  const fallbackRef = workspaceMode === "git_worktree" ? "HEAD" : workspaceMode;
-  const staticRunIdPlaceholder = "<REPLACE_WITH_RUN_ID>";
-  const staticInputRefPlaceholder = workspaceMode === "git_worktree" ? "HEAD" : fallbackRef;
-
-  let templateMarkdown: string;
-  let fieldNotes: string[];
-
-  switch (role) {
-    case "worker": {
-      templateMarkdown = serializeFrontmatterMarkdown(
-        {
-          run_id: staticRunIdPlaceholder,
-          contract_version: 1,
-          outcome: "completed",
-          input_ref: staticInputRefPlaceholder,
-          output_ref: "<产物路径或提交Hash>",
-          changed_paths: ["<改动文件相对路径>"],
-          accept_result: "pass",
-          is_bugfix: false,
-          complexity_escalate: false,
-        },
-        [
-          "## 改动说明",
-          "<简要说明本次修改内容>",
-          "",
-          "## 验证命令与真实输出",
-          "<粘贴真实执行的验收命令与输出摘要>",
-          "",
-          "## 未完成或待决问题",
-          "无",
-          "",
-        ].join("\n"),
-      );
-      fieldNotes = [
-        "- `run_id` / `contract_version`: 提交时务必替换为末尾「本轮执行指令」给出的真实值",
-        "- `outcome`: 仅允许 `completed` | `need_decision`（若提交 `need_decision`，尤其是 file-protocol 工作区如 `pi`，可在 frontmatter 附带 `category` 如 `workflow_replan` / `technical_ambiguity` / `implementation_choice` 与 `question`，由内核自动唤醒 `advisor`）",
-        "- `accept_result`: 仅允许 `pass` | `fail` | `skipped`",
-        "- `changed_paths`: 字符串数组（相对路径，或 `host_scoped` 下的绝对白名单路径）",
-        "- `is_bugfix`: 布尔值；若为 `true`，必须额外包含非空的 `## 修前复现证据` 二级标题章节",
-      ];
-      break;
-    }
-    case "reviewer": {
-      templateMarkdown = serializeFrontmatterMarkdown(
-        {
-          run_id: staticRunIdPlaceholder,
-          contract_version: 1,
-          reviewed_ref: staticInputRefPlaceholder,
-          verdict: "pass",
-          p0: 0,
-          p1: 0,
-          p2: 0,
-        },
-        [
-          "## 结论",
-          "<审查总结与放行/退回结论>",
-          "",
-          "## 缺陷清单",
-          "无",
-          "",
-          "## 测试真实性与复现核查",
-          "<核查验收命令与测试是否真实有效>",
-          "",
-        ].join("\n"),
-      );
-      fieldNotes = [
-        "- `run_id` / `contract_version`: 提交时务必替换为末尾「本轮执行指令」给出的真实值",
-        "- `verdict`: 仅允许 `pass` | `changes_requested`",
-        "- **重要**：`p0`、`p1`、`p2` 必须为非负整数（如 `0`、`1`），**绝不能写成数组 `[]`**；具体问题明细请写在 `## 缺陷清单` 正文中",
-        '- 可选结构化字段 `findings`: 数组项 `{ severity: "P0"|"P1"|"P2", title, location?, detail? }`（仍须保留整型 `p0/p1/p2` 与正文 `## 缺陷清单`）',
-        "- `reviewed_ref`: 被审查的提交 Hash 或工作区产物引用（非空字符串）",
-      ];
-      break;
-    }
-    case "verifier": {
-      const built = buildVerifierReceiptTemplate({
-        workspaceMode,
-        verifierEntryMode,
-        evidencePolicy,
-      });
-      templateMarkdown = built.templateMarkdown;
-      fieldNotes = built.fieldNotes;
-      break;
-    }
-    case "triage": {
-      templateMarkdown = serializeFrontmatterMarkdown(
-        {
-          run_id: staticRunIdPlaceholder,
-          contract_version: 1,
-          recommendation: "retry",
-          summary: "<一句异常研判摘要>",
-        },
-        [
-          "## 异常事实",
-          "<列出观察到的错误日志、状态与失败证据>",
-          "",
-          "## 研判结论",
-          "<给出根因判断与推荐动作>",
-          "",
-        ].join("\n"),
-      );
-      fieldNotes = [
-        "- `run_id` / `contract_version`: 提交时务必替换为末尾「本轮执行指令」给出的真实值",
-        "- `recommendation`: 仅允许 `retry` | `escalate_advisor` | `ask_human`",
-        "- `summary`: 非空字符串摘要",
-      ];
-      break;
-    }
-    case "advisor": {
-      templateMarkdown = serializeFrontmatterMarkdown(
-        {
-          run_id: staticRunIdPlaceholder,
-          contract_version: 1,
-          outcome: "resolved",
-          chosen_approach: "<选定技术方案>",
-        },
-        [
-          "## 技术取舍",
-          "<说明备选方案对比与选型依据>",
-          "",
-          "## 授权裁决",
-          "<明确后续实施方向与边界>",
-          "",
-        ].join("\n"),
-      );
-      fieldNotes = [
-        "- `run_id` / `contract_version`: 提交时务必替换为末尾「本轮执行指令」给出的真实值",
-        "- `outcome`: 仅允许 `resolved` | `need_decision`",
-        "- `chosen_approach`: 非空字符串",
-        "- `decision_kind` / `target_stage`: 可选；`decision_kind` 支持 `plan` | `technical_ambiguity` | `review_deadlock` | `stuck_recovery` | `workflow_replan` | `subtask_split`；`target_stage` 支持 `implement` | `review` | `accept`",
-        '- `workflow_patch` (可选，与 `spawn_subtasks` 互斥): 动态重排剩余流程 `{ rationale, replace_remaining_steps }`（严禁删除既有 `accept`/`deliver`）。`replace_remaining_steps` 元素必须严格符合 `WorkflowStep`：`{ kind: "agent", stage: "research", role: "advisor", fresh_context: true, roster_role?: "researcher" | "debugger" }`、`{ kind: "agent", stage: "plan", role: "advisor", fresh_context: true }`、`{ kind: "agent", stage: "implement", role: "worker", fresh_context: false, roster_role?: "main_dev" | "fast_fix" | "frontend_ui" | "doc_writer" }`、`{ kind: "gate", stage: "verify", check: "full" }`、`{ kind: "agent", stage: "review", role: "reviewer", fresh_context: true }`',
-        "- `spawn_subtasks` (可选，与 `workflow_patch` 互斥): 2–12 张串行/并行有向依赖子卡提案 `[{ temp_id, title, depends_on_temp_ids, roster_role?, include_review, contract: { goal, end, scope, accept_cmd? }, brief_markdown }]`（2–4 张、scope 属父卡子集且仅无依赖并发子卡彼此 scope 互斥时自动裂变；带 `depends_on_temp_ids` 串行依赖的子卡允许 scope 重叠）",
-        "- `requires_contract_change` / `requires_scope_expansion` / `requires_human_approval`: 布尔值（默认 `false`；任一为 `true` 将触发内核护栏转交人类批准）",
-      ];
-      break;
-    }
-    default:
-      return "";
-  }
-
-  return [
-    `## 阶段回执格式要求`,
-    `请严格按以下 \`${role}\` 角色模板提交回执（YAML frontmatter 与必需二级标题缺一不可；格式校验失败将返回 \`400 invalid_receipt\` 且不会消耗当前阶段租约，可按报错修正后同回合重提）：`,
-    ...fieldNotes,
-    ``,
-    "```markdown",
-    templateMarkdown.trimEnd(),
-    "```",
-  ].join("\n");
 }
 
 export interface HandoffPayload {
@@ -363,10 +199,11 @@ function buildStageCognitiveDirective(params: {
     return [
       `### 阶段认知与自由度模式：顾问裁决模式（advise · 只读）`,
       `- 当前正在只读分析目标工作区 ${cwd}、产品方案、历史裁决与触发上下文。`,
-      `- 严禁直接修改源码或暂存文件；严禁擅自更改交付目标、扩大 contract.scope 或越过人类红线。`,
+      `- 严禁直接修改源码或暂存文件；严禁擅自更改核心产品目标、扩大业务源码 contract.scope 或越过人类红线。`,
       `- **收敛效率纪律**：仅聚焦触发本次阻塞的争议点做定点只读核查，严禁对无关文件或整台宿主机从头全量重扫；裁决正文须精炼可执行，勿复述上下文里已有的长段背景。`,
-      `- 若当前问题源于流程步骤/角色不适配（如缺少前置调研 \`researcher\`/\`debugger\`、缺少 \`plan\`、或需切换实施角色 \`main_dev\`/\`fast_fix\`/\`frontend_ui\`/\`doc_writer\`），可在 \`outcome: resolved\` 中附 \`workflow_patch\` 重排剩余流程；若预计改动 > 15 个文件或跨 >= 2 个耦合层级，即使呈严格线性依赖链（\`A → B → C → D\`）也可附 \`spawn_subtasks\` 拆为 2–4 张串行（\`depends_on_temp_ids\`，允许 \`contract.scope\` 重叠）或互斥 scope 并行子卡（单卡 ~10–15 文件零压缩半径，不与 \`workflow_patch\` 同用）。`,
-      `- **唯一裁决权与禁甩锅纪律**：严禁因常规技术选型、实现细节、测试修复或命令报错向人工提交 \`outcome: need_decision\`；在已有目标与 scope 内必须独立拍板唯一方案并提交 \`outcome: resolved\`（可用 \`target_stage: "implement" | "review" | "accept"\` 指定回流阶段）。仅确认必须改需求目标（\`requires_contract_change: true\`）、扩 \`scope\`（\`requires_scope_expansion: true\`）或触发宿主/外部不可逆红线（\`requires_human_approval: true\`）时才转交本人拍板。`,
+      `- 若当前问题源于流程步骤/角色不适配（如缺少前置调研 \`researcher\`/\`debugger\`、缺少 \`plan\`、或需切换实施角色 \`main_dev\`/\`fast_fix\`/\`frontend_ui\`/\`doc_writer\`），可在 \`outcome: resolved\` 中附 \`workflow_patch\` 重排剩余流程；若预计改动 > 15 个文件或跨 >= 2 个耦合层级，即使呈严格线性依赖链（\`A → B → C → D\`）也可附 \`spawn_subtasks\` 拆为 2–4 张串行（\`depends_on_temp_ids\`，允许 \`contract.scope\` 重叠）或互斥 scope 并行子卡（单卡 ~10–15 文件零压缩半径，不与 \`workflow_patch\`/\`contract_amendment\` 同用）。`,
+      `- **有界测试范围/契约澄清修订 (\`contract_amendment\`)**：仅在 \`git_worktree\` 工作区且 \`cruise\`/\`overnight\` 自主模式下，若经只读核查**实证确认**存在范围外既有单元测试/快照（如 \`test/**/*.test.ts\`、\`__tests__/**\`、\`*.spec.*\`、\`*.snap\`）或局部契约措辞与交付需求直接矛盾，可在 \`outcome: resolved\` 中附 \`contract_amendment: { rationale, add_scope_paths, clarification_note? }\`（单任务生命周期限 1 次；\`add_scope_paths\` 仅限 <= 5 个具体相对测试/快照路径，严禁通配符、\`..\`、业务 \`src/\` 文件、\`REVIEW.md\` 高风险路径与 E1 冻结测试；须以等价或更强断言替换矛盾旧断言，严禁跳过/禁用/削弱/删除测试；与 \`workflow_patch\`/\`spawn_subtasks\` 互斥）。内核将原子校验护栏、追加范围、递增 \`contract_version\`、记录 \`decisions.md\` 并回流 \`implement\`。`,
+      `- **唯一裁决权与禁甩锅纪律**：严禁因常规技术选型、实现细节、测试修复或命令报错向人工提交 \`outcome: need_decision\`；在已有目标与 scope 内必须独立拍板唯一方案并提交 \`outcome: resolved\`（可用 \`target_stage: "implement" | "review" | "accept"\` 指定回流阶段）。仅确认必须改核心产品目标、扩业务源码 \`scope\`、触及 \`REVIEW.md\` 高风险路径/E1 冻结测试、\`host_scoped\`/\`copilot\` 或外部不可逆红线（\`requires_human_approval: true\`）时才转交本人拍板。`,
     ].join("\n");
   }
   if (stage === "verify") {
@@ -533,7 +370,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
 
   const advisorRoutingHint =
     role === "worker" || role === "reviewer" || role === "verifier"
-      ? `- **顾问优先分诊规则**：所有技术选型、架构取舍、验收环境与脚本报错（不改变产品目标、外部行为、\`contract.scope\` 与宿主红线）默认先由 \`advisor\` 裁决；**仅触碰改目标、扩范围或高危外部副作用时，才可使用对应红线分类（如 \`scope_clarification\` / \`external_action\`）唤醒人工拍板**。`
+      ? `- **顾问优先分诊规则**：所有技术选型、架构取舍、验收环境与脚本报错（不改变产品目标、外部行为、\`contract.scope\` 与宿主红线），以及**范围外既有单元测试/快照与交付需求直接矛盾**，默认先使用 \`category: "technical_ambiguity"\` 由 \`advisor\` 裁决（\`advisor\` 可在护栏内发起有界测试范围修订）；**仅触碰改核心目标、扩业务源码范围或高危外部副作用时，才可使用对应红线分类（如 \`scope_clarification\` / \`external_action\`）唤醒人工拍板**。`
       : "";
 
   // Layer 0: cross-task static protocol & receipt schema (zero per-task/per-run volatile fields)
