@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { TaskDetailResponse } from "../../api/types";
-import { fmtTime } from "../../state/format";
+import type { PendingDecision } from "@kiln/protocol/web";
+import type { BootstrapTask, TaskDetailResponse } from "../../api/types";
+import { fmtTime, stageMeta } from "../../state/format";
 import { useKilnStore } from "../../state/store";
 import { HostStagedDiffSection } from "../../views/ResolveView";
 import { DecisionBox } from "../DecisionBox";
 import { ReviewChecklistPanel } from "../ReviewChecklistPanel";
+
+export interface WaitingChildDecisionItem {
+  child: BootstrapTask;
+  decision: PendingDecision | null;
+}
 
 export interface DetailActionAlertsBandProps {
   detail: TaskDetailResponse;
@@ -14,6 +20,8 @@ export interface DetailActionAlertsBandProps {
   steerOpen: boolean;
   onToggleSteer: () => void;
   onCloseSteer: () => void;
+  waitingChildDecisions?: ReadonlyArray<WaitingChildDecisionItem>;
+  onOpenTask?: (taskId: string) => void;
 }
 
 /**
@@ -31,6 +39,8 @@ export function DetailActionAlertsBand(props: DetailActionAlertsBandProps) {
     steerOpen,
     onToggleSteer,
     onCloseSteer,
+    waitingChildDecisions,
+    onOpenTask,
   } = props;
   const { store, state } = useKilnStore();
   const [steerText, setSteerText] = useState("");
@@ -39,6 +49,10 @@ export function DetailActionAlertsBand(props: DetailActionAlertsBandProps) {
   const card = detail.card;
   const taskState = detail.state;
   const restoreErr = state.restoreResult && !state.restoreResult.ok ? state.restoreResult : null;
+  const openChildTask = onOpenTask ?? ((id: string) => store.openTask(id));
+  const showChildDecisions =
+    taskState.status !== "waiting" &&
+    Boolean(waitingChildDecisions && waitingChildDecisions.length > 0);
   const activeTaskIdRef = useRef(card.id);
   const steerReqSeqRef = useRef(0);
   activeTaskIdRef.current = card.id;
@@ -131,6 +145,79 @@ export function DetailActionAlertsBand(props: DetailActionAlertsBandProps) {
           onSubmit={(payload) => store.submitDecision(card.id, payload)}
           onOpenResolve={() => store.openResolve(card.id)}
         />
+      ) : null}
+
+      {showChildDecisions ? (
+        <div
+          className="child-decisions-stack"
+          aria-label="待决子切片裁决列表"
+          data-child-waiting-decisions="true"
+        >
+          {waitingChildDecisions!.map(({ child, decision }) => (
+            <section
+              key={child.id}
+              className="child-decision-card"
+              data-child-decision-id={child.id}
+              aria-label={`子切片 ${child.id} 待决裁决`}
+            >
+              <div className="child-decision-banner">
+                <div className="child-decision-banner-left">
+                  <span className="child-decision-pill">子切片待决</span>
+                  <span className="child-decision-id mono">{child.id}</span>
+                  <span className="child-decision-title" title={child.title}>
+                    {child.title}
+                  </span>
+                  {child.stage ? (
+                    <span className="child-decision-stage mono">
+                      {stageMeta(child.stage).label}阶段
+                    </span>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title={`查看子切片 ${child.id} 详情`}
+                  onClick={() => openChildTask(child.id)}
+                >
+                  查看子切片详情
+                </button>
+              </div>
+
+              {decision ? (
+                <DecisionBox
+                  decision={decision}
+                  task={child}
+                  onSubmit={(payload) => store.submitDecision(child.id, payload)}
+                  onOpenResolve={() => store.openResolve(child.id)}
+                />
+              ) : (
+                <div className="child-decision-fallback" role="status">
+                  <p className="child-decision-fallback-copy">
+                    {child.waiting_reason
+                      ? `子切片阻塞原因：${child.waiting_reason}。请进入子切片详情查看完整裁决上下文。`
+                      : "该子切片处于人工待决状态，请进入子切片详情或开启对话处理。"}
+                  </p>
+                  <div className="child-decision-fallback-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-light"
+                      onClick={() => openChildTask(child.id)}
+                    >
+                      进入子切片处理
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => store.openResolve(child.id)}
+                    >
+                      开对话讨论
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
       ) : null}
 
       {taskState.status === "external" ? (
