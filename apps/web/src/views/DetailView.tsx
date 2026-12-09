@@ -10,7 +10,10 @@ import { ReviewChecklistPanel } from "../components/ReviewChecklistPanel";
 import { ScriptDrawer } from "../components/ScriptDrawer";
 import { ViewFrame } from "../components/ViewFrame";
 import { DetailAcceptBarSection } from "../components/detail/DetailAcceptBarSection";
-import { DetailActionAlertsBand } from "../components/detail/DetailActionAlertsBand";
+import {
+  DetailActionAlertsBand,
+  type WaitingChildDecisionItem,
+} from "../components/detail/DetailActionAlertsBand";
 import { DetailBriefModal } from "../components/detail/DetailBriefModal";
 import { DetailFlowRail } from "../components/detail/DetailFlowRail";
 import { DetailRetroBudgetSection } from "../components/detail/DetailRetroBudgetSection";
@@ -34,8 +37,9 @@ import {
   isSafeHttpUrl,
   stageMeta,
 } from "../state/format";
-import { computeGrandSavedUsd, computeTurnsCostUsd } from "../state/pricing";
+import { computeGrandSavedUsd, computeTaskCostUsd, computeTurnsCostUsd } from "../state/pricing";
 import { isProjectSpace, useKilnStore } from "../state/store";
+import { computeParentRollup } from "../state/task-rollup";
 
 interface LedgerUiState {
   taskId: string | null;
@@ -66,7 +70,41 @@ export function DetailView() {
   const taskId = state.taskId;
   const detail = taskId ? state.taskDetails[taskId] : undefined;
   const taskSummary = taskId ? state.tasks.find((t) => t.id === taskId) : undefined;
-  const isRunningStatus = detail?.state.status === "running";
+  const detailSpaceId = detail?.card.space;
+  const detailTaskId = detail?.card.id;
+
+  const childTasks = useMemo(
+    () =>
+      detailTaskId
+        ? state.tasks.filter((t) => t.parent_id === detailTaskId && t.id !== detailTaskId)
+        : [],
+    [detailTaskId, state.tasks],
+  );
+
+  const parentRollup = useMemo(
+    () =>
+      detailTaskId
+        ? computeParentRollup(
+            detailTaskId,
+            state.tasks,
+            state.pendingDecisions,
+            state.ratesByTask,
+            state.pricing,
+          )
+        : null,
+    [detailTaskId, state.tasks, state.pendingDecisions, state.ratesByTask, state.pricing],
+  );
+
+  const hasRunningChild = parentRollup
+    ? parentRollup.runningChildren.length > 0
+    : childTasks.some((c) => c.status === "running");
+
+  const isRunningStatus =
+    detail !== undefined &&
+    detail.state.status !== "done" &&
+    detail.state.status !== "cancelled" &&
+    (detail.state.status === "running" || hasRunningChild);
+
   const timelineOpen =
     taskId !== null && timelineState.taskId === taskId ? timelineState.open : false;
 
@@ -91,8 +129,6 @@ export function DetailView() {
     return () => window.clearInterval(id);
   }, [isRunningStatus]);
 
-  const detailSpaceId = detail?.card.space;
-  const detailTaskId = detail?.card.id;
   useEffect(() => {
     if (!detailTaskId || !detailSpaceId) return;
     if (state.scriptDrawerOpen || isProjectSpace(state.spaces[detailSpaceId])) {
@@ -137,10 +173,26 @@ export function DetailView() {
             nowMs,
             pricing: state.pricing,
             rosterNames: state.roster.roster,
+            childTasks,
           })
         : null,
-    [detail, pipelineStages, normalizedRuns, nowMs, state.pricing, state.roster.roster],
+    [detail, pipelineStages, normalizedRuns, nowMs, state.pricing, state.roster.roster, childTasks],
   );
+
+  const waitingChildDecisions = useMemo<WaitingChildDecisionItem[]>(() => {
+    if (!detail || detail.state.status === "cancelled" || detail.state.status === "done") {
+      return [];
+    }
+    const waitingChildren = parentRollup
+      ? parentRollup.waitingChildren
+      : childTasks.filter((c) => c.status === "waiting");
+    if (waitingChildren.length === 0) return [];
+    const decisionByTask = new Map(state.pendingDecisions.map((d) => [d.task_id, d]));
+    return waitingChildren.map((child) => ({
+      child,
+      decision: decisionByTask.get(child.id) ?? null,
+    }));
+  }, [detail, parentRollup, childTasks, state.pendingDecisions]);
 
   const clickableStageIds = useMemo(
     () => new Set<StageId>(stageModel ? stageModel.groups.map((g) => g.stageId) : []),
@@ -205,7 +257,26 @@ export function DetailView() {
 
   const { card, state: taskState, brief, pendingDecision } = detail;
   const spaceName = state.spaces[card.space]?.name ?? card.space;
-  const statusChip = STATUS_CHIP[taskState.status];
+  const effectiveHeaderStatus = (() => {
+    if (taskState.status !== "queued") return taskState.status;
+    if (parentRollup && parentRollup.task.status === "queued") {
+      return parentRollup.effectiveStatus;
+    }
+    const activeChildren = childTasks.filter((c) => c.status !== "cancelled");
+    if (activeChildren.some((c) => c.status === "waiting")) return "waiting";
+    if (activeChildren.some((c) => c.status === "running")) return "running";
+    return taskState.status;
+  })();
+  const statusChip = STATUS_CHIP[effectiveHeaderStatus];
+  const parentTaskId = card.parent && card.parent !== card.id ? card.parent : null;
+  const parentTaskSummary = parentTaskId
+    ? (state.tasks.find((t) => t.id === parentTaskId) ?? null)
+    : null;
+  const parentCrumbLabel = parentTaskSummary?.title
+    ? parentTaskSummary.title.length > 24
+      ? `${parentTaskSummary.title.slice(0, 24)}…`
+      : parentTaskSummary.title
+    : parentTaskId;
 
   const defaultRunIdx = (() => {
     const liveIdx = normalizedRuns.findIndex(
@@ -229,8 +300,22 @@ export function DetailView() {
   const taskRate = Math.round(state.ratesByTask[card.id] ?? 0);
   const canShowRestore = card.workspace_mode === "host_scoped" && detail.hostBackup !== null;
   const returnedCount = normalizedRuns.filter((r) => r.visualState === "returned").length;
-  const taskCostUsd = computeTurnsCostUsd(detail.usageTurns, detail.usage.costUsd, state.pricing);
+  const rawTaskCostUsd = computeTurnsCostUsd(
+    detail.usageTurns,
+    detail.usage.costUsd,
+    state.pricing,
+  );
+  const taskCostUsd = Number.isFinite(rawTaskCostUsd) && rawTaskCostUsd > 0 ? rawTaskCostUsd : 0;
   const taskSavedUsd = computeGrandSavedUsd(detail.usage, state.pricing);
+  const childCostUsd = childTasks.reduce((sum, child) => {
+    const cost = computeTaskCostUsd(child, state.pricing);
+    return sum + (Number.isFinite(cost) && cost > 0 ? cost : 0);
+  }, 0);
+  const totalDisplayCostUsd = taskCostUsd + childCostUsd;
+  const costKpiTitle =
+    childCostUsd > 0
+      ? `父卡 ${fmtUsd(taskCostUsd)} + ${childTasks.length} 张子切片 ${fmtUsd(childCostUsd)}`
+      : undefined;
 
   const spaceObj = state.spaces[card.space];
   const spaceScripts = spaceObj?.scripts;
@@ -398,7 +483,6 @@ export function DetailView() {
         ev.type === "contract_tests_locked" && ev.contract_version === card.contract_version,
     );
   const dualSynthesis = detail.dualSynthesis ?? null;
-  const childTasks = state.tasks.filter((t) => t.parent_id === card.id);
   const completedChildCount = childTasks.filter((t) => t.status === "done").length;
   const totalSplitCount =
     childTasks.length > 0 ? childTasks.length : (latestSubtasksSpawned?.child_task_ids.length ?? 0);
@@ -441,6 +525,24 @@ export function DetailView() {
           </button>
           <span>/</span>
           <span>{spaceName}</span>
+          {parentTaskId ? (
+            <>
+              <span>/</span>
+              <button
+                type="button"
+                className={parentTaskSummary ? undefined : "mono"}
+                aria-label={`返回父需求 ${parentCrumbLabel}`}
+                title={
+                  parentTaskSummary
+                    ? `返回父需求：${parentTaskSummary.title} (${parentTaskId})`
+                    : `返回父需求：${parentTaskId}`
+                }
+                onClick={() => store.openTask(parentTaskId)}
+              >
+                {parentCrumbLabel}
+              </button>
+            </>
+          ) : null}
           <span>/</span>
           <span className="mono">{card.id}</span>
         </div>
@@ -565,7 +667,16 @@ export function DetailView() {
           <div className="d-head-left">
             <div className="d-title">
               <h1>{card.title}</h1>
-              <span className={`chip ${statusChip[1]}`}>{statusChip[0]}</span>
+              <span
+                className={`chip ${statusChip[1]}`}
+                title={
+                  effectiveHeaderStatus !== taskState.status
+                    ? "当前状态由活跃裂变子切片上卷"
+                    : undefined
+                }
+              >
+                {statusChip[0]}
+              </span>
               {activeSoftStallWarning ? (
                 <span className="chip chip-warn">
                   停滞告警 · 静默 {activeSoftStallWarning.silentSec}s
@@ -667,8 +778,8 @@ export function DetailView() {
                 水位 <b>{contextWindowInfo.percent}%</b>
               </span>
             ) : null}
-            <span>
-              花费 <b>{fmtUsd(taskCostUsd)}</b>
+            <span title={costKpiTitle}>
+              花费 <b>{fmtUsd(totalDisplayCostUsd)}</b>
             </span>
             {taskSavedUsd > 0 ? (
               <span className="d-kpi-saved">净省 {fmtUsd(taskSavedUsd)}</span>
@@ -686,6 +797,8 @@ export function DetailView() {
             steerOpen={steerOpen}
             onToggleSteer={() => setSteerOpen((v) => !v)}
             onCloseSteer={() => setSteerOpen(false)}
+            waitingChildDecisions={waitingChildDecisions}
+            onOpenTask={(id) => store.openTask(id)}
           />
 
           <DetailFlowRail
@@ -696,6 +809,8 @@ export function DetailView() {
             selectedIdx={selectedIdx}
             nowMs={nowMs}
             taskRate={taskRate}
+            ratesByTask={state.ratesByTask}
+            pricing={state.pricing}
             detailsOpen={timelineOpen}
             onToggleDetails={() => setTimelineState({ taskId, open: !timelineOpen })}
             onSelectRun={(idx) => {
@@ -830,6 +945,8 @@ export function DetailView() {
                 openStageId={openStageId}
                 activeItemByStage={activeItemByStage}
                 authMode={state.authMode}
+                ratesByTask={state.ratesByTask}
+                onOpenTask={(id) => store.openTask(id)}
                 onToggleStage={(stageId) => {
                   const isClosing = openStageId === stageId;
                   if (isClosing) {
