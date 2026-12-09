@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { StageId } from "@kiln/protocol/web";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { PricingConfig, StageId } from "@kiln/protocol/web";
 import type { BootstrapTask, TaskDetailResponse } from "../../api/types";
 import { fmtDurationMs, fmtTime, stageMeta } from "../../state/format";
 import { KilnStepFlameIcon } from "../ChatThinkingCard";
@@ -10,6 +10,8 @@ import {
   deriveKineticCircuitModel,
   type KineticImplementSubmodule,
   type KineticStageNode,
+  type SubtaskMiniStepState,
+  type SubtaskWaveLinkState,
 } from "./kineticFlowModel";
 
 export interface DetailFlowRailProps {
@@ -20,6 +22,8 @@ export interface DetailFlowRailProps {
   selectedIdx: number;
   nowMs: number;
   taskRate: number;
+  ratesByTask?: Readonly<Record<string, number>>;
+  pricing?: PricingConfig | null;
   detailsOpen: boolean;
   onToggleDetails: () => void;
   onSelectRun: (idx: number) => void;
@@ -173,9 +177,42 @@ function KineticStageStation(props: {
   );
 }
 
+function miniStepStateText(state: SubtaskMiniStepState): string {
+  switch (state) {
+    case "done":
+      return "已完成";
+    case "live":
+      return "进行中";
+    case "blocked":
+      return "需你拍板";
+    case "returned":
+      return "已中止";
+    default:
+      return "待执行";
+  }
+}
+
+function waveLinkTitle(
+  prevWaveNumber: number,
+  nextWaveNumber: number,
+  linkState: SubtaskWaveLinkState,
+): string {
+  if (linkState === "active") {
+    return `W${prevWaveNumber} 已合入父工作树 → 解锁并推进 W${nextWaveNumber}`;
+  }
+  if (linkState === "done") {
+    return `W${prevWaveNumber} 已合入父工作树 → 已解锁 W${nextWaveNumber}`;
+  }
+  if (linkState === "blocked") {
+    return `W${prevWaveNumber} 已合入父工作树 → W${nextWaveNumber} 待拍板`;
+  }
+  return `等待 W${prevWaveNumber} 合入父工作树后解锁 W${nextWaveNumber}`;
+}
+
 function KineticImplementSubmoduleStation(props: {
   node: KineticStageNode;
   submodule: KineticImplementSubmodule;
+  hasVerifyStage: boolean;
   isSelected: boolean;
   clickable: boolean;
   hasInPin: boolean;
@@ -189,6 +226,7 @@ function KineticImplementSubmoduleStation(props: {
   const {
     node,
     submodule,
+    hasVerifyStage,
     isSelected,
     clickable,
     hasInPin,
@@ -228,6 +266,16 @@ function KineticImplementSubmoduleStation(props: {
     </>
   );
 
+  const allMerged = submodule.doneCount === submodule.totalCount && submodule.totalCount > 0;
+  const barrierTone = allMerged
+    ? "done"
+    : submodule.aggregateCls === "blocked"
+      ? "blocked"
+      : submodule.aggregateCls === "live"
+        ? "live"
+        : "idle";
+  const downstreamLabel = hasVerifyStage ? "G1 验真" : "后续阶段";
+
   return (
     <div
       className={`station k-impl-module ${node.cls}`}
@@ -260,71 +308,119 @@ function KineticImplementSubmoduleStation(props: {
         <div className="k-impl-mod-head">{headInner}</div>
       )}
 
-      <div className="k-sub-waves" role="list" aria-label="实施裂变子卡波次">
-        {submodule.waves.map((wave, waveIdx) => (
-          <div key={`wave-${wave.waveNumber}`} className="k-wave-unit">
-            {waveIdx > 0 ? (
-              <span
-                className="k-wave-link"
-                data-state={
-                  submodule.waves[waveIdx - 1]?.status === "done"
-                    ? wave.status === "live"
-                      ? "active"
-                      : "done"
-                    : "idle"
-                }
-                aria-hidden="true"
-              >
-                <span className="k-wave-link-bar" />
-              </span>
-            ) : null}
-            <div className="k-wave-col" data-wave-status={wave.status} data-wave-mode={wave.mode}>
-              <div className="k-wave-head">
-                <span className="k-wave-tag mono">W{wave.waveNumber}</span>
-                <span className="k-wave-mode mono">
-                  {wave.mode === "parallel" ? `并行 x${wave.items.length}` : "串联"}
+      <div className="k-sub-waves" aria-label="实施裂变子卡波次">
+        {submodule.waves.map((wave, waveIdx) => {
+          const prevWave = waveIdx > 0 ? submodule.waves[waveIdx - 1] : null;
+          const linkState = wave.inboundLinkState ?? "idle";
+          const waveModeFull = `${wave.modeLabel} · ${wave.mechanismHint}`;
+          return (
+            <Fragment key={`wave-${wave.waveNumber}`}>
+              {prevWave ? (
+                <span
+                  className="k-wave-link"
+                  data-state={linkState}
+                  title={waveLinkTitle(prevWave.waveNumber, wave.waveNumber, linkState)}
+                  aria-hidden="true"
+                >
+                  <span className="k-wave-link-bar" />
                 </span>
-              </div>
-              <div className="k-wave-cards">
-                {wave.items.map((item) => (
-                  <div
-                    key={item.task.id}
-                    className="k-sub-card"
-                    data-status={item.cls}
-                    role="listitem"
-                  >
-                    <div className="k-sub-card-head">
-                      <span className="k-sub-dot" aria-hidden="true" />
-                      {onOpenTask ? (
-                        <button
-                          type="button"
-                          className="k-sub-card-trigger mono"
-                          title={`${item.task.id} · ${item.task.title}`}
-                          onClick={() => onOpenTask(item.task.id)}
+              ) : null}
+              <div className="k-wave-col" data-wave-status={wave.status} data-wave-mode={wave.mode}>
+                <div className="k-wave-head">
+                  <span className="k-wave-tag mono">W{wave.waveNumber}</span>
+                  <span className="k-wave-mode mono" title={waveModeFull}>
+                    {waveModeFull}
+                  </span>
+                </div>
+                <div className="k-wave-cards" role="list">
+                  {wave.items.map((item) => {
+                    const miniSummary = item.miniSteps
+                      .map((s) => `${s.label}:${miniStepStateText(s.state)}`)
+                      .join(" / ");
+                    return (
+                      <div
+                        key={item.task.id}
+                        className="k-sub-card"
+                        data-status={item.cls}
+                        role="listitem"
+                      >
+                        <div className="k-sub-card-head">
+                          <span className="k-sub-dot" aria-hidden="true" />
+                          {onOpenTask ? (
+                            <button
+                              type="button"
+                              className="k-sub-card-trigger mono"
+                              title={`${item.task.id} · ${item.task.title} (${miniSummary})`}
+                              onClick={() => onOpenTask(item.task.id)}
+                            >
+                              {item.task.id}
+                            </button>
+                          ) : (
+                            <span className="k-sub-card-id mono">{item.task.id}</span>
+                          )}
+                          <span className="k-sub-stage mono">{item.stageLabel}</span>
+                        </div>
+                        <div className="k-sub-card-title" title={item.task.title}>
+                          {item.task.title}
+                        </div>
+                        <div className="k-sub-card-meta mono" data-tone={item.metaTone}>
+                          <span className="k-sub-meta-primary" title={item.metaText}>
+                            {item.metaText}
+                          </span>
+                          {item.metaRight ? (
+                            <span className="k-sub-meta-stat">{item.metaRight}</span>
+                          ) : null}
+                        </div>
+                        <div
+                          className="k-sub-mini-track"
+                          role="img"
+                          aria-label={`子闭环进度：${miniSummary}`}
                         >
-                          {item.task.id}
-                        </button>
-                      ) : (
-                        <span className="k-sub-card-id mono">{item.task.id}</span>
-                      )}
-                      <span className="k-sub-stage mono">{item.stageLabel}</span>
-                    </div>
-                    <div className="k-sub-card-title" title={item.task.title}>
-                      {item.task.title}
-                    </div>
-                  </div>
-                ))}
+                          {item.miniSteps.map((step) => (
+                            <span
+                              key={step.key}
+                              className="k-sub-mini-seg"
+                              data-step={step.key}
+                              data-state={step.state}
+                              title={`${step.label} · ${miniStepStateText(step.state)}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          </div>
-        ))}
+            </Fragment>
+          );
+        })}
       </div>
 
-      <div className="k-impl-mod-foot">
-        <span className="k-impl-mod-hint">
-          {submodule.doneCount === submodule.totalCount
-            ? `全部 ${submodule.totalCount} 张子卡已合入父工作树，主流程已唤醒后续验真`
-            : "各波次子卡合入父工作树并全部完成后，自动唤醒「验真」总集成"}
+      <div className="k-impl-mod-foot" data-tone={barrierTone}>
+        <span className="k-barrier-left mono">
+          <span>方案裂变</span>
+          <span className="k-barrier-sep" aria-hidden="true">
+            →
+          </span>
+          <span className="k-barrier-wave">
+            {allMerged
+              ? "全波已完成"
+              : `当前 W${submodule.activeWaveNumber ?? 1}/${submodule.waves.length}`}
+          </span>
+        </span>
+        <div
+          className="k-barrier-track"
+          role="progressbar"
+          aria-label="子卡合入父工作树进度"
+          aria-valuenow={submodule.doneCount}
+          aria-valuemin={0}
+          aria-valuemax={submodule.totalCount}
+          data-tone={barrierTone}
+        >
+          <span className="k-barrier-fill" style={{ width: `${submodule.mergeProgressPct}%` }} />
+        </div>
+        <span className="k-barrier-right mono" data-tone={barrierTone}>
+          {`合入父树 (${submodule.doneCount}/${submodule.totalCount}) → 唤醒 ${downstreamLabel}`}
         </span>
       </div>
     </div>
@@ -340,6 +436,8 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
     selectedIdx,
     nowMs,
     taskRate,
+    ratesByTask,
+    pricing,
     detailsOpen,
     onToggleDetails,
     onSelectRun,
@@ -363,15 +461,17 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
         childTasks,
         nowMs,
         taskRate,
+        ratesByTask,
+        pricing,
       }),
-    [pipelineStages, normalizedRuns, detail, childTasks, nowMs, taskRate],
+    [pipelineStages, normalizedRuns, detail, childTasks, nowMs, taskRate, ratesByTask, pricing],
   );
 
   const svgTracks = useKineticFlowCanvas({
     canvasRef,
     stageRef,
     model,
-    taskRate,
+    taskRate: model.effectiveRate,
     reducedMotion,
   });
 
@@ -396,7 +496,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
   const firstStageId = orderedStages[0];
   const lastStageId = orderedStages[orderedStages.length - 1];
 
-  const rateRatio = Math.max(0.65, Math.min(2.2, Math.max(taskRate, 110) / 165));
+  const rateRatio = Math.max(0.65, Math.min(2.2, Math.max(model.effectiveRate, 110) / 165));
   const motionVars = {
     "--spin-dur": `${(3.2 / rateRatio).toFixed(2)}s`,
   } as CSSProperties;
@@ -427,6 +527,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
           key={st}
           node={node}
           submodule={model.implementSubmodule}
+          hasVerifyStage={Boolean(model.nodes.verify)}
           isSelected={isSelected}
           clickable={clickable}
           hasInPin={st !== firstStageId}

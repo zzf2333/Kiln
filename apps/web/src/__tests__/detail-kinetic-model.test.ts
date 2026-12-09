@@ -1,10 +1,18 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest";
-import { buildWorkflowPreset, type StageId } from "@kiln/protocol/web";
+import { createElement } from "react";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { buildWorkflowPreset, type PricingConfig, type StageId } from "@kiln/protocol/web";
 import type { BootstrapTask, TaskDetailResponse, TaskRunDetail } from "../api/types";
+import { DetailFlowRail } from "../components/detail/DetailFlowRail";
 import { normalizeTaskRuns } from "../components/detail/detailHelpers";
 import { buildRoundedSvgPath } from "../components/detail/kineticFlowCanvas";
 import { deriveKineticCircuitModel } from "../components/detail/kineticFlowModel";
+import { deriveImplementSubmodule } from "../components/detail/kineticSubtaskWaves";
+
+afterEach(() => {
+  cleanup();
+});
 
 function mkRun(opts: {
   dirName?: string;
@@ -54,7 +62,12 @@ function mkChildTask(opts: {
   stage?: StageId | null;
   dependsOn?: string[];
   createdAt?: string;
+  agent?: string;
+  executor?: string;
+  totalTokens?: number;
+  costUsd?: number;
 }): BootstrapTask {
+  const totalTokens = opts.totalTokens ?? 0;
   return {
     id: opts.id,
     space: "proj-a",
@@ -72,8 +85,15 @@ function mkChildTask(opts: {
     depends_on: opts.dependsOn ?? [],
     created_at: opts.createdAt ?? "2026-12-07T08:01:00.000Z",
     updated_at: "2026-12-07T08:02:00.000Z",
-    tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
-    cost_usd: 0,
+    tokens: {
+      input_tokens: totalTokens,
+      cached_input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: totalTokens,
+    },
+    cost_usd: opts.costUsd ?? 0,
+    ...(opts.agent ? { agent: opts.agent } : {}),
+    ...(opts.executor ? { executor: opts.executor } : {}),
   };
 }
 
@@ -499,5 +519,214 @@ describe("deriveKineticCircuitModel & buildRoundedSvgPath", () => {
     });
     expect(doneModel.nodes.implement!.cls).toBe("done");
     expect(doneModel.nodes.implement!.sub).toBe("4/4 已合入");
+  });
+
+  it("maps 4-step miniSteps for every subtask status and stage accurately", () => {
+    const detail = mkDetail({ stage: "verify", status: "queued", parallelVerify: true });
+    const children: BootstrapTask[] = [
+      mkChildTask({ id: "t-done", title: "已完成", status: "done", stage: "deliver" }),
+      mkChildTask({ id: "t-queued", title: "排队", status: "queued", stage: null }),
+      mkChildTask({ id: "t-run-impl", title: "实施中", status: "running", stage: "implement" }),
+      mkChildTask({ id: "t-run-plan", title: "方案中", status: "running", stage: "plan" }),
+      mkChildTask({ id: "t-run-verify", title: "门禁中", status: "running", stage: "verify" }),
+      mkChildTask({ id: "t-run-accept", title: "验收中", status: "running", stage: "accept" }),
+      mkChildTask({ id: "t-run-review", title: "审查中", status: "running", stage: "review" }),
+      mkChildTask({ id: "t-run-deliver", title: "合入中", status: "running", stage: "deliver" }),
+      mkChildTask({ id: "t-wait-rev", title: "待拍板", status: "waiting", stage: "review" }),
+      mkChildTask({ id: "t-paused", title: "已暂停", status: "paused", stage: "verify" }),
+      mkChildTask({ id: "t-cancel", title: "已取消", status: "cancelled", stage: "verify" }),
+    ];
+
+    const sub = deriveImplementSubmodule(children, detail);
+    const statesOf = (id: string) =>
+      sub.waves
+        .flatMap((w) => w.items)
+        .find((it) => it.task.id === id)!
+        .miniSteps.map((s) => s.state);
+    const keysOf = (id: string) =>
+      sub.waves
+        .flatMap((w) => w.items)
+        .find((it) => it.task.id === id)!
+        .miniSteps.map((s) => `${s.key}:${s.label}`);
+
+    expect(keysOf("t-done")).toEqual(["implement:实施", "verify:门禁", "check:审验", "merge:合入"]);
+    expect(statesOf("t-done")).toEqual(["done", "done", "done", "done"]);
+    expect(statesOf("t-queued")).toEqual(["todo", "todo", "todo", "todo"]);
+    expect(statesOf("t-run-impl")).toEqual(["live", "todo", "todo", "todo"]);
+    expect(statesOf("t-run-plan")).toEqual(["live", "todo", "todo", "todo"]);
+    expect(statesOf("t-run-verify")).toEqual(["done", "live", "todo", "todo"]);
+    expect(statesOf("t-run-accept")).toEqual(["done", "done", "live", "todo"]);
+    expect(statesOf("t-run-review")).toEqual(["done", "done", "live", "todo"]);
+    expect(statesOf("t-run-deliver")).toEqual(["done", "done", "done", "live"]);
+    expect(statesOf("t-wait-rev")).toEqual(["done", "done", "blocked", "todo"]);
+    expect(statesOf("t-paused")).toEqual(["done", "todo", "todo", "todo"]);
+    expect(statesOf("t-cancel")).toEqual(["done", "returned", "todo", "todo"]);
+  });
+
+  it("aggregates child live rates into effectiveRate, derives wave latch states, and renders mechanism UI", () => {
+    const detail = mkDetail({
+      stage: "verify",
+      status: "queued",
+      parallelVerify: true,
+      runs: [mkRun({ stage: "intake", status: "done" }), mkRun({ stage: "plan", status: "done" })],
+    });
+    const pricing: PricingConfig = {
+      schema_version: 1,
+      models: {
+        "claude-sonnet-4-6": { in: 3, cached: 0.3, out: 15 },
+      },
+    };
+    const children: BootstrapTask[] = [
+      mkChildTask({
+        id: "t-w1",
+        title: "共享协议与令牌",
+        status: "done",
+        stage: "deliver",
+        agent: "pi",
+        totalTokens: 12_000,
+        costUsd: 0.08,
+      }),
+      mkChildTask({
+        id: "t-w2a",
+        title: "左侧面板重构",
+        status: "running",
+        stage: "verify",
+        dependsOn: ["t-w1"],
+        agent: "pi",
+        totalTokens: 18_500,
+      }),
+      mkChildTask({
+        id: "t-w2b",
+        title: "右侧台账联动",
+        status: "running",
+        stage: "review",
+        dependsOn: ["t-w1"],
+        agent: "codex",
+        totalTokens: 9_200,
+      }),
+      mkChildTask({
+        id: "t-w3",
+        title: "端到端集成验收",
+        status: "queued",
+        dependsOn: ["t-w2a", "t-w2b"],
+      }),
+    ];
+    const ratesByTask = {
+      "t-w1": 99, // done child rate must be ignored
+      "t-w2a": 42,
+      "t-w2b": 38,
+    };
+
+    const nowMs = Date.parse("2026-12-07T08:05:00.000Z");
+    const normalizedRuns = normalizeTaskRuns(detail, nowMs);
+    const model = deriveKineticCircuitModel({
+      pipelineStages: baseStages,
+      normalizedRuns,
+      detail,
+      childTasks: children,
+      nowMs,
+      taskRate: 0,
+      ratesByTask,
+      pricing,
+    });
+
+    expect(model.effectiveRate).toBe(80);
+    expect(model.headerStatText).toBe("80 tok/s");
+    expect(model.implementSubmodule!.childTotalRate).toBe(80);
+    expect(model.implementSubmodule!.mergeProgressPct).toBe(25);
+
+    const [w1, w2, w3] = model.implementSubmodule!.waves;
+    expect(w1!.inboundLinkState).toBeNull();
+    expect(w1!.mechanismHint).toBe("已合入");
+    expect(w2!.inboundLinkState).toBe("active");
+    expect(w2!.modeLabel).toBe("并行 x2");
+    expect(w2!.mechanismHint).toBe("独立 worktree");
+    expect(w3!.inboundLinkState).toBe("idle");
+    expect(w3!.mechanismHint).toBe("等 W2 合入");
+
+    expect(w1!.items[0]!.metaText).toBe("pi · 12.0k");
+    expect(w1!.items[0]!.metaRight).toBe("$0.08");
+    expect(w2!.items[0]!.metaText).toBe("pi · 42 tok/s");
+    expect(w2!.items[0]!.metaRight).toBe("18.5k");
+    expect(w3!.items[0]!.metaText).toBe("等 W2 合入解锁");
+    expect(w3!.items[0]!.metaTone).toBe("waiting-dep");
+
+    const { container } = render(
+      createElement(DetailFlowRail, {
+        detail,
+        childTasks: children,
+        pipelineStages: baseStages,
+        normalizedRuns,
+        selectedIdx: -1,
+        nowMs,
+        taskRate: 0,
+        ratesByTask,
+        pricing,
+        detailsOpen: false,
+        onToggleDetails: () => {},
+        onSelectRun: () => {},
+        onOpenTask: () => {},
+      }),
+    );
+
+    expect(container.querySelector(".kinetic-head-stat")?.textContent).toBe("80 tok/s");
+    const waveLinks = Array.from(container.querySelectorAll(".k-wave-link"));
+    expect(waveLinks.map((el) => el.getAttribute("data-state"))).toEqual(["active", "idle"]);
+    const miniTracks = container.querySelectorAll(".k-sub-mini-track");
+    expect(miniTracks).toHaveLength(4);
+    expect(miniTracks[1]?.querySelectorAll(".k-sub-mini-seg")).toHaveLength(4);
+    expect(
+      Array.from(miniTracks[1]?.querySelectorAll(".k-sub-mini-seg") ?? []).map((el) =>
+        el.getAttribute("data-state"),
+      ),
+    ).toEqual(["done", "live", "todo", "todo"]);
+
+    const footText = container.querySelector(".k-impl-mod-foot")?.textContent ?? "";
+    expect(footText).toContain("方案裂变");
+    expect(footText).toContain("当前 W2/3");
+    expect(footText).toContain("合入父树 (1/4) → 唤醒 G1 验真");
+    const progressBar = container.querySelector('.k-barrier-track[role="progressbar"]');
+    expect(progressBar?.getAttribute("aria-valuenow")).toBe("1");
+    expect(progressBar?.getAttribute("aria-valuemax")).toBe("4");
+  });
+
+  it("keeps inbound wave link idle on diamond DAG when an earlier wave dependency is still running, and marks waiting child with amber meta", () => {
+    const detail = mkDetail({ stage: "verify", status: "queued", parallelVerify: true });
+    const diamondChildren: BootstrapTask[] = [
+      mkChildTask({ id: "t-a", title: "底座 A", status: "done", stage: "deliver" }),
+      mkChildTask({ id: "t-c", title: "长链路 C", status: "running", stage: "implement" }),
+      mkChildTask({
+        id: "t-b",
+        title: "中间 B",
+        status: "done",
+        stage: "deliver",
+        dependsOn: ["t-a"],
+      }),
+      mkChildTask({
+        id: "t-d",
+        title: "汇聚 D",
+        status: "queued",
+        dependsOn: ["t-b", "t-c"],
+      }),
+    ];
+    const diamondSub = deriveImplementSubmodule(diamondChildren, detail);
+    expect(diamondSub.waves).toHaveLength(3);
+    expect(diamondSub.waves[2]!.waitingOnWaveNumbers).toEqual([1]);
+    expect(diamondSub.waves[2]!.inboundLinkState).toBe("idle");
+
+    const waitingChildren: BootstrapTask[] = [
+      mkChildTask({ id: "t-base", title: "前置底座", status: "done", stage: "deliver" }),
+      mkChildTask({
+        id: "t-ask",
+        title: "高风险改动待批",
+        status: "waiting",
+        stage: "review",
+        dependsOn: ["t-base"],
+      }),
+    ];
+    const waitingSub = deriveImplementSubmodule(waitingChildren, detail);
+    expect(waitingSub.waves[1]!.inboundLinkState).toBe("blocked");
+    expect(waitingSub.waves[1]!.items[0]!.metaText).toBe("需你拍板");
+    expect(waitingSub.waves[1]!.items[0]!.metaTone).toBe("blocked");
   });
 });
