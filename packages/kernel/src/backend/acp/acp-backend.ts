@@ -24,6 +24,7 @@ import {
   type SessionRef,
 } from "@kiln/protocol";
 import { terminateProcessTree } from "../../gate/command-runner.js";
+import { resolveEffectiveIsolationMode } from "../isolation.js";
 import type { ProviderHealthTracker } from "../provider-health.js";
 import {
   TurnEventQueue,
@@ -58,6 +59,11 @@ import {
   resolveProviderUsageRule,
   type ProviderUsageNormalizerState,
 } from "../usage-normalizer.js";
+import {
+  buildAcpProbeSignature,
+  isAcpIsolationSupported,
+  resolveAcpIsolationArgs,
+} from "./acp-isolation.js";
 import { buildAcpPromptBlocks, pushAcpSessionNotification } from "./acp-turn-helpers.js";
 import {
   classifyAcpPermissionToolCall,
@@ -73,7 +79,6 @@ import {
   toBackendModels,
   toBackendModes,
   writeAcpProbeCache,
-  type AcpProbeCacheEntry,
   type ExtendedNewSessionResponse,
 } from "./acp-permissions.js";
 
@@ -93,6 +98,7 @@ export const BASE_ACP_CAPABILITIES: BackendCapabilities = {
   nativeQuotaWindow: false,
   readOnlySandbox: false,
   warmSessionReuse: true,
+  headlessIsolation: false,
 };
 
 export interface AcpBackendOptions {
@@ -149,13 +155,6 @@ interface ExtendedPromptResponse extends PromptResponse {
   } | null;
 }
 
-function buildProcessEnv(
-  providerEnv?: Record<string, string>,
-  runEnv?: Record<string, string>,
-): NodeJS.ProcessEnv {
-  return buildAgentCliEnv(providerEnv, runEnv);
-}
-
 /**
  * Standard ACP JSON-RPC 2.0 adapter backed by `@agentclientprotocol/sdk`,
  * enforcing P3 security findings (read-only permission blocking, cwd-confined
@@ -195,21 +194,28 @@ export class AcpBackend implements ProviderTelemetryBackend {
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
     this.spawnFn = options.spawnFn;
     this.probeOptions = options.probeOptions;
+    this.cachedCapabilities = this.createBaseCapabilities();
   }
 
-  private readProbeCache(expectedSigJson: string): AcpProbeCacheEntry | null {
-    return readAcpProbeCache(this.kilnHome, this.provider.id, expectedSigJson);
+  private createBaseCapabilities(): BackendCapabilities {
+    return {
+      ...BASE_ACP_CAPABILITIES,
+      headlessIsolation: isAcpIsolationSupported(this.provider.id),
+    };
   }
 
-  private writeProbeCache(entry: AcpProbeCacheEntry): void {
-    writeAcpProbeCache(this.kilnHome, this.provider.id, entry);
-  }
-
-  private getCommandAndArgs(): { command: string; args: string[] } {
+  private getCommandAndArgs(runSpecMode?: BackendRunSpec["isolationMode"]): {
+    command: string;
+    args: string[];
+  } {
     const command = this.provider.command?.trim() || this.provider.id;
-    const args =
+    const baseArgs =
       this.provider.args.length > 0 ? [...this.provider.args] : getDefaultAcpArgs(this.provider.id);
-    return { command, args };
+    const mode = resolveEffectiveIsolationMode({
+      providerMode: this.provider.isolation_mode,
+      runSpecMode,
+    });
+    return { command, args: resolveAcpIsolationArgs(this.provider.id, baseArgs, mode) };
   }
 
   private spawnAcpChild(
@@ -346,7 +352,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
   async probeProvider(options?: { forceRefresh?: boolean }): Promise<ProviderProbeSnapshot> {
     this.assertNotDisposed();
     const { command, args } = this.getCommandAndArgs();
-    const env = buildProcessEnv(this.provider.env);
+    const env = buildAgentCliEnv(this.provider.env);
     const binaryProbe = await probeCliBinary(command, {
       env,
       ...(this.probeOptions ?? {}),
@@ -367,20 +373,12 @@ export class AcpBackend implements ProviderTelemetryBackend {
       };
     }
 
-    let mtimeMs = 0;
-    try {
-      mtimeMs = fs.statSync(binaryProbe.resolvedPath).mtimeMs;
-    } catch {
-      mtimeMs = 0;
-    }
-    const probeSignature = {
-      resolvedPath: binaryProbe.resolvedPath,
-      mtimeMs,
-      version: binaryProbe.version ?? null,
-      args: [...args],
-      env: Object.entries(this.provider.env).sort(([a], [b]) => a.localeCompare(b)),
-      customModels: [...this.provider.custom_models],
-    };
+    const probeSignature = buildAcpProbeSignature(
+      binaryProbe.resolvedPath,
+      binaryProbe.version,
+      args,
+      this.provider,
+    );
     const expectedSigJson = JSON.stringify(probeSignature);
 
     if (!options?.forceRefresh) {
@@ -402,9 +400,13 @@ export class AcpBackend implements ProviderTelemetryBackend {
           nativeQuota: null,
         };
       }
-      const diskCached = this.readProbeCache(expectedSigJson);
+      const diskCached = readAcpProbeCache(this.kilnHome, this.provider.id, expectedSigJson);
       if (diskCached) {
-        this.cachedCapabilities = { ...BASE_ACP_CAPABILITIES, ...diskCached.capabilities };
+        this.cachedCapabilities = {
+          ...this.createBaseCapabilities(),
+          ...diskCached.capabilities,
+          headlessIsolation: isAcpIsolationSupported(this.provider.id),
+        };
         this.cachedModes = diskCached.modes.map((m) => ({ ...m }));
         this.cachedDefaultModeId = diskCached.defaultModeId;
         this.cachedModels = diskCached.models.map((m) => ({
@@ -476,7 +478,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
 
       const imageCap = Boolean(initRes.agentCapabilities?.promptCapabilities?.image);
       this.cachedCapabilities = {
-        ...BASE_ACP_CAPABILITIES,
+        ...this.createBaseCapabilities(),
         imageInput: imageCap,
       };
 
@@ -499,7 +501,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
         this.provider.custom_models,
       );
       this.cachedProbeSignatureJson = expectedSigJson;
-      this.writeProbeCache({
+      writeAcpProbeCache(this.kilnHome, this.provider.id, {
         schemaVersion: 1,
         signature: probeSignature,
         capabilities: { ...this.cachedCapabilities },
@@ -558,7 +560,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
     this.assertNotDisposed();
     if (this.lastProbeAvailable === null || this.cachedModels === null) {
       const { command } = this.getCommandAndArgs();
-      const env = buildProcessEnv(this.provider.env);
+      const env = buildAgentCliEnv(this.provider.env);
       const resolved = resolveCliBinary(command, {
         env,
         ...(this.probeOptions ?? {}),
@@ -595,7 +597,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
     this.assertNotDisposed();
     if (this.cachedModels === null) {
       const { command } = this.getCommandAndArgs();
-      const env = buildProcessEnv(this.provider.env);
+      const env = buildAgentCliEnv(this.provider.env);
       if (resolveCliBinary(command, { env, ...(this.probeOptions ?? {}) })) {
         await this.probeProvider().catch(() => undefined);
       }
@@ -628,8 +630,8 @@ export class AcpBackend implements ProviderTelemetryBackend {
     this.assertNotDisposed();
     assertRoleAgentEligible(runSpec.role, this.provider.id, this.cachedCapabilities);
 
-    const { command, args } = this.getCommandAndArgs();
-    const env = buildProcessEnv(this.provider.env, runSpec.env);
+    const { command, args } = this.getCommandAndArgs(runSpec.isolationMode);
+    const env = buildAgentCliEnv(this.provider.env, runSpec.env);
     const resolvedCmd = resolveCliBinary(command, { env, ...(this.probeOptions ?? {}) }) ?? command;
     const isReadOnly = isReadOnlyRole(runSpec.role) || runSpec.readOnly === true;
 
@@ -741,7 +743,7 @@ export class AcpBackend implements ProviderTelemetryBackend {
       );
 
       this.cachedCapabilities = {
-        ...BASE_ACP_CAPABILITIES,
+        ...this.createBaseCapabilities(),
         imageInput: Boolean(initRes.agentCapabilities?.promptCapabilities?.image),
       };
 

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { BackendCapabilities } from "@kiln/protocol";
+import type { BackendCapabilities, BackendIsolationMode } from "@kiln/protocol";
+import { writeFileAtomic } from "../store/index.js";
 import type { BackendModeDescriptor, BackendModelDescriptor, BackendRunSpec } from "./types.js";
 
 export const CLAUDE_DIRECT_CAPABILITIES: BackendCapabilities = {
@@ -17,6 +18,7 @@ export const CLAUDE_DIRECT_CAPABILITIES: BackendCapabilities = {
   nativeQuotaWindow: false,
   readOnlySandbox: true,
   warmSessionReuse: true,
+  headlessIsolation: true,
 };
 
 export const CLAUDE_MODES: readonly BackendModeDescriptor[] = [
@@ -49,6 +51,18 @@ export function mergeClaudeCustomModels(
   return out;
 }
 
+function hasClaudeFlag(args: readonly string[], flag: string): boolean {
+  for (const arg of args) {
+    if (arg === "--") {
+      break;
+    }
+    if (arg === flag || arg.startsWith(`${flag}=`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function stripConflictingClaudeFlags(baseArgs: readonly string[]): string[] {
   const cleaned: string[] = [];
   const skipWithVal = new Set(["--permission-mode", "--model", "--mcp-config", "--resume"]);
@@ -75,16 +89,31 @@ export function stripConflictingClaudeFlags(baseArgs: readonly string[]): string
   return cleaned;
 }
 
+/**
+ * Builds CLI arguments for `claude -p`.
+ * NEVER injects `--bare`, which disables OAuth/keychain login for Claude Pro/Max users.
+ * In `headless_clean` mode, isolates host user settings via `--setting-sources project`
+ * and ambient MCP servers via `--strict-mcp-config` paired with `--mcp-config <path>`.
+ */
 export function buildClaudeCliArgs(
   baseArgs: readonly string[],
   runSpec: BackendRunSpec,
   isReadOnly: boolean,
   mcpConfigPath: string | null,
   resumeSessionId: string | null,
+  isolationMode: BackendIsolationMode = "headless_clean",
 ): string[] {
   const args = stripConflictingClaudeFlags(baseArgs);
   args.push("--model", runSpec.model);
   args.push("--permission-mode", isReadOnly ? "plan" : "acceptEdits");
+  if (isolationMode === "headless_clean") {
+    if (!hasClaudeFlag(baseArgs, "--setting-sources")) {
+      args.push("--setting-sources", "project");
+    }
+    if (mcpConfigPath && !hasClaudeFlag(baseArgs, "--strict-mcp-config")) {
+      args.push("--strict-mcp-config");
+    }
+  }
   if (mcpConfigPath) {
     args.push("--mcp-config", mcpConfigPath);
     const allowedMcpPatterns = (runSpec.mcpServers ?? [])
@@ -101,15 +130,19 @@ export function buildClaudeCliArgs(
   return args;
 }
 
-export function writeTempClaudeMcpConfig(runSpec: BackendRunSpec): string | null {
-  if (!runSpec.mcpServers || runSpec.mcpServers.length === 0) {
+export function writeTempClaudeMcpConfig(
+  runSpec: BackendRunSpec,
+  isolationMode: BackendIsolationMode = "headless_clean",
+): string | null {
+  const hasMountedServers = Boolean(runSpec.mcpServers && runSpec.mcpServers.length > 0);
+  if (!hasMountedServers && isolationMode !== "headless_clean") {
     return null;
   }
   const mcpServers: Record<
     string,
     { command: string; args: string[]; env?: Record<string, string> }
   > = {};
-  for (const s of runSpec.mcpServers) {
+  for (const s of runSpec.mcpServers ?? []) {
     mcpServers[s.name] = {
       command: s.command,
       args: [...(s.args ?? [])],
@@ -117,7 +150,7 @@ export function writeTempClaudeMcpConfig(runSpec: BackendRunSpec): string | null
     };
   }
   const filePath = path.join(os.tmpdir(), `kiln-claude-mcp-${randomUUID()}.json`);
-  fs.writeFileSync(filePath, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
+  writeFileAtomic(filePath, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
   return filePath;
 }
 

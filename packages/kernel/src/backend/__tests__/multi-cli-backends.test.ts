@@ -12,6 +12,7 @@ import { ClaudeDirectBackend } from "../claude-direct.js";
 import {
   CodexAppServerBackend,
   prepareIsolatedCodexHome,
+  resolveHeadlessCleanCodexHome,
   resolveIsolatedCodexHome,
 } from "../codex-app-server.js";
 import { CompositeBackend } from "../composite-backend.js";
@@ -2099,7 +2100,7 @@ describe("v0.0.5 Multi-CLI & ACP Backends + CompositeBackend", () => {
     });
 
     try {
-      const expectedIso = resolveIsolatedCodexHome(kilnHome);
+      const expectedIso = resolveHeadlessCleanCodexHome(kilnHome);
 
       await backend.probeProvider();
       const ref1 = await backend.start({

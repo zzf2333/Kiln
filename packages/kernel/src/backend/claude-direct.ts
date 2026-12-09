@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { type ProviderEntry, type RunEvent, type SessionRef } from "@kiln/protocol";
+import {
+  type BackendIsolationMode,
+  type ProviderEntry,
+  type RunEvent,
+  type SessionRef,
+} from "@kiln/protocol";
 import { buildClaudeUserContent } from "./attachment-input.js";
+import { resolveEffectiveIsolationMode } from "./isolation.js";
 import type { ProviderHealthTracker } from "./provider-health.js";
 import {
   StdioRpcProcess,
@@ -73,6 +79,7 @@ interface ClaudeSessionState {
   runSpec: BackendRunSpec;
   isReadOnly: boolean;
   resolvedCommand: string;
+  isolationMode: BackendIsolationMode;
   mcpConfigPath: string | null;
   usageState: ProviderUsageNormalizerState;
   status: "running" | "idle" | "closed";
@@ -83,13 +90,6 @@ interface ClaudeSessionState {
     reject: (err: Error) => void;
   } | null;
   boundEmitted?: boolean;
-}
-
-function buildProcessEnv(
-  providerEnv?: Record<string, string>,
-  runEnv?: Record<string, string>,
-): NodeJS.ProcessEnv {
-  return buildAgentCliEnv(providerEnv, runEnv);
 }
 
 /**
@@ -124,7 +124,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
   async probeProvider(): Promise<ProviderProbeSnapshot> {
     this.assertNotDisposed();
     const command = this.getBaseCommand();
-    const env = buildProcessEnv(this.provider.env);
+    const env = buildAgentCliEnv(this.provider.env);
     const probe = await probeCliBinary(command, {
       env,
       ...(this.probeOptions ?? {}),
@@ -197,36 +197,14 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     throw new Error(`ClaudeDirectBackend does not support interactive approvals (${approvalId})`);
   }
 
-  private writeTempMcpConfig(runSpec: BackendRunSpec): string | null {
-    return writeTempClaudeMcpConfig(runSpec);
-  }
-
-  private removeTempMcpConfig(filePath: string | null): void {
-    removeTempClaudeMcpConfig(filePath);
-  }
-
-  private buildArgs(
-    runSpec: BackendRunSpec,
-    isReadOnly: boolean,
-    mcpConfigPath: string | null,
-    resumeSessionId: string | null,
-  ): string[] {
-    return buildClaudeCliArgs(
-      this.provider.args,
-      runSpec,
-      isReadOnly,
-      mcpConfigPath,
-      resumeSessionId,
-    );
-  }
-
   private spawnClaudeProcess(
     session: ClaudeSessionState,
     resolvedCommand: string,
     args: readonly string[],
     env: NodeJS.ProcessEnv,
   ): StdioRpcProcess {
-    return new StdioRpcProcess({
+    let proc!: StdioRpcProcess;
+    proc = new StdioRpcProcess({
       command: resolvedCommand,
       args,
       cwd: session.runSpec.cwd,
@@ -236,6 +214,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
         this.handleStreamMessage(session, msg);
       },
       onExit: (info) => {
+        const isCurrentProc = session.proc === proc;
         const turn = session.currentTurn;
         if (turn && !turn.queue.isFinished()) {
           if (turn.cancelTimer) {
@@ -245,12 +224,18 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
           if (turn.cancelling) {
             if (turn.softInterrupting && session.providerSessionId) {
               session.status = "idle";
+              if (isCurrentProc) {
+                removeTempClaudeMcpConfig(session.mcpConfigPath);
+                session.mcpConfigPath = null;
+              }
               turn.queue.emitExit("cancelled", "Turn interrupted");
               return;
             }
             session.status = "closed";
-            this.removeTempMcpConfig(session.mcpConfigPath);
-            session.mcpConfigPath = null;
+            if (isCurrentProc) {
+              removeTempClaudeMcpConfig(session.mcpConfigPath);
+              session.mcpConfigPath = null;
+            }
             turn.queue.emitExit("cancelled", "Cancelled");
           } else {
             const detail =
@@ -262,13 +247,19 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
               hs.reject(new SessionResumeUnavailableError(this.provider.id, detail));
             }
             session.status = "closed";
-            this.removeTempMcpConfig(session.mcpConfigPath);
-            session.mcpConfigPath = null;
+            if (isCurrentProc) {
+              removeTempClaudeMcpConfig(session.mcpConfigPath);
+              session.mcpConfigPath = null;
+            }
             turn.queue.emitExit("failed", detail);
           }
+        } else if (isCurrentProc && session.mcpConfigPath) {
+          removeTempClaudeMcpConfig(session.mcpConfigPath);
+          session.mcpConfigPath = null;
         }
       },
     });
+    return proc;
   }
 
   async start(runSpec: BackendRunSpec): Promise<SessionRef> {
@@ -276,12 +267,16 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     assertRoleAgentEligible(runSpec.role, this.provider.id, CLAUDE_DIRECT_CAPABILITIES);
 
     const isReadOnly = isReadOnlyRole(runSpec.role) || runSpec.readOnly === true;
+    const isolationMode = resolveEffectiveIsolationMode({
+      providerMode: this.provider.isolation_mode,
+      runSpecMode: runSpec.isolationMode,
+    });
     const command = this.getBaseCommand();
-    const env = buildProcessEnv(this.provider.env, runSpec.env);
+    const env = buildAgentCliEnv(this.provider.env, runSpec.env);
     const resolvedCommand =
       resolveCliBinary(command, { env, ...(this.probeOptions ?? {}) }) ?? command;
 
-    const mcpConfigPath = this.writeTempMcpConfig(runSpec);
+    const mcpConfigPath = writeTempClaudeMcpConfig(runSpec, isolationMode);
     const resumeId = runSpec.resumeSession?.providerSessionId?.trim() || null;
     const sessionId = `claude-${randomUUID()}`;
     const sessionRef: SessionRef = {
@@ -310,6 +305,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
       },
       isReadOnly,
       resolvedCommand,
+      isolationMode,
       mcpConfigPath,
       usageState: createProviderUsageNormalizerState(),
       status: "running",
@@ -354,7 +350,14 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
         });
       }
 
-      const args = this.buildArgs(runSpec, isReadOnly, mcpConfigPath, resumeId);
+      const args = buildClaudeCliArgs(
+        this.provider.args,
+        runSpec,
+        isReadOnly,
+        mcpConfigPath,
+        resumeId,
+        isolationMode,
+      );
       session.proc = this.spawnClaudeProcess(session, resolvedCommand, args, env);
       this.sessions.set(sessionId, session);
 
@@ -390,7 +393,8 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
         session.pendingResumeHandshake = null;
       }
       this.sessions.delete(sessionId);
-      this.removeTempMcpConfig(mcpConfigPath);
+      removeTempClaudeMcpConfig(session.mcpConfigPath ?? mcpConfigPath);
+      session.mcpConfigPath = null;
       await session.proc?.close?.().catch(() => {});
       throw err;
     }
@@ -421,15 +425,17 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     const turn = this.beginTurn(session);
     try {
       if (!session.proc.isAlive) {
-        const env = buildProcessEnv(this.provider.env, session.runSpec.env);
-        if (!session.mcpConfigPath && session.runSpec.mcpServers?.length) {
-          session.mcpConfigPath = this.writeTempMcpConfig(session.runSpec);
+        const env = buildAgentCliEnv(this.provider.env, session.runSpec.env);
+        if (!session.mcpConfigPath) {
+          session.mcpConfigPath = writeTempClaudeMcpConfig(session.runSpec, session.isolationMode);
         }
-        const args = this.buildArgs(
+        const args = buildClaudeCliArgs(
+          this.provider.args,
           session.runSpec,
           session.isReadOnly,
           session.mcpConfigPath,
           session.providerSessionId,
+          session.isolationMode,
         );
         session.proc = this.spawnClaudeProcess(session, session.resolvedCommand, args, env);
       }
@@ -460,7 +466,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
     const turn = session.currentTurn;
     if (!turn || turn.queue.isFinished()) {
       session.status = "closed";
-      this.removeTempMcpConfig(session.mcpConfigPath);
+      removeTempClaudeMcpConfig(session.mcpConfigPath);
       session.mcpConfigPath = null;
       await session.proc.close().catch(() => {});
       return;
@@ -468,7 +474,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
 
     turn.cancelling = true;
     await session.proc.close(this.cancelTimeoutMs);
-    this.removeTempMcpConfig(session.mcpConfigPath);
+    removeTempClaudeMcpConfig(session.mcpConfigPath);
     session.mcpConfigPath = null;
     if (!turn.queue.isFinished()) {
       turn.queue.emitExit("cancelled", "Cancelled");
@@ -502,7 +508,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
       session.status = "idle";
       return { interrupted: true, sessionReusable: true };
     }
-    this.removeTempMcpConfig(session.mcpConfigPath);
+    removeTempClaudeMcpConfig(session.mcpConfigPath);
     session.mcpConfigPath = null;
     if (!turn.queue.isFinished()) {
       turn.queue.emitExit("cancelled", "Cancelled");
@@ -553,7 +559,7 @@ export class ClaudeDirectBackend implements ProviderTelemetryBackend {
           turn.queue.emitExit("cancelled", "Backend disposed");
         }
         session.status = "closed";
-        this.removeTempMcpConfig(session.mcpConfigPath);
+        removeTempClaudeMcpConfig(session.mcpConfigPath);
         session.mcpConfigPath = null;
         await session.proc.close();
       }),

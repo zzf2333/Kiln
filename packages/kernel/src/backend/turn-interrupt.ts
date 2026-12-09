@@ -48,6 +48,7 @@ export function stableProviderConfigKey(entry: ProviderEntry): string {
     custom_models: entry.custom_models,
     usage_rule: entry.usage_rule ?? null,
     quota: entry.quota ?? null,
+    isolation_mode: entry.isolation_mode ?? null,
   });
 }
 

@@ -1,15 +1,21 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import {
   type BackendCapabilities,
+  type BackendIsolationMode,
   type ProviderEntry,
   type ProviderNativeQuota,
   type RunEvent,
   type SessionRef,
 } from "@kiln/protocol";
 import { buildCodexThreadParams, buildCodexTurnStartParams } from "./attachment-input.js";
-import { prepareIsolatedCodexHome, resolveIsolatedCodexHome } from "./codex-home.js";
+import {
+  extractCodexLoopbackBaseUrl,
+  prepareIsolatedCodexHome,
+  resolveHeadlessCleanCodexHome,
+  resolveIsolatedCodexHome,
+  sanitizeCodexConfigToml,
+} from "./codex-home.js";
+import { resolveEffectiveIsolationMode } from "./isolation.js";
 import type { ProviderHealthTracker } from "./provider-health.js";
 import {
   StdioRpcProcess,
@@ -66,6 +72,7 @@ export const CODEX_APP_SERVER_CAPABILITIES: BackendCapabilities = {
   nativeQuotaWindow: true,
   readOnlySandbox: true,
   warmSessionReuse: true,
+  headlessIsolation: true,
 };
 
 const CODEX_MODES: readonly BackendModeDescriptor[] = [
@@ -85,7 +92,12 @@ export interface CodexAppServerBackendOptions {
   probeLoopbackFn?: ProbeLoopbackFn;
 }
 
-export { prepareIsolatedCodexHome, resolveIsolatedCodexHome };
+export {
+  prepareIsolatedCodexHome,
+  resolveHeadlessCleanCodexHome,
+  resolveIsolatedCodexHome,
+  sanitizeCodexConfigToml,
+};
 
 interface PendingCodexApproval {
   id: string;
@@ -264,77 +276,6 @@ function mergeCustomModels(
   return out;
 }
 
-function parseTomlStringValue(rawLine: string, key: string): string | null {
-  const match = new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(rawLine);
-  return (match?.[1] ?? match?.[2] ?? "").trim() || null;
-}
-
-function extractCodexLoopbackBaseUrl(env: NodeJS.ProcessEnv, codexHome?: string): string | null {
-  const fromEnv = env.OPENAI_BASE_URL?.trim();
-  if (fromEnv) {
-    return fromEnv;
-  }
-  if (!codexHome) {
-    return null;
-  }
-  const configPath = path.join(codexHome, "config.toml");
-  try {
-    if (!fs.existsSync(configPath)) {
-      return null;
-    }
-    const raw = fs.readFileSync(configPath, "utf8");
-    let currentSection = "";
-    let topModelProvider: string | null = null;
-    let topOpenAiBaseUrl: string | null = null;
-    let topBaseUrl: string | null = null;
-    const providerBaseUrls = new Map<string, string>();
-
-    for (const rawLine of raw.split(/\r?\n/)) {
-      const trimmed = rawLine.trim();
-      if (!trimmed || trimmed.startsWith("#")) {
-        continue;
-      }
-      if (trimmed.startsWith("[")) {
-        const secMatch = /^\[\s*([^\]]+?)\s*\](?:\s*(?:#.*)?)?$/.exec(trimmed);
-        if (secMatch?.[1]) {
-          currentSection = secMatch[1].trim();
-        }
-        continue;
-      }
-      if (currentSection === "") {
-        topModelProvider ??= parseTomlStringValue(rawLine, "model_provider");
-        topOpenAiBaseUrl ??= parseTomlStringValue(rawLine, "openai_base_url");
-        topBaseUrl ??= parseTomlStringValue(rawLine, "base_url");
-      } else {
-        const providerSecMatch = /^model_providers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))$/.exec(
-          currentSection,
-        );
-        const providerName =
-          providerSecMatch?.[1] ?? providerSecMatch?.[2] ?? providerSecMatch?.[3] ?? null;
-        if (providerName) {
-          const url = parseTomlStringValue(rawLine, "base_url");
-          if (url && !providerBaseUrls.has(providerName)) {
-            providerBaseUrls.set(providerName, url);
-          }
-        }
-      }
-    }
-
-    if (topOpenAiBaseUrl) {
-      return topOpenAiBaseUrl;
-    }
-    if (topBaseUrl) {
-      return topBaseUrl;
-    }
-    if (topModelProvider) {
-      return providerBaseUrls.get(topModelProvider) ?? null;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Direct `codex app-server` JSONL adapter grounded on P1 probe findings.
  */
@@ -371,7 +312,10 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
     this.probeLoopbackFn = options.probeLoopbackFn;
   }
 
-  private resolveCodexProcessEnv(runEnv?: Record<string, string>): {
+  private resolveCodexProcessEnv(
+    runEnv?: Record<string, string>,
+    isolationMode?: BackendIsolationMode,
+  ): {
     env: NodeJS.ProcessEnv;
     codexHome: string | undefined;
   } {
@@ -384,10 +328,13 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
       };
     }
     if (this.kilnHome) {
-      const isolatedCodexHome = prepareIsolatedCodexHome(
-        this.kilnHome,
-        this.sourceCodexHome !== undefined ? { sourceCodexHome: this.sourceCodexHome } : {},
-      );
+      const effectiveIsolationMode =
+        isolationMode ??
+        resolveEffectiveIsolationMode({ providerMode: this.provider.isolation_mode });
+      const isolatedCodexHome = prepareIsolatedCodexHome(this.kilnHome, {
+        ...(this.sourceCodexHome !== undefined ? { sourceCodexHome: this.sourceCodexHome } : {}),
+        isolationMode: effectiveIsolationMode,
+      });
       return {
         env: buildProcessEnv(this.provider.env, {
           ...(runEnv ?? {}),
@@ -673,7 +620,11 @@ export class CodexAppServerBackend implements ProviderTelemetryBackend {
         }) ?? "workspace-write");
 
     const { command, args } = this.getCommandAndArgs();
-    const { env, codexHome } = this.resolveCodexProcessEnv(runSpec.env);
+    const isolationMode = resolveEffectiveIsolationMode({
+      providerMode: this.provider.isolation_mode,
+      runSpecMode: runSpec.isolationMode,
+    });
+    const { env, codexHome } = this.resolveCodexProcessEnv(runSpec.env, isolationMode);
     const resolvedCmd = resolveCliBinary(command, { env, ...(this.probeOptions ?? {}) }) ?? command;
 
     const sessionId = `codex-${randomUUID()}`;
