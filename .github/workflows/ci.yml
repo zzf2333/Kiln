@@ -38,12 +38,10 @@ jobs:
       - name: Build workspace packages
         run: pnpm build
 
-      - name: Run lint, format check, and TypeScript typecheck
+      - name: Run unified check (format, lint, architecture, dead-code) and typecheck
         run: |
-          pnpm lint
-          pnpm fmt:check
+          pnpm check
           pnpm typecheck
-          node scripts/check-architecture.mjs
 
       - name: Run unit and integration tests
         run: pnpm test

@@ -127,7 +127,9 @@ export function runArchitectureCheck(rootDir) {
         spec.startsWith("@kiln/") ||
         SDK_PACKAGES.some((s) => spec.startsWith(s))
       ) {
-        violations.push(`[protocol-pure] ${file.rel}: forbidden import "${spec}"`);
+        violations.push(
+          `[protocol-pure] ${file.rel}: forbidden import "${spec}" -> Keep packages/protocol runtime-pure with zero Node built-ins, @kiln/*, or agent SDK imports.`,
+        );
       }
     }
   }
@@ -147,7 +149,7 @@ export function runArchitectureCheck(rootDir) {
     for (const { raw, spec } of extractModuleSpecifiers(code)) {
       if (spec === "zod" || spec.startsWith("zod/")) {
         violations.push(
-          `[protocol-web-zero-zod] packages/protocol/src/web.ts: forbidden zod import "${spec}"`,
+          `[protocol-web-zero-zod] packages/protocol/src/web.ts: forbidden zod import "${spec}" -> Export pure constants/types from @kiln/protocol/web instead of Zod schemas.`,
         );
         continue;
       }
@@ -160,7 +162,7 @@ export function runArchitectureCheck(rootDir) {
       }
       if (!allowedRuntimeMods.has(spec)) {
         violations.push(
-          `[protocol-web-zero-zod] packages/protocol/src/web.ts: non-type runtime import/export "${raw.trim()}" must target zero-Zod modules`,
+          `[protocol-web-zero-zod] packages/protocol/src/web.ts: non-type runtime import/export "${raw.trim()}" must target zero-Zod modules -> Use "import type"/"export type" or move pure helpers into constants/pricing/workflow-core.`,
         );
       }
     }
@@ -180,7 +182,9 @@ export function runArchitectureCheck(rootDir) {
         spec === "@kiln/desktop" ||
         SDK_PACKAGES.some((s) => spec.startsWith(s))
       ) {
-        violations.push(`[web-dependency-boundary] ${file.rel}: forbidden import "${spec}"`);
+        violations.push(
+          `[web-dependency-boundary] ${file.rel}: forbidden import "${spec}" -> apps/web must only talk to @kiln/protocol/web and HTTP/SSE APIs.`,
+        );
       }
     }
   }
@@ -196,7 +200,7 @@ export function runArchitectureCheck(rootDir) {
         spec.startsWith("@kiln/kernel/")
       ) {
         violations.push(
-          `[mcp-no-direct-persistence] ${file.rel}: forbidden persistence/kernel import "${spec}"`,
+          `[mcp-no-direct-persistence] ${file.rel}: forbidden persistence/kernel import "${spec}" -> Route writes through kilnd RPC instead of importing kernel/sqlite in packages/mcp.`,
         );
       }
     }
@@ -204,7 +208,7 @@ export function runArchitectureCheck(rootDir) {
       /\b(writeFileSync|writeFile|renameSync|appendFileSync|mkdirSync|DatabaseSync)\b/.test(code)
     ) {
       violations.push(
-        `[mcp-no-direct-persistence] ${file.rel}: direct filesystem/sqlite write call forbidden`,
+        `[mcp-no-direct-persistence] ${file.rel}: direct filesystem/sqlite write call forbidden -> Delegate state mutations to kilnd RPC instead of writing files/SQLite from packages/mcp.`,
       );
     }
   }
@@ -217,7 +221,7 @@ export function runArchitectureCheck(rootDir) {
       for (const { spec } of extractModuleSpecifiers(code)) {
         if (SDK_PACKAGES.some((sdk) => spec === sdk || spec.startsWith(`${sdk}/`))) {
           violations.push(
-            `[sdk-isolation] ${file.rel}: backend SDK "${spec}" imported outside packages/kernel/src/backend/`,
+            `[sdk-isolation] ${file.rel}: backend SDK "${spec}" imported outside packages/kernel/src/backend/ -> Wrap provider SDK calls behind packages/kernel/src/backend/.`,
           );
         }
       }
@@ -240,7 +244,7 @@ export function runArchitectureCheck(rootDir) {
       const code = stripComments(fs.readFileSync(file.full, "utf8"));
       if (/\.(writeFileSync|writeFile|truncateSync|appendFileSync)\s*\(/.test(code)) {
         violations.push(
-          `[atomic-persistence] ${file.rel}: direct writeFileSync/writeFile/truncateSync/appendFileSync bypasses fs-atomic`,
+          `[atomic-persistence] ${file.rel}: direct writeFileSync/writeFile/truncateSync/appendFileSync bypasses fs-atomic -> Use helpers in packages/kernel/src/store/fs-atomic.ts.`,
         );
       }
     }
@@ -251,7 +255,7 @@ export function runArchitectureCheck(rootDir) {
     const code = stripComments(fs.readFileSync(file.full, "utf8"));
     if (/\bsqlite\.(transaction|db)\b|\bsqlite\s*\.\s*prepare\s*\(/.test(code)) {
       violations.push(
-        `[server-no-direct-sqlite] ${file.rel}: direct sqlite transaction/query belongs in packages/kernel/src/store/ or state/`,
+        `[server-no-direct-sqlite] ${file.rel}: direct sqlite transaction/query belongs in packages/kernel/src/store/ or state/ -> Move SQLite queries into store/ or state/ modules.`,
       );
     }
   }
