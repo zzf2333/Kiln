@@ -915,5 +915,60 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
 
     fireEvent.click(within(childDecisionCard).getByRole("button", { name: "查看子切片详情" }));
     expect(openSpy).toHaveBeenCalledWith("t-wait-c2");
+
+    // Even if parent status itself is "running" while a child is "waiting", header chip rolls up to "等你决定"
+    cleanup();
+    const runningParentDetail = makeDetail({
+      id: "t-split-wait-run",
+      title: "运行态父卡遇子卡待决",
+      status: "running",
+      stage: "verify",
+      parallelVerify: true,
+      costUsd: 0.1,
+    });
+    vi.stubGlobal("fetch", mockDetailFetch({ "t-split-wait-run": runningParentDetail }));
+    const storeRun = new KilnWebStore();
+    storeRun.getState().authMode = "local";
+    storeRun.getState().pendingDecisions = [{ ...childDecision, task_id: "t-wait-c2-run" }];
+    storeRun.getState().tasks = [
+      {
+        ...runningParentDetail.card,
+        parent_id: null,
+        status: "running",
+        stage: "verify",
+        round: 1,
+        active_run_id: "r-parent-1",
+        effective_priority: "P1",
+        depends_on: [],
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0.1,
+      },
+      {
+        ...makeDetail({ id: "t-wait-c2-run", parent: "t-split-wait-run", title: "待决子卡" }).card,
+        parent_id: "t-split-wait-run",
+        status: "waiting",
+        stage: "verify",
+        round: 1,
+        active_run_id: null,
+        effective_priority: "P1",
+        depends_on: [],
+        waiting_reason: "gate_scope_violation",
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0.2,
+      },
+    ];
+    await act(async () => {
+      storeRun.openTask("t-split-wait-run");
+    });
+    await waitFor(() => {
+      expect(storeRun.getState().taskDetails["t-split-wait-run"]).toBeTruthy();
+    });
+    const { container: runContainer } = render(
+      <StoreContext.Provider value={storeRun}>
+        <DetailView />
+      </StoreContext.Provider>,
+    );
+    const runHeadTitle = runContainer.querySelector(".d-title") as HTMLElement;
+    expect(within(runHeadTitle).getByText("等你决定").className).toContain("chip-ask");
   });
 });

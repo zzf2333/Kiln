@@ -371,6 +371,7 @@ describe("detail-implement-slices-ledger", () => {
       makeChild({
         id: "t-child-3",
         title: "汇流切片三：总集成测试",
+        stage: "verify",
         depends_on: ["t-child-1", "t-child-2"],
       }),
     ];
@@ -387,7 +388,7 @@ describe("detail-implement-slices-ledger", () => {
           openStageId={openStageId}
           activeItemByStage={{}}
           authMode="local"
-          ratesByTask={{ "t-child-1": 142 }}
+          ratesByTask={{ "t-child-1": 142, "t-child-2": 99, "t-child-3": 55 }}
           onOpenTask={onOpenTask}
           onToggleStage={(sid) => setOpenStageId((cur) => (cur === sid ? null : sid))}
           onToggleCollapseAll={() => setOpenStageId((cur) => (cur ? null : "implement"))}
@@ -412,6 +413,15 @@ describe("detail-implement-slices-ledger", () => {
     expect(screen.getByText("实时 142 tok/s")).toBeTruthy();
     expect(screen.getByText("等 W1 (t-child-1, t-child-2) 合入")).toBeTruthy();
     expect(screen.getAllByText("无前置依赖").length).toBe(2);
+
+    const waitingSliceRow = container.querySelector('.slice-row[data-slice-id="t-child-2"]')!;
+    expect(waitingSliceRow.textContent).not.toContain("99 tok/s");
+    const queuedSliceRow = container.querySelector('.slice-row[data-slice-id="t-child-3"]')!;
+    expect(queuedSliceRow.textContent).not.toContain("55 tok/s");
+    const queuedMiniStates = Array.from(queuedSliceRow.querySelectorAll(".slice-mini-step")).map(
+      (el) => el.getAttribute("data-state"),
+    );
+    expect(queuedMiniStates).toEqual(["todo", "todo", "todo", "todo"]);
 
     expect(screen.queryByRole("button", { name: "t-child-1" })).toBeNull();
     expect(screen.queryByRole("button", { name: "t-child-2" })).toBeNull();

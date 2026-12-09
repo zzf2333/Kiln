@@ -44,7 +44,7 @@ function waveStatusLabel(status: StationCls, waveNumber: number): string {
 
 function resolveMiniStepState(item: StageLedgerSubtaskSliceItem, stepNum: number): MiniStepState {
   if (item.task.status === "done") return "done";
-  if (item.miniStepIndex === 0) return "todo";
+  if (item.cls === "todo" || item.miniStepIndex === 0) return "todo";
   if (stepNum < item.miniStepIndex) return "done";
   if (stepNum === item.miniStepIndex) {
     if (item.cls === "blocked") return "blocked";
@@ -100,6 +100,7 @@ export function DetailStageSubtaskSlices({
 
   const totalLiveRate = Math.round(
     allItems.reduce((sum, item) => {
+      if (item.task.status !== "running") return sum;
       const rate = ratesByTask?.[item.task.id];
       return sum + (typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : 0);
     }, 0),
@@ -226,7 +227,7 @@ export function DetailStageSubtaskSlices({
                   const isBlocked = item.cls === "blocked";
                   const executorText = formatExecutorLabel(item);
                   const depNote = formatSliceDependencyNote(item, itemById);
-                  const rawRate = ratesByTask?.[child.id];
+                  const rawRate = child.status === "running" ? ratesByTask?.[child.id] : undefined;
                   const liveRate =
                     typeof rawRate === "number" && Number.isFinite(rawRate) && rawRate > 0
                       ? Math.round(rawRate)

@@ -258,13 +258,27 @@ export function DetailView() {
   const { card, state: taskState, brief, pendingDecision } = detail;
   const spaceName = state.spaces[card.space]?.name ?? card.space;
   const effectiveHeaderStatus = (() => {
-    if (taskState.status !== "queued") return taskState.status;
-    if (parentRollup && parentRollup.task.status === "queued") {
+    if (taskState.status === "cancelled" || taskState.status === "done") {
+      return taskState.status;
+    }
+    if (parentRollup && parentRollup.task.status === taskState.status) {
       return parentRollup.effectiveStatus;
     }
     const activeChildren = childTasks.filter((c) => c.status !== "cancelled");
-    if (activeChildren.some((c) => c.status === "waiting")) return "waiting";
-    if (activeChildren.some((c) => c.status === "running")) return "running";
+    if (taskState.status === "waiting" || activeChildren.some((c) => c.status === "waiting")) {
+      return "waiting";
+    }
+    if (taskState.status === "running" || activeChildren.some((c) => c.status === "running")) {
+      return "running";
+    }
+    if (taskState.status === "external") return "external";
+    if (
+      taskState.status === "paused" ||
+      (activeChildren.some((c) => c.status === "paused") &&
+        activeChildren.every((c) => c.status === "done" || c.status === "paused"))
+    ) {
+      return "paused";
+    }
     return taskState.status;
   })();
   const statusChip = STATUS_CHIP[effectiveHeaderStatus];
