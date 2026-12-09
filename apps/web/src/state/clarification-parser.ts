@@ -349,9 +349,14 @@ export function formatSelectedOptionsReply(
       : typeof rawPicked === "string" && rawPicked.length > 0
         ? [rawPicked]
         : [];
-    if (pickedKeys.length === 0) continue;
-
     const note = (notes[q.number] ?? "").trim();
+    if (pickedKeys.length === 0 && !note) continue;
+
+    if (pickedKeys.length === 0) {
+      lines.push(`${q.number}. ${q.title}：补充说明：${note}`);
+      continue;
+    }
+
     const notePart = note ? `，补充：${note}` : "";
 
     const shortLabels = pickedKeys

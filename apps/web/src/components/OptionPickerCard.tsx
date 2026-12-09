@@ -92,7 +92,9 @@ export function OptionPickerCard({
   const currentQuestion = !isSummary ? questions[clampedStep] : undefined;
 
   const hasAnyRecommended = questions.some((q) => q.options.some((o) => o.recommended));
-  const selectedCount = questions.filter((q) => (selections[q.number]?.length ?? 0) > 0).length;
+  const answeredCount = questions.filter(
+    (q) => (selections[q.number]?.length ?? 0) > 0 || Boolean(notes[q.number]?.trim()),
+  ).length;
   const replyText = useMemo(
     () => formatSelectedOptionsReply(questions, selections, notes),
     [questions, selections, notes],
@@ -167,7 +169,7 @@ export function OptionPickerCard({
         return;
       }
 
-      if (e.key === "Enter" && isSummary && selectedCount > 0) {
+      if (e.key === "Enter" && isSummary && answeredCount > 0) {
         if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
         onSubmit(replyText);
@@ -193,7 +195,7 @@ export function OptionPickerCard({
     clampedStep,
     isSummary,
     currentQuestion,
-    selectedCount,
+    answeredCount,
     replyText,
     pickOption,
     onSubmit,
@@ -213,7 +215,7 @@ export function OptionPickerCard({
               {isSummary ? "汇总确认" : `第 ${clampedStep + 1} / ${totalSteps} 步`}
             </span>
             <span className="muted" style={{ fontSize: "11.5px" }}>
-              已选 {selectedCount}/{totalSteps}
+              已填 {answeredCount}/{totalSteps}
             </span>
           </div>
           <button
@@ -230,9 +232,10 @@ export function OptionPickerCard({
   }
 
   const pickedCurrent = currentQuestion ? (selections[currentQuestion.number] ?? []) : [];
-  const hasPickedCurrent = pickedCurrent.length > 0;
+  const hasNoteCurrent = currentQuestion ? Boolean(notes[currentQuestion.number]?.trim()) : false;
+  const hasAnsweredCurrent = pickedCurrent.length > 0 || hasNoteCurrent;
   const noteOpen = currentQuestion
-    ? Boolean(openNotes[currentQuestion.number]) || Boolean(notes[currentQuestion.number]?.trim())
+    ? Boolean(openNotes[currentQuestion.number]) || hasNoteCurrent
     : false;
 
   return (
@@ -247,6 +250,8 @@ export function OptionPickerCard({
             <div ref={stepperRef} className="opt-stepper" role="tablist" aria-label="向导步骤">
               {questions.map((q, idx) => {
                 const picked = selections[q.number] ?? [];
+                const hasNote = Boolean(notes[q.number]?.trim());
+                const isDone = picked.length > 0 || hasNote;
                 const isCurr = clampedStep === idx;
                 return (
                   <button
@@ -255,7 +260,7 @@ export function OptionPickerCard({
                     role="tab"
                     aria-selected={isCurr}
                     aria-current={isCurr ? "step" : undefined}
-                    className={`opt-step-pill ${isCurr ? "is-current" : ""} ${picked.length > 0 ? "is-done" : ""}`}
+                    className={`opt-step-pill ${isCurr ? "is-current" : ""} ${isDone ? "is-done" : ""}`}
                     onClick={() => setStep(idx)}
                     title={`${q.number}. ${q.title}`}
                   >
@@ -264,6 +269,8 @@ export function OptionPickerCard({
                     </span>
                     {picked.length > 0 ? (
                       <span className="opt-step-pick mono">✓ {picked.join(",")}</span>
+                    ) : hasNote ? (
+                      <span className="opt-step-pick mono">✓ 补充</span>
                     ) : null}
                   </button>
                 );
@@ -325,12 +332,16 @@ export function OptionPickerCard({
                     type="button"
                     className={`opt-note-toggle ${noteOpen ? "on" : ""}`}
                     disabled={disabled}
-                    onClick={() =>
+                    onClick={() => {
+                      const willOpen = !noteOpen;
                       setOpenNotes((prev) => ({
                         ...prev,
                         [currentQuestion.number]: !prev[currentQuestion.number],
-                      }))
-                    }
+                      }));
+                      if (willOpen) {
+                        requestAnimationFrame(() => noteInputRef.current?.focus());
+                      }
+                    }}
                   >
                     {noteOpen ? "收起补充" : "+ 补充说明"}
                   </button>
@@ -402,7 +413,7 @@ export function OptionPickerCard({
                   <div className="opt-summary-head-l">
                     <h4>汇总确认</h4>
                     <span className="opt-progress mono">
-                      {selectedCount} / {totalSteps} 已选
+                      {answeredCount} / {totalSteps} 已填
                     </span>
                   </div>
                   <span className="muted" style={{ fontSize: "11.5px" }}>
@@ -417,11 +428,12 @@ export function OptionPickerCard({
                       .map((k) => q.options.find((o) => o.key === k))
                       .filter((o): o is NonNullable<typeof o> => Boolean(o));
                     const noteText = (notes[q.number] ?? "").trim();
+                    const hasAnswer = pickedOpts.length > 0 || noteText.length > 0;
                     return (
                       <button
                         key={q.number}
                         type="button"
-                        className={`opt-summary-row ${pickedOpts.length > 0 ? "" : "is-missing"}`}
+                        className={`opt-summary-row ${hasAnswer ? "" : "is-missing"}`}
                         disabled={disabled}
                         onClick={() => setStep(idx)}
                       >
@@ -436,6 +448,10 @@ export function OptionPickerCard({
                                   <span>{pickedOpt.label}</span>
                                 </span>
                               ))
+                            ) : noteText ? (
+                              <span className="opt-summary-chip">
+                                <span>仅补充说明</span>
+                              </span>
                             ) : (
                               <span className="opt-summary-empty">未选择</span>
                             )}
@@ -444,9 +460,7 @@ export function OptionPickerCard({
                             <div className="opt-summary-note">补充：{noteText}</div>
                           ) : null}
                         </div>
-                        <span className="opt-summary-edit">
-                          {pickedOpts.length > 0 ? "修改" : "去选择"}
-                        </span>
+                        <span className="opt-summary-edit">{hasAnswer ? "修改" : "去选择"}</span>
                       </button>
                     );
                   })}
@@ -477,14 +491,14 @@ export function OptionPickerCard({
             {!isSummary ? (
               <button
                 type="button"
-                className={`btn btn-sm ${hasPickedCurrent ? "btn-light" : ""}`}
+                className={`btn btn-sm ${hasAnsweredCurrent ? "btn-light" : ""}`}
                 disabled={disabled}
                 onClick={() => setStep((cur) => Math.min(totalSteps, cur + 1))}
               >
                 <span>
                   {clampedStep === totalSteps - 1
                     ? "查看汇总"
-                    : hasPickedCurrent
+                    : hasAnsweredCurrent
                       ? "下一步"
                       : "跳过此题"}
                 </span>
@@ -508,7 +522,7 @@ export function OptionPickerCard({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={disabled || selectedCount === 0}
+                  disabled={disabled || answeredCount === 0}
                   onClick={() => {
                     onFill(replyText);
                     setCollapsed(true);
@@ -519,7 +533,7 @@ export function OptionPickerCard({
                 <button
                   type="button"
                   className="btn btn-sm btn-light"
-                  disabled={disabled || selectedCount === 0}
+                  disabled={disabled || answeredCount === 0}
                   onClick={() => onSubmit(replyText)}
                 >
                   <SendIcon />

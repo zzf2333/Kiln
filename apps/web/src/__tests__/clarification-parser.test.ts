@@ -192,4 +192,35 @@ describe("clarification-parser", () => {
       "1. 要补充保护哪些目录？：选 A、C（保留 Raycast 插件；其他自定义应用），补充：iTerm2",
     );
   });
+
+  it("preserves supplement notes even when no option is selected on a step", () => {
+    const sample = [
+      "1. 目标范围",
+      "A（推荐）：全量扫描",
+      "B：仅指定目录",
+      "",
+      "2. 存储方案",
+      "A：使用 JSON 文件",
+      "B：使用内存缓存",
+      "",
+      "3. 附加条件",
+      "A：跳过验证",
+      "B：保留验证",
+    ].join("\n");
+
+    const parsed = parseClarificationQuestions(sample);
+    expect(parsed).toHaveLength(3);
+
+    const mixed = formatSelectedOptionsReply(
+      parsed,
+      { "1": "A" },
+      { "2": "  改用本地 SQLite 存储  ", "3": "   " },
+    );
+    expect(mixed).toContain("1. 目标范围：选 A（全量扫描）");
+    expect(mixed).toContain("2. 存储方案：补充说明：改用本地 SQLite 存储");
+    expect(mixed).not.toContain("3. 附加条件");
+
+    const notesOnly = formatSelectedOptionsReply(parsed, {}, { "2": "仅说明第 2 题需求" });
+    expect(notesOnly).toBe("2. 存储方案：补充说明：仅说明第 2 题需求");
+  });
 });
