@@ -1,4 +1,4 @@
-import type { StageId } from "@kiln/protocol/web";
+import type { PricingConfig, StageId } from "@kiln/protocol/web";
 import type { BootstrapTask, TaskDetailResponse } from "../../api/types";
 import { stageMeta } from "../../state/format";
 import { computeStationStatus, extractLiveBurnSteps, type NormalizedRun } from "./detailHelpers";
@@ -29,9 +29,14 @@ export type {
   KineticReworkBus,
   KineticStageNode,
   KineticSubtaskItem,
+  KineticSubtaskMiniStep,
   KineticSubtaskWave,
   KineticSyncGate,
   StationCls,
+  SubtaskMetaTone,
+  SubtaskMiniStepKey,
+  SubtaskMiniStepState,
+  SubtaskWaveLinkState,
 } from "./kineticFlowTypes";
 
 const IDLE_AGENT_HINT: Record<StageId, string> = {
@@ -277,8 +282,10 @@ export function deriveKineticCircuitModel(params: {
   childTasks?: readonly BootstrapTask[];
   nowMs: number;
   taskRate: number;
+  ratesByTask?: Readonly<Record<string, number>>;
+  pricing?: PricingConfig | null;
 }): KineticCircuitModel {
-  const { normalizedRuns, detail, childTasks, nowMs, taskRate } = params;
+  const { normalizedRuns, detail, childTasks, nowMs, taskRate, ratesByTask, pricing } = params;
   const pipelineStages = params.pipelineStages.filter((s) => s !== "advise" && s !== "triage");
   const nodes: Record<string, KineticStageNode> = {};
 
@@ -319,7 +326,7 @@ export function deriveKineticCircuitModel(params: {
 
   const implementSubmodule: KineticImplementSubmodule | null =
     pipelineStages.includes("implement") && childTasks && childTasks.length > 0
-      ? deriveImplementSubmodule(childTasks, detail)
+      ? deriveImplementSubmodule(childTasks, detail, { ratesByTask, pricing })
       : null;
 
   const hasLiveOwnImplementRun = normalizedRuns.some(
@@ -533,6 +540,9 @@ export function deriveKineticCircuitModel(params: {
     spotlightNodeIds.push({ id: "advise", tone: "amber" });
   }
 
+  const ownRate = Number.isFinite(taskRate) && taskRate > 0 ? taskRate : 0;
+  const effectiveRate = ownRate + (implementSubmodule?.childTotalRate ?? 0);
+
   const narrative = deriveKineticNarratives({
     pipelineStages,
     nodes,
@@ -542,23 +552,23 @@ export function deriveKineticCircuitModel(params: {
     normalizedRuns,
     detail,
     isParallelVerify,
-    taskRate,
+    taskRate: effectiveRate,
   });
 
   const waveCount = implementSubmodule?.waves.length ?? 0;
   const stageTrack = (st: StageId) => {
     if (st === "implement") {
-      if (waveCount >= 4) return "minmax(620px, 4.4fr)";
-      if (waveCount === 3) return "minmax(500px, 3.6fr)";
-      if (waveCount === 2) return "minmax(370px, 2.75fr)";
-      if (waveCount === 1) return "minmax(236px, 1.8fr)";
+      if (waveCount >= 4) return "minmax(716px, 5.2fr)";
+      if (waveCount === 3) return "minmax(556px, 4.1fr)";
+      if (waveCount === 2) return "minmax(396px, 2.95fr)";
+      if (waveCount === 1) return "minmax(290px, 2.2fr)";
       return "minmax(150px, 1.18fr)";
     }
     if (st === "plan") return "minmax(142px, 1.12fr)";
     if (st === "deliver") return "minmax(122px, 0.96fr)";
     return "minmax(132px, 1.04fr)";
   };
-  const stageMinWidthPx = waveCount > 0 ? 1150 + 90 + Math.max(0, waveCount - 1) * 145 : 1150;
+  const stageMinWidthPx = waveCount > 0 ? 1150 + 130 + Math.max(0, waveCount - 1) * 165 : 1150;
   const colDefs = isParallelVerify
     ? [
         ...preForkStages.map(stageTrack),
@@ -591,6 +601,7 @@ export function deriveKineticCircuitModel(params: {
     reworkBus,
     conduits,
     spotlightNodeIds,
+    effectiveRate,
     ...narrative,
   };
 }

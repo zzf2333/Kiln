@@ -69,12 +69,30 @@ export interface KineticReworkBus {
   targetId: string | null;
 }
 
+export type SubtaskMiniStepKey = "implement" | "verify" | "check" | "merge";
+export type SubtaskMiniStepState = "done" | "live" | "blocked" | "todo" | "returned";
+export type SubtaskMetaTone = "default" | "live" | "blocked" | "done" | "waiting-dep" | "muted";
+export type SubtaskWaveLinkState = "idle" | "done" | "active" | "blocked";
+
+export interface KineticSubtaskMiniStep {
+  key: SubtaskMiniStepKey;
+  label: string;
+  state: SubtaskMiniStepState;
+}
+
 export interface KineticSubtaskItem {
   task: BootstrapTask;
   dependsOnIds: string[];
   waitingOnWaveNumbers: number[];
   cls: StationCls;
   stageLabel: string;
+  miniSteps: KineticSubtaskMiniStep[];
+  rateTokPerSec: number;
+  totalTokens: number;
+  costUsd: number;
+  metaText: string;
+  metaRight: string;
+  metaTone: SubtaskMetaTone;
 }
 
 export interface KineticSubtaskWave {
@@ -82,6 +100,11 @@ export interface KineticSubtaskWave {
   mode: "parallel" | "serial";
   status: StationCls;
   items: KineticSubtaskItem[];
+  dependsOnWaveNumbers: number[];
+  waitingOnWaveNumbers: number[];
+  modeLabel: string;
+  mechanismHint: string;
+  inboundLinkState: SubtaskWaveLinkState | null;
 }
 
 export interface KineticImplementSubmodule {
@@ -96,6 +119,8 @@ export interface KineticImplementSubmodule {
   runningItems: KineticSubtaskItem[];
   waitingItems: KineticSubtaskItem[];
   summaryText: string;
+  mergeProgressPct: number;
+  childTotalRate: number;
 }
 
 export interface KineticCircuitModel {
@@ -119,6 +144,7 @@ export interface KineticCircuitModel {
   headline: string;
   subline: string;
   headerStatText: string;
+  effectiveRate: number;
   isFlowActive: boolean;
   dockTicker: {
     badge: string;

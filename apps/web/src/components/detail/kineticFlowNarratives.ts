@@ -93,16 +93,17 @@ export function deriveKineticNarratives(params: {
     headline = waitingChild
       ? `裂变实施挂起 · 子卡「${waitingChild.task.id}」等待人工裁决 (${implementSubmodule.doneCount}/${implementSubmodule.totalCount})`
       : `裂变实施挂起 · 子卡等待人工裁决 (${implementSubmodule.doneCount}/${implementSubmodule.totalCount})`;
-    subline = `${implementSubmodule.modeBadge} · 点击对应子卡可跳转处理待决问题`;
+    subline = `${implementSubmodule.modeBadge} · 需你拍板放行后继续合入父树并解锁后续波次`;
     tickerBadge = "实施分片";
     tickerTone = "blocked";
     latestTickerText = waitingChild
-      ? `${waitingChild.task.id} ${waitingChild.task.title} · 等你决定`
+      ? `${waitingChild.task.id} ${waitingChild.task.title} · 需你拍板`
       : "子卡等待裁决";
   } else if (implementSubmodule && implementSubmodule.aggregateCls === "live") {
     const { activeWaveNumber, waves, runningItems, doneCount, totalCount, modeBadge } =
       implementSubmodule;
     const waveTag = `第 ${activeWaveNumber ?? 1}/${waves.length} 波`;
+    const activeWave = waves.find((w) => w.waveNumber === activeWaveNumber);
     if (runningItems.length > 1) {
       headline = `裂变并行实施中 · ${waveTag} ${runningItems.length} 张子卡并发推进 (${doneCount}/${totalCount} 完成)`;
     } else if (runningItems.length === 1) {
@@ -111,13 +112,15 @@ export function deriveKineticNarratives(params: {
     } else {
       headline = `裂变实施调度中 · ${modeBadge} (${doneCount}/${totalCount} 完成)`;
     }
-    subline = `${modeBadge} · 各波次子卡合入父工作树后自动唤醒「验真」总集成`;
+    subline =
+      activeWave?.mode === "parallel"
+        ? `${modeBadge} · W${activeWave.waveNumber} 多路独立 worktree 并行，合入父树后唤醒 G1 验真`
+        : `${modeBadge} · 各波次独立 worktree 接力合入父树，完成后唤醒 G1 验真`;
     tickerBadge = `实施 · W${activeWaveNumber ?? 1}`;
     tickerTone = "live";
-    const activeWave = waves.find((w) => w.waveNumber === activeWaveNumber);
     const focusChild = runningItems[0] ?? activeWave?.items.find((it) => it.cls !== "done");
     latestTickerText = focusChild
-      ? `${focusChild.task.id} ${focusChild.task.title} · ${focusChild.stageLabel}`
+      ? `${focusChild.task.id} ${focusChild.task.title} · ${focusChild.stageLabel}${focusChild.rateTokPerSec >= 1 ? ` (${Math.round(focusChild.rateTokPerSec)} tok/s)` : ""}`
       : `${doneCount}/${totalCount} 子卡推进中`;
   } else if (reworkBus.active && liveNode) {
     headline = `第 ${reworkBus.rounds} 轮打回修复 · 回流总线正在驱动「${liveNode.label}」`;
