@@ -15,6 +15,7 @@ export const BackendCapabilitiesSchema = z.object({
   nativeQuotaWindow: z.boolean().optional(),
   readOnlySandbox: z.boolean().optional(),
   warmSessionReuse: z.boolean().optional(),
+  headlessIsolation: z.boolean().optional(),
 });
 export type BackendCapabilities = z.infer<typeof BackendCapabilitiesSchema>;
 

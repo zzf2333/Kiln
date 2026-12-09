@@ -11,6 +11,8 @@ import {
 } from "./workflow-core.js";
 import { WorkflowBlueprintSchema, WorkflowNodeBindingSchema } from "./workflow.js";
 import {
+  BACKEND_ISOLATION_MODES,
+  BACKEND_ISOLATION_STATUSES,
   BUILTIN_ROSTER_ROLE_IDS,
   CORE_COGNITIVE_ROSTER_IDS,
   COST_SOURCES,
@@ -35,6 +37,8 @@ import {
   VERIFIER_CAPABILITIES,
   isReadOnlyRosterPermission,
   isWriteCapableRosterPermission,
+  type BackendIsolationMode,
+  type BackendIsolationStatus,
   type BuiltinRosterRoleId,
   type CostSource,
   type Priority,
@@ -53,6 +57,8 @@ import {
 } from "./constants.js";
 
 export {
+  BACKEND_ISOLATION_MODES,
+  BACKEND_ISOLATION_STATUSES,
   BUILTIN_ROSTER_ROLE_IDS,
   CORE_COGNITIVE_ROSTER_IDS,
   COST_SOURCES,
@@ -75,6 +81,8 @@ export {
   VERIFIER_CAPABILITIES,
   isReadOnlyRosterPermission,
   isWriteCapableRosterPermission,
+  type BackendIsolationMode,
+  type BackendIsolationStatus,
   type BuiltinRosterRoleId,
   type CostSource,
   type PricingSyncSource,
@@ -302,6 +310,8 @@ export const PROVIDER_OR_ROLE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
 export const ProviderAdapterKindSchema = z.enum(PROVIDER_ADAPTER_KINDS);
 export const ProviderUsageScopeSchema = z.enum(PROVIDER_USAGE_SCOPES);
+export const BackendIsolationModeSchema = z.enum(BACKEND_ISOLATION_MODES);
+export const BackendIsolationStatusSchema = z.enum(BACKEND_ISOLATION_STATUSES);
 
 export const ProviderUsageRuleSchema = z
   .object({
@@ -334,6 +344,7 @@ export const ProviderEntrySchema = z
     env: z.record(z.string().min(1), z.string()).default({}),
     custom_models: z.array(z.string().min(1)).default([]),
     billing_mode: z.enum(["api", "subscription"]).optional(),
+    isolation_mode: BackendIsolationModeSchema.optional(),
     usage_rule: ProviderUsageRuleSchema.optional(),
     quota: ProviderQuotaPolicySchema.optional(),
   })

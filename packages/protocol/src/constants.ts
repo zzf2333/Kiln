@@ -158,6 +158,17 @@ export type ProviderAdapterKind = (typeof PROVIDER_ADAPTER_KINDS)[number];
 export const PROVIDER_USAGE_SCOPES = ["per_turn", "per_message", "cumulative_thread"] as const;
 export type ProviderUsageScope = (typeof PROVIDER_USAGE_SCOPES)[number];
 
+export const BACKEND_ISOLATION_MODES = ["headless_clean", "inherit_host"] as const;
+export type BackendIsolationMode = (typeof BACKEND_ISOLATION_MODES)[number];
+
+export const BACKEND_ISOLATION_STATUSES = [
+  "enforced",
+  "partial",
+  "inherited",
+  "unsupported",
+] as const;
+export type BackendIsolationStatus = (typeof BACKEND_ISOLATION_STATUSES)[number];
+
 export const COST_SOURCES = [
   "custom",
   "local_agent",

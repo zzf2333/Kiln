@@ -1,6 +1,7 @@
 import type {
   AttachmentMimeType,
   BackendCapabilities,
+  BackendIsolationMode,
   ProviderNativeQuota,
   ReasoningEffort,
   RoleId,
@@ -72,6 +73,7 @@ export interface BackendRunSpec {
   };
   allowFullAccessFallback?: boolean;
   readOnly?: boolean;
+  isolationMode?: BackendIsolationMode;
   allowedWriteRoots?: string[];
   mcpServers?: McpStdioMountSpec[];
   attachments?: RunAttachmentInput[];

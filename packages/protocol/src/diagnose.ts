@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { StageIdSchema, TaskStatusSchema, TrackSchema } from "./card-events.js";
-import { RoleIdSchema } from "./config.js";
+import {
+  BackendIsolationModeSchema,
+  BackendIsolationStatusSchema,
+  RoleIdSchema,
+} from "./config.js";
 
 export const DIAGNOSE_ROOT_CAUSE_TAGS = ["回执格式错", "门禁失忆", "探针未明", "超时挂死"] as const;
 
@@ -79,6 +83,9 @@ export const RunDiagnoseEntrySchema = z.object({
   session_reused: z.boolean(),
   session_resume_mode: z.enum(["warm_memory", "disk_resume"]).nullable(),
   handoff_warm_mode: DiagnoseWarmModeSchema.nullable(),
+  isolation_mode: BackendIsolationModeSchema.nullable().optional(),
+  isolation_status: BackendIsolationStatusSchema.nullable().optional(),
+  first_turn_input_tokens: z.number().int().nonnegative().nullable().optional(),
   wall_ms: z.number().int().nonnegative(),
   llm_wait_ms: z.number().int().nonnegative(),
   tool_exec_ms: z.number().int().nonnegative(),

@@ -16,6 +16,7 @@ export const PI_RPC_CAPABILITIES: BackendCapabilities = {
   nativeQuotaWindow: false,
   readOnlySandbox: true,
   warmSessionReuse: true,
+  headlessIsolation: true,
 };
 
 export interface PiDiscoveredModel {

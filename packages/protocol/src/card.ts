@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { AutonomyModeSchema } from "./autonomy.js";
-import { RoleIdSchema } from "./config.js";
+import {
+  BackendIsolationModeSchema,
+  BackendIsolationStatusSchema,
+  RoleIdSchema,
+} from "./config.js";
 import {
   ADVISOR_ELIGIBLE_DECISION_CATEGORIES,
   ATTACHMENT_MIME_TYPES,
@@ -383,6 +387,8 @@ export const RunMetaSchema = z.object({
   session_reused: z.boolean().optional(),
   session_resume_mode: z.enum(["warm_memory", "disk_resume"]).optional(),
   session_continuity: z.enum(["persistent", "cold"]).optional(),
+  isolation_mode: BackendIsolationModeSchema.optional(),
+  isolation_status: BackendIsolationStatusSchema.optional(),
   step_label: z.string().min(1).optional(),
   custom_instructions: z.string().min(1).optional(),
   parent_run_id: z.string().min(1).optional(),

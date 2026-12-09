@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { type ProviderEntry, type RunEvent, type SessionRef } from "@kiln/protocol";
 import { buildPiPromptPayload } from "./attachment-input.js";
-import { buildPiSessionArgs } from "./pi-rpc-args.js";
+import { resolveEffectiveIsolationMode } from "./isolation.js";
+import { buildPiProbeArgs, buildPiSessionArgs } from "./pi-rpc-args.js";
 import {
   PI_RPC_CAPABILITIES,
   extractPiRawUsage,
@@ -9,7 +10,6 @@ import {
   mergePiModels,
   parsePiAvailableModels,
   readPiProviderBaseUrls,
-  stripConflictingPiFlags,
   type PiDiscoveredModel,
 } from "./pi-models.js";
 import type { ProviderHealthTracker } from "./provider-health.js";
@@ -172,10 +172,13 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       };
     }
 
-    const baseArgs = stripConflictingPiFlags(
-      this.provider.args.length > 0 ? this.provider.args : ["--mode", "rpc"],
-    );
-    const probeArgs = baseArgs.includes("--no-session") ? baseArgs : [...baseArgs, "--no-session"];
+    const isolationMode = resolveEffectiveIsolationMode({
+      providerMode: this.provider.isolation_mode,
+    });
+    const probeArgs = buildPiProbeArgs({
+      providerArgs: this.provider.args,
+      isolationMode,
+    });
 
     const proc = new StdioRpcProcess({
       command: binaryProbe.resolvedPath,
@@ -351,6 +354,10 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
   }
 
   private buildSessionArgs(runSpec: BackendRunSpec, isReadOnly: boolean): string[] {
+    const isolationMode = resolveEffectiveIsolationMode({
+      providerMode: this.provider.isolation_mode,
+      runSpecMode: runSpec.isolationMode,
+    });
     return buildPiSessionArgs({
       providerId: this.provider.id,
       providerArgs: this.provider.args,
@@ -358,6 +365,7 @@ export class PiRpcBackend implements ProviderTelemetryBackend {
       kilnHome: this.kilnHome,
       runSpec,
       isReadOnly,
+      isolationMode,
     });
   }
 

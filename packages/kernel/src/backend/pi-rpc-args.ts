@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { BackendIsolationMode } from "@kiln/protocol";
+import { resolveEffectiveIsolationMode } from "./isolation.js";
 import { stripConflictingPiFlags, type PiDiscoveredModel } from "./pi-models.js";
 import { SessionResumeUnavailableError, type BackendRunSpec } from "./types.js";
 
@@ -10,6 +12,12 @@ export interface BuildPiSessionArgsOptions {
   kilnHome?: string;
   runSpec: BackendRunSpec;
   isReadOnly: boolean;
+  isolationMode?: BackendIsolationMode;
+}
+
+export interface BuildPiProbeArgsOptions {
+  providerArgs: readonly string[];
+  isolationMode?: BackendIsolationMode;
 }
 
 function hasPiFlag(
@@ -33,8 +41,57 @@ function hasPiFlag(
   return false;
 }
 
+function appendPiHeadlessIsolationArgs(
+  args: string[],
+  providerArgs: readonly string[],
+  isolationMode: BackendIsolationMode,
+): void {
+  if (isolationMode !== "headless_clean") {
+    return;
+  }
+
+  // Isolate headless Pi subprocesses from host ~/.pi/agent/* and personal AGENTS.md unless explicitly configured.
+  if (
+    !hasPiFlag(providerArgs, ["--extension", "-e", "--no-extensions", "-ne"], ["--extension", "-e"])
+  ) {
+    args.push("--no-extensions");
+  }
+  if (!hasPiFlag(providerArgs, ["--skill", "--no-skills", "-ns"], ["--skill"])) {
+    args.push("--no-skills");
+  }
+  if (
+    !hasPiFlag(
+      providerArgs,
+      ["--prompt-template", "--no-prompt-templates", "-np"],
+      ["--prompt-template"],
+    )
+  ) {
+    args.push("--no-prompt-templates");
+  }
+  if (
+    !hasPiFlag(providerArgs, ["--theme", "--use-theme", "--no-themes"], ["--theme", "--use-theme"])
+  ) {
+    args.push("--no-themes");
+  }
+  if (!hasPiFlag(providerArgs, ["--no-context-files", "-nc"])) {
+    args.push("--no-context-files");
+  }
+}
+
+export function buildPiProbeArgs(options: BuildPiProbeArgsOptions): string[] {
+  const { providerArgs, isolationMode = "headless_clean" } = options;
+  const args = stripConflictingPiFlags(providerArgs.length > 0 ? providerArgs : ["--mode", "rpc"]);
+  appendPiHeadlessIsolationArgs(args, providerArgs, isolationMode);
+  if (!args.includes("--no-session")) {
+    args.push("--no-session");
+  }
+  return args;
+}
+
 export function buildPiSessionArgs(options: BuildPiSessionArgsOptions): string[] {
   const { providerId, providerArgs, discoveredModels, kilnHome, runSpec, isReadOnly } = options;
+  const isolationMode =
+    options.isolationMode ?? resolveEffectiveIsolationMode({ runSpecMode: runSpec.isolationMode });
   const args = stripConflictingPiFlags(providerArgs.length > 0 ? providerArgs : ["--mode", "rpc"]);
 
   const matched = discoveredModels?.find(
@@ -65,32 +122,7 @@ export function buildPiSessionArgs(options: BuildPiSessionArgsOptions): string[]
     args.push("--exclude-tools", "edit");
   }
 
-  // Isolate headless Pi subprocesses from host ~/.pi/agent/* and personal AGENTS.md unless explicitly configured.
-  if (
-    !hasPiFlag(providerArgs, ["--extension", "-e", "--no-extensions", "-ne"], ["--extension", "-e"])
-  ) {
-    args.push("--no-extensions");
-  }
-  if (!hasPiFlag(providerArgs, ["--skill", "--no-skills", "-ns"], ["--skill"])) {
-    args.push("--no-skills");
-  }
-  if (
-    !hasPiFlag(
-      providerArgs,
-      ["--prompt-template", "--no-prompt-templates", "-np"],
-      ["--prompt-template"],
-    )
-  ) {
-    args.push("--no-prompt-templates");
-  }
-  if (
-    !hasPiFlag(providerArgs, ["--theme", "--use-theme", "--no-themes"], ["--theme", "--use-theme"])
-  ) {
-    args.push("--no-themes");
-  }
-  if (!hasPiFlag(providerArgs, ["--no-context-files", "-nc"])) {
-    args.push("--no-context-files");
-  }
+  appendPiHeadlessIsolationArgs(args, providerArgs, isolationMode);
 
   const hasExplicitSessionFlag =
     providerArgs.includes("--session") ||

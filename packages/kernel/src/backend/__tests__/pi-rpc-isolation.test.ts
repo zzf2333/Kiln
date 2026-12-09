@@ -1,9 +1,15 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import type { ProviderEntry } from "@kiln/protocol";
+import type { BackendIsolationMode, ProviderEntry } from "@kiln/protocol";
 import { describe, expect, it } from "vitest";
-import { PiRpcBackend } from "../pi-rpc.js";
+import {
+  PI_RPC_CAPABILITIES,
+  PiRpcBackend,
+  resolveBackendIsolationOutcome,
+  resolveEffectiveIsolationMode,
+} from "../index.js";
+import { buildPiSessionArgs } from "../pi-rpc-args.js";
 import type { SpawnProcessFn } from "../stdio-rpc.js";
 import type { BackendRunSpec } from "../types.js";
 
@@ -15,7 +21,10 @@ const HEADLESS_ISOLATION_FLAGS = [
   "--no-context-files",
 ] as const;
 
-function createProvider(args: string[] = []): ProviderEntry {
+function createProvider(
+  args: string[] = [],
+  overrides: Partial<ProviderEntry> = {},
+): ProviderEntry {
   return {
     id: "pi",
     label: "Pi",
@@ -25,6 +34,7 @@ function createProvider(args: string[] = []): ProviderEntry {
     args,
     env: {},
     custom_models: [],
+    ...overrides,
   };
 }
 
@@ -71,13 +81,28 @@ function createRecordingSpawnFn() {
         buffer = buffer.slice(idx + 1);
         if (line.length > 0) {
           const req = JSON.parse(line) as { id?: string | number; type?: string };
+          const data =
+            req.type === "get_state"
+              ? { sessionId: "pi-sess-1" }
+              : req.type === "get_available_models"
+                ? {
+                    models: [
+                      {
+                        id: "claude-sonnet-4-6",
+                        provider: "anthropic",
+                        name: "Claude Sonnet 4.6",
+                        reasoning: true,
+                      },
+                    ],
+                  }
+                : {};
           stdout.write(
             `${JSON.stringify({
               id: req.id,
               type: "response",
               command: req.type,
               success: true,
-              data: req.type === "get_state" ? { sessionId: "pi-sess-1" } : {},
+              data,
             })}\n`,
           );
         }
@@ -104,10 +129,11 @@ function createRecordingSpawnFn() {
 async function startAndCaptureArgs(
   providerArgs: string[],
   runSpecOverrides: Partial<BackendRunSpec> = {},
+  providerOverrides: Partial<ProviderEntry> = {},
 ): Promise<string[]> {
   const { capturedArgs, spawnFn } = createRecordingSpawnFn();
   const backend = new PiRpcBackend({
-    provider: createProvider(providerArgs),
+    provider: createProvider(providerArgs, providerOverrides),
     spawnFn,
   });
 
@@ -119,6 +145,35 @@ async function startAndCaptureArgs(
 
   expect(capturedArgs).toHaveLength(1);
   return capturedArgs[0]!;
+}
+
+async function probeAndCaptureArgs(
+  providerArgs: string[] = [],
+  providerOverrides: Partial<ProviderEntry> = {},
+): Promise<{ args: string[]; available: boolean; modelsCount?: number }> {
+  const { capturedArgs, spawnFn } = createRecordingSpawnFn();
+  const backend = new PiRpcBackend({
+    provider: createProvider(providerArgs, {
+      command: process.execPath,
+      ...providerOverrides,
+    }),
+    spawnFn,
+    probeOptions: {
+      execFileFn: async () => ({ stdout: "pi 1.7.0", stderr: "" }),
+    },
+  });
+
+  try {
+    const snap = await backend.probeProvider();
+    expect(capturedArgs).toHaveLength(1);
+    return {
+      args: capturedArgs[0]!,
+      available: snap.available,
+      modelsCount: snap.modelsCount,
+    };
+  } finally {
+    await backend.dispose();
+  }
 }
 
 describe("PiRpcBackend headless isolation flags", () => {
@@ -240,5 +295,231 @@ describe("PiRpcBackend headless isolation flags", () => {
     expect(shortDisabledArgs).not.toContain("--no-prompt-templates");
     expect(shortDisabledArgs).toContain("--no-themes");
     expect(shortDisabledArgs).not.toContain("--no-context-files");
+  });
+
+  it("advertises headlessIsolation capability on PI_RPC_CAPABILITIES and PiRpcBackend.capabilities()", async () => {
+    expect(PI_RPC_CAPABILITIES.headlessIsolation).toBe(true);
+    const backend = new PiRpcBackend({ provider: createProvider() });
+    try {
+      const caps = await backend.capabilities("pi");
+      expect(caps.headlessIsolation).toBe(true);
+    } finally {
+      await backend.dispose();
+    }
+  });
+
+  it("omits the 5 headless isolation flags in inherit_host mode while enforcing provider.isolation_mode precedence", async () => {
+    // 1. runSpec.isolationMode = inherit_host (e.g. interactive chat) omits the 5 flags
+    const chatArgs = await startAndCaptureArgs([], {
+      role: "worker",
+      isolationMode: "inherit_host",
+    });
+    for (const flag of HEADLESS_ISOLATION_FLAGS) {
+      expect(chatArgs).not.toContain(flag);
+    }
+
+    // 2. provider.isolation_mode = inherit_host overrides runSpec.isolationMode = headless_clean
+    const providerInheritArgs = await startAndCaptureArgs(
+      [],
+      { role: "worker", isolationMode: "headless_clean" },
+      { isolation_mode: "inherit_host" },
+    );
+    for (const flag of HEADLESS_ISOLATION_FLAGS) {
+      expect(providerInheritArgs).not.toContain(flag);
+    }
+
+    // 3. provider.isolation_mode = headless_clean overrides runSpec.isolationMode = inherit_host
+    const providerCleanArgs = await startAndCaptureArgs(
+      [],
+      { role: "worker", isolationMode: "inherit_host" },
+      { isolation_mode: "headless_clean" },
+    );
+    expect(providerCleanArgs).toEqual(expect.arrayContaining([...HEADLESS_ISOLATION_FLAGS]));
+
+    // 4. Read-only & verifier security restrictions remain intact even in inherit_host mode
+    const reviewerInheritArgs = await startAndCaptureArgs(
+      [],
+      { role: "reviewer", isolationMode: "inherit_host" },
+      { isolation_mode: "inherit_host" },
+    );
+    expect(reviewerInheritArgs).toContain("--tools");
+    expect(reviewerInheritArgs[reviewerInheritArgs.indexOf("--tools") + 1]).toBe(
+      "read,grep,find,ls",
+    );
+    expect(reviewerInheritArgs).toContain("--no-mcp");
+    for (const flag of HEADLESS_ISOLATION_FLAGS) {
+      expect(reviewerInheritArgs).not.toContain(flag);
+    }
+
+    const verifierInheritArgs = await startAndCaptureArgs(
+      [],
+      { role: "verifier", isolationMode: "inherit_host" },
+      { isolation_mode: "inherit_host" },
+    );
+    expect(verifierInheritArgs).toContain("--exclude-tools");
+    expect(verifierInheritArgs[verifierInheritArgs.indexOf("--exclude-tools") + 1]).toBe("edit");
+    for (const flag of HEADLESS_ISOLATION_FLAGS) {
+      expect(verifierInheritArgs).not.toContain(flag);
+    }
+
+    // 5. Direct buildPiSessionArgs honors isolationMode option and defaults to headless_clean
+    const defaultDirectArgs = buildPiSessionArgs({
+      providerId: "pi",
+      providerArgs: [],
+      discoveredModels: null,
+      runSpec: createRunSpec(),
+      isReadOnly: false,
+    });
+    expect(defaultDirectArgs).toEqual(expect.arrayContaining([...HEADLESS_ISOLATION_FLAGS]));
+
+    const inheritDirectArgs = buildPiSessionArgs({
+      providerId: "pi",
+      providerArgs: [],
+      discoveredModels: null,
+      runSpec: createRunSpec(),
+      isReadOnly: false,
+      isolationMode: "inherit_host",
+    });
+    for (const flag of HEADLESS_ISOLATION_FLAGS) {
+      expect(inheritDirectArgs).not.toContain(flag);
+    }
+  });
+
+  it("injects headless isolation flags in probeProvider() by default, respects overrides, and omits them in inherit_host", async () => {
+    const defaultProbe = await probeAndCaptureArgs([]);
+    expect(defaultProbe.available).toBe(true);
+    expect(defaultProbe.modelsCount).toBe(1);
+    expect(defaultProbe.args).toEqual(
+      expect.arrayContaining(["--mode", "rpc", "--no-session", ...HEADLESS_ISOLATION_FLAGS]),
+    );
+
+    const overrideProbe = await probeAndCaptureArgs(["--mode", "rpc", "-e", "/tmp/ext.ts"], {
+      isolation_mode: "headless_clean",
+    });
+    expect(overrideProbe.available).toBe(true);
+    expect(overrideProbe.args).not.toContain("--no-extensions");
+    expect(overrideProbe.args).toContain("-e");
+    expect(overrideProbe.args).toEqual(
+      expect.arrayContaining([
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-session",
+      ]),
+    );
+
+    const inheritProbe = await probeAndCaptureArgs([], {
+      isolation_mode: "inherit_host",
+    });
+    expect(inheritProbe.available).toBe(true);
+    expect(inheritProbe.args).toEqual(expect.arrayContaining(["--mode", "rpc", "--no-session"]));
+    for (const flag of HEADLESS_ISOLATION_FLAGS) {
+      expect(inheritProbe.args).not.toContain(flag);
+    }
+  });
+});
+
+describe("shared backend isolation contract", () => {
+  it("resolves effective isolation mode with providerMode > runSpecMode > defaultMode > headless_clean precedence", () => {
+    expect(resolveEffectiveIsolationMode({})).toBe("headless_clean");
+    expect(resolveEffectiveIsolationMode({ defaultMode: "inherit_host" })).toBe("inherit_host");
+    expect(
+      resolveEffectiveIsolationMode({
+        runSpecMode: "inherit_host",
+        defaultMode: "headless_clean",
+      }),
+    ).toBe("inherit_host");
+    expect(
+      resolveEffectiveIsolationMode({
+        providerMode: "inherit_host",
+        runSpecMode: "headless_clean",
+        defaultMode: "headless_clean",
+      }),
+    ).toBe("inherit_host");
+    expect(
+      resolveEffectiveIsolationMode({
+        providerMode: "headless_clean",
+        runSpecMode: "inherit_host",
+        defaultMode: "inherit_host",
+      }),
+    ).toBe("headless_clean");
+  });
+
+  it("reports honest backend isolation outcomes for every adapter kind", () => {
+    const inheritMode: BackendIsolationMode = "inherit_host";
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "pi_rpc",
+        providerId: "pi",
+        mode: inheritMode,
+      }),
+    ).toMatchObject({ mode: "inherit_host", status: "inherited" });
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "acp",
+        providerId: "gemini",
+        mode: inheritMode,
+      }),
+    ).toMatchObject({ mode: "inherit_host", status: "inherited" });
+
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "pi_rpc",
+        providerId: "pi",
+        mode: "headless_clean",
+      }),
+    ).toMatchObject({ mode: "headless_clean", status: "enforced" });
+
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "codex_app_server",
+        providerId: "codex",
+        mode: "headless_clean",
+      }),
+    ).toMatchObject({ mode: "headless_clean", status: "enforced" });
+
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "claude_direct",
+        providerId: "claude",
+        mode: "headless_clean",
+      }),
+    ).toMatchObject({ mode: "headless_clean", status: "enforced" });
+
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "acp",
+        providerId: "agy",
+        mode: "headless_clean",
+        acpIsolationSupported: true,
+      }),
+    ).toMatchObject({ mode: "headless_clean", status: "enforced" });
+
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "acp",
+        providerId: "gemini",
+        mode: "headless_clean",
+        acpIsolationSupported: false,
+      }),
+    ).toMatchObject({ mode: "headless_clean", status: "unsupported" });
+
+    expect(
+      resolveBackendIsolationOutcome({
+        adapter: "acp",
+        providerId: "opencode",
+        mode: "headless_clean",
+      }),
+    ).toMatchObject({ mode: "headless_clean", status: "unsupported" });
+
+    const unknownOutcome = resolveBackendIsolationOutcome({
+      adapter: "custom_adapter",
+      providerId: "custom",
+      mode: "headless_clean",
+    });
+    expect(unknownOutcome.mode).toBe("headless_clean");
+    expect(unknownOutcome.status).toBe("unsupported");
+    expect(unknownOutcome.detail.length).toBeGreaterThan(0);
   });
 });
