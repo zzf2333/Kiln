@@ -4,13 +4,59 @@ import type {
   PricingConfig,
   StageId,
 } from "@kiln/protocol/web";
-import type { TaskDetailResponse, UsageTurnRow } from "../../api/types";
+import type { BootstrapTask, TaskDetailResponse, UsageTurnRow } from "../../api/types";
 import { fmtTime, stageMeta } from "../../state/format";
 import { computeTurnsCostUsd } from "../../state/pricing";
 import { isGatePassed, type NormalizedRun } from "./detailHelpers";
+import type { StationCls } from "./kineticFlowTypes";
 import type { ReceiptFinding } from "./receiptParser";
 
 export type StageLedgerTone = "done" | "live" | "blocked" | "returned" | "todo";
+
+export function agentDotKey(agent: string): "pi" | "agy" | "codex" | "kernel" {
+  const lower = agent.toLowerCase();
+  if (lower.includes("pi")) return "pi";
+  if (lower.includes("agy")) return "agy";
+  if (lower.includes("codex")) return "codex";
+  return "kernel";
+}
+
+export type SubtaskTopologyMode = "parallel" | "serial" | "mixed" | "single";
+
+export interface StageLedgerSubtaskSliceItem {
+  task: BootstrapTask;
+  cls: StationCls;
+  stageLabel: string;
+  dependsOnIds: string[];
+  waitingOnWaveNumbers: number[];
+  tokens: number;
+  costUsd: number;
+  agent: string;
+  model: string;
+  /** 0=排队未启动, 1=实施, 2=门禁, 3=审验, 4=合入 */
+  miniStepIndex: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface StageLedgerSubtaskWave {
+  waveNumber: number;
+  mode: "parallel" | "serial";
+  status: StationCls;
+  items: StageLedgerSubtaskSliceItem[];
+}
+
+export interface StageLedgerSubtaskSlices {
+  topologyMode: SubtaskTopologyMode;
+  modeBadge: string;
+  mechanismNote: string;
+  doneCount: number;
+  totalCount: number;
+  runningCount: number;
+  waitingCount: number;
+  activeWaveNumber: number | null;
+  totalTokens: number;
+  totalCostUsd: number;
+  waves: StageLedgerSubtaskWave[];
+}
 
 export interface AdvisorStageDetail {
   decisionKind: string;
@@ -98,6 +144,7 @@ export interface StageLedgerGroup {
   totalDurationText: string;
   totalTokensText: string;
   totalCostText: string;
+  subtaskSlices?: StageLedgerSubtaskSlices | null;
 }
 
 export interface StageLedgerModel {

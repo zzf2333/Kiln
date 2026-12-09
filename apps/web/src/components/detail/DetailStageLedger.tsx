@@ -12,6 +12,8 @@ export interface DetailStageLedgerProps {
   openStageId: StageId | null;
   activeItemByStage: Record<string, string>;
   authMode: "local" | "remote";
+  ratesByTask?: Record<string, number>;
+  onOpenTask?: (taskId: string) => void;
   onToggleStage: (stageId: StageId) => void;
   onToggleCollapseAll: () => void;
   onSelectItem: (stageId: StageId, itemId: string) => void;
@@ -36,6 +38,8 @@ export function DetailStageLedger({
   openStageId,
   activeItemByStage,
   authMode,
+  ratesByTask,
+  onOpenTask,
   onToggleStage,
   onToggleCollapseAll,
   onSelectItem,
@@ -47,6 +51,10 @@ export function DetailStageLedger({
   const [p2ExpandedId, setP2ExpandedId] = useState<string | null>(null);
   const [filesExpandedId, setFilesExpandedId] = useState<string | null>(null);
   const isRemote = authMode === "remote";
+  const totalSliceCount = model.groups.reduce(
+    (sum, g) => sum + (g.subtaskSlices?.totalCount ?? 0),
+    0,
+  );
 
   return (
     <section className="stage-ledger-section" aria-label="与顶部阶段 1:1 对齐的精密台账手风琴">
@@ -55,7 +63,10 @@ export function DetailStageLedger({
           <span className="stage-ledger-title">
             阶段执行台账（与上方 {model.groups.length} 阶段 1:1 对齐）
           </span>
-          <span className="ledger-sub mono">{runsCount} 轮执行按阶段归组 · 单步互斥展开</span>
+          <span className="ledger-sub mono">
+            {runsCount} 轮执行{totalSliceCount > 0 ? ` · ${totalSliceCount} 裂变切片` : ""}
+            按阶段归组 · 单步互斥展开
+          </span>
         </div>
         <button type="button" className="btn btn-sm" onClick={onToggleCollapseAll}>
           {openStageId ? "收起当前阶段" : "展开核心阶段"}
@@ -69,7 +80,10 @@ export function DetailStageLedger({
           const activeItem = group.items.find((it) => it.id === activeId) ?? group.latestItem;
           const tuiTarget =
             activeItem.tuiSupported && activeItem.sourceDirName ? activeItem : group.tuiItem;
-          const headTone = isOpen ? activeItem.tone : group.tone;
+          const headTone =
+            isOpen && !(group.subtaskSlices && activeItem.isSynthetic)
+              ? activeItem.tone
+              : group.tone;
 
           return (
             <article
@@ -145,6 +159,8 @@ export function DetailStageLedger({
                   authMode={authMode}
                   p2Expanded={p2ExpandedId === activeItem.id}
                   filesExpanded={filesExpandedId === activeItem.id}
+                  ratesByTask={ratesByTask}
+                  onOpenTask={onOpenTask}
                   onSelectItem={(itemId) => onSelectItem(group.stageId, itemId)}
                   onToggleP2={() =>
                     setP2ExpandedId((cur) => (cur === activeItem.id ? null : activeItem.id))
