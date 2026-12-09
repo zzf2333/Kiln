@@ -404,36 +404,44 @@ describe("detail-implement-slices-ledger", () => {
     const { container } = render(<Harness />);
     const implRow = container.querySelector('.stage-row[data-stage-id="implement"]')!;
     expect(implRow.getAttribute("data-open")).toBe("true");
-    expect(screen.getByLabelText("实施阶段裂变子任务切片控制台")).toBeTruthy();
+    expect(implRow.querySelector(".tele-strip")).toBeTruthy();
+    expect(implRow.querySelector(".goal-band")).toBeTruthy();
+    expect(implRow.textContent).toContain("主导 Agent / 模式");
+    expect(implRow.textContent).toContain("本轮目标");
     expect(implRow.textContent).not.toContain("内核步");
     expect(implRow.textContent).not.toContain("尚未进入该阶段");
-    expect(implRow.textContent).not.toContain("本轮目标");
-    expect(screen.getByText("并行 x2 并发")).toBeTruthy();
-    expect(screen.getByText("串联接力")).toBeTruthy();
+    expect(implRow.textContent).not.toContain("0 个改动文件");
+
+    const outputSection = screen.getByLabelText("实施切片产出");
+    expect(outputSection.getAttribute("data-subtask-slices-console")).toBe("true");
+    const waveSubheads = outputSection.querySelectorAll(".slice-wave-subhead");
+    expect(waveSubheads.length).toBe(1);
+    expect(waveSubheads[0]!.textContent).toContain("并行 x2 并发");
     expect(screen.getByText("实时 142 tok/s")).toBeTruthy();
     expect(screen.getByText("等 W1 (t-child-1, t-child-2) 合入")).toBeTruthy();
-    expect(screen.getAllByText("无前置依赖").length).toBe(2);
+    expect(screen.getAllByText("无前置依赖").length).toBe(1);
 
-    const waitingSliceRow = container.querySelector('.slice-row[data-slice-id="t-child-2"]')!;
+    const waitingSliceRow = container.querySelector('.slice-item[data-slice-id="t-child-2"]')!;
     expect(waitingSliceRow.textContent).not.toContain("99 tok/s");
-    const queuedSliceRow = container.querySelector('.slice-row[data-slice-id="t-child-3"]')!;
+    const queuedSliceRow = container.querySelector('.slice-item[data-slice-id="t-child-3"]')!;
     expect(queuedSliceRow.textContent).not.toContain("55 tok/s");
-    const queuedMiniStates = Array.from(queuedSliceRow.querySelectorAll(".slice-mini-step")).map(
-      (el) => el.getAttribute("data-state"),
-    );
-    expect(queuedMiniStates).toEqual(["todo", "todo", "todo", "todo"]);
 
     expect(screen.queryByRole("button", { name: "t-child-1" })).toBeNull();
     expect(screen.queryByRole("button", { name: "t-child-2" })).toBeNull();
 
     const viewBtn = screen.getByRole("button", { name: "查看子卡 t-child-1 详情" });
-    expect(viewBtn.textContent).toContain("查看切片详情");
+    expect(viewBtn.textContent).toContain("详情");
     fireEvent.click(viewBtn);
     expect(onOpenTask).toHaveBeenCalledWith("t-child-1");
 
     const decideBtn = screen.getByRole("button", { name: "处理子卡 t-child-2 裁决" });
-    expect(decideBtn.textContent).toContain("处理切片裁决");
+    expect(decideBtn.textContent).toContain("裁决");
     fireEvent.click(decideBtn);
+    expect(onOpenTask).toHaveBeenCalledWith("t-child-2");
+
+    const teleActionBtn = implRow.querySelector(".tele-tui-cell button") as HTMLButtonElement;
+    expect(teleActionBtn.textContent).toBe("处理待决切片");
+    fireEvent.click(teleActionBtn);
     expect(onOpenTask).toHaveBeenCalledWith("t-child-2");
 
     cleanup();
@@ -468,7 +476,7 @@ describe("detail-implement-slices-ledger", () => {
         onOpenCustomLightbox={NOOP}
       />,
     );
-    expect(screen.getByLabelText("实施阶段裂变子任务切片控制台")).toBeTruthy();
+    expect(screen.getByLabelText("实施切片产出")).toBeTruthy();
     expect(screen.getByLabelText("技术顾问救援裁决")).toBeTruthy();
   });
 

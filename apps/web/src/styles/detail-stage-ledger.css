@@ -789,378 +789,206 @@
     margin-top: 8px;
   }
 
-  /* 03 实施 · 裂变子任务切片控制台 */
-  .slice-console {
-    display: flex;
-    flex-direction: column;
-    background: var(--surface-active);
-  }
-  .slice-console:not(:last-child) {
-    border-bottom: 1px solid var(--line-2);
-  }
-
-  .slice-tele-strip {
-    display: grid;
-    grid-template-columns:
-      minmax(230px, 1.45fr)
-      minmax(175px, 1.05fr)
-      minmax(175px, 1fr)
-      minmax(200px, 1.25fr);
-    border-bottom: 1px solid var(--line);
-    background: var(--surface-well);
-  }
-  .slice-tele-cell {
-    padding: 11px 16px;
-    border-right: 1px solid var(--line);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
-  .slice-tele-cell:last-child {
-    border-right: 0;
-  }
-  .slice-tele-note {
-    margin: 0;
-    font-size: 11px;
-    color: var(--t2);
-    line-height: 1.45;
-  }
-  .slice-topo-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 7px;
-    border-radius: 5px;
-    font-size: 11px;
-    font-weight: 600;
-    background: var(--acc-soft);
-    border: 1px solid var(--acc-line);
-    color: var(--acc-2);
-    white-space: nowrap;
-  }
-  .slice-topo-pill[data-mode="parallel"] {
-    background: var(--ok-soft);
-    border-color: var(--ok-line);
-    color: var(--ok-fg);
-  }
-  .slice-topo-pill[data-mode="mixed"] {
-    background: var(--ask-soft);
-    border-color: var(--ask-line);
-    color: var(--ask-fg);
-  }
-  .slice-topo-pill[data-mode="single"] {
-    background: var(--panel);
-    border-color: var(--line-2);
-    color: var(--t2);
-  }
-  .slice-progress-val {
-    font-variant-numeric: tabular-nums;
-  }
-  .slice-progress-track {
-    flex: 1;
-    min-width: 44px;
-    max-width: 88px;
-    height: 5px;
-    border-radius: 999px;
-    background: var(--bar-track);
-    overflow: hidden;
-  }
-  .slice-progress-fill {
-    display: block;
-    height: 100%;
-    border-radius: 999px;
-    background: var(--acc);
-    transition: width 0.2s var(--ease);
-  }
-  .slice-progress-fill[data-tone="done"] {
-    background: var(--ok);
-  }
-  .slice-progress-fill[data-tone="blocked"] {
-    background: var(--ask);
-  }
-  .slice-metric-sep {
-    color: var(--t3);
-  }
+  /* 03 实施 · 实施切片产出块（复用原生 band-section 节奏） */
   .slice-live-rate {
     color: var(--acc-2);
     font-weight: 600;
   }
-
-  .slice-waves-list {
-    display: flex;
-    flex-direction: column;
-  }
-  .slice-wave-group {
-    border-bottom: 1px solid var(--line);
-  }
-  .slice-wave-group:last-child {
-    border-bottom: 0;
-  }
-  .slice-wave-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 7px 16px;
-    background: var(--sunken);
-    border-bottom: 1px solid var(--line);
-  }
-  .slice-wave-head-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .slice-wave-tag {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1px 7px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 700;
-    background: var(--panel-2);
-    border: 1px solid var(--line-2);
-    color: var(--t1);
-  }
-  .slice-wave-group[data-wave-status="live"] .slice-wave-tag {
-    background: var(--acc-soft);
-    border-color: var(--acc-line);
-    color: var(--acc-2);
-  }
-  .slice-wave-group[data-wave-status="done"] .slice-wave-tag {
-    background: var(--ok-soft);
-    border-color: var(--ok-line);
-    color: var(--ok-fg);
-  }
-  .slice-wave-group[data-wave-status="blocked"] .slice-wave-tag,
-  .slice-wave-group[data-wave-status="paused-manual"] .slice-wave-tag {
+  .slice-action-btn.is-ask,
+  .tui-ghost-btn.is-ask {
     background: var(--ask-soft);
     border-color: var(--ask-line);
     color: var(--ask-fg);
+    font-weight: 600;
   }
-  .slice-wave-group[data-wave-status="returned"] .slice-wave-tag {
-    background: var(--bad-soft);
-    border-color: var(--bad-line);
-    color: var(--bad-fg);
+  .slice-action-btn.is-ask:hover:not(:disabled),
+  .tui-ghost-btn.is-ask:hover:not(:disabled) {
+    background-color: var(--ask);
+    border-color: var(--ask);
+    color: var(--acc-ink);
   }
-  .slice-wave-mode {
+
+  .slice-list {
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    overflow: hidden;
+  }
+  .slice-wave-block:not(:first-child) {
+    border-top: 1px solid var(--line);
+  }
+  .slice-wave-subhead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    background: var(--sunken);
+    border-bottom: 1px solid var(--line);
     font-size: 11px;
+    color: var(--t2);
+  }
+  .slice-wave-subtag {
+    font-weight: 700;
+    color: var(--t1);
+  }
+  .slice-wave-subhead[data-wave-status="live"] .slice-wave-subtag {
+    color: var(--acc-2);
+  }
+  .slice-wave-subhead[data-wave-status="done"] .slice-wave-subtag {
+    color: var(--ok-fg);
+  }
+  .slice-wave-subhead[data-wave-status="blocked"] .slice-wave-subtag {
+    color: var(--ask-fg);
+  }
+  .slice-wave-submode {
     font-weight: 600;
     color: var(--t2);
   }
-  .slice-wave-count {
-    font-size: 11px;
+  .slice-wave-subcount {
+    margin-left: auto;
     color: var(--t3);
     font-variant-numeric: tabular-nums;
   }
 
-  .slice-wave-rows {
-    display: flex;
-    flex-direction: column;
-  }
-  .slice-row {
+  .slice-item {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(170px, auto) auto;
+    grid-template-columns: 38px minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 14px;
-    padding: 11px 16px;
+    gap: 12px;
+    padding: 9px 12px;
     border-top: 1px solid var(--line);
-    background: var(--surface-active);
+    background: var(--panel);
     transition: background-color 0.14s var(--ease);
   }
-  .slice-row:first-child {
+  .slice-wave-block > .slice-item:first-child {
     border-top: 0;
   }
-  .slice-row:hover {
+  .slice-item:hover {
     background: var(--panel-2);
   }
-  .slice-row[data-slice-status="live"] {
+  .slice-item[data-slice-status="live"] {
     box-shadow: inset 2px 0 0 var(--acc);
   }
-  .slice-row[data-slice-status="blocked"] {
+  .slice-item[data-slice-status="blocked"] {
     box-shadow: inset 2px 0 0 var(--ask);
     background: var(--ask-soft);
   }
-  .slice-row[data-slice-status="done"] {
-    box-shadow: inset 2px 0 0 var(--ok);
-  }
-  .slice-row[data-slice-status="returned"] {
+  .slice-item[data-slice-status="returned"] {
     box-shadow: inset 2px 0 0 var(--bad);
   }
 
-  .slice-main {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    min-width: 0;
-  }
-  .slice-head-line {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-  .slice-status-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--t3);
-    flex-shrink: 0;
-  }
-  .slice-status-dot[data-status="done"] {
-    background: var(--ok);
-  }
-  .slice-status-dot[data-status="live"] {
-    background: var(--acc);
-  }
-  .slice-status-dot[data-status="blocked"],
-  .slice-status-dot[data-status="paused-manual"] {
-    background: var(--ask);
-  }
-  .slice-status-dot[data-status="returned"] {
-    background: var(--bad);
-  }
-  .slice-id {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--t2);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .slice-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--t1);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .slice-desc {
-    margin: 0;
-    font-size: 11.5px;
-    color: var(--t2);
-    line-height: 1.45;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .slice-meta-line {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .slice-mini-steps {
+  .slice-wave-num {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    flex-wrap: wrap;
-  }
-  .slice-mini-step-wrap {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-  }
-  .slice-mini-sep {
-    font-size: 10px;
-    color: var(--t3);
-    user-select: none;
-  }
-  .slice-mini-step {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-size: 10.5px;
-    font-weight: 500;
+    justify-content: center;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
     border: 1px solid var(--line);
     background: var(--sunken);
+    font-size: 10.5px;
+    font-weight: 700;
     color: var(--t3);
     white-space: nowrap;
   }
-  .slice-mini-step[data-state="done"] {
-    background: var(--ok-soft);
-    border-color: var(--ok-line);
-    color: var(--ok-fg);
-  }
-  .slice-mini-step[data-state="active"] {
+  .slice-wave-num[data-status="live"] {
     background: var(--acc-soft);
     border-color: var(--acc-line);
     color: var(--acc-2);
-    font-weight: 600;
   }
-  .slice-mini-step[data-state="blocked"],
-  .slice-mini-step[data-state="paused"] {
+  .slice-wave-num[data-status="blocked"],
+  .slice-wave-num[data-status="paused-manual"] {
     background: var(--ask-soft);
     border-color: var(--ask-line);
     color: var(--ask-fg);
-    font-weight: 600;
   }
-  .slice-mini-step[data-state="returned"] {
+  .slice-wave-num[data-status="returned"] {
     background: var(--bad-soft);
     border-color: var(--bad-line);
     color: var(--bad-fg);
-    font-weight: 600;
   }
-  .slice-dep-note {
-    font-size: 11px;
-    color: var(--t3);
+
+  .slice-item-main {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .slice-item-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--t1);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 360px;
   }
-
-  .slice-usage {
+  .slice-item-sub {
     display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 3px;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
     font-size: 11px;
     color: var(--t2);
+  }
+  .slice-id {
+    color: var(--t2);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+  .slice-sep {
+    color: var(--t3);
+    flex-shrink: 0;
+  }
+  .slice-dep {
+    color: var(--t3);
+    flex-shrink: 0;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .slice-summary {
+    min-width: 0;
+    color: var(--t2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .slice-item-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    font-size: 11px;
+    color: var(--t2);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .slice-executor {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    max-width: 220px;
+    max-width: 200px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .slice-metrics-line {
+  .slice-cost-line {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    white-space: nowrap;
+    gap: 5px;
   }
-  .slice-metrics-line b {
+  .slice-cost-line b {
     color: var(--t1);
     font-weight: 600;
   }
 
-  .slice-actions {
+  .slice-item-end {
     display: inline-flex;
     align-items: center;
+    gap: 8px;
     flex-shrink: 0;
-  }
-  .slice-action-btn.is-ask {
-    background: var(--ask-soft);
-    border-color: var(--ask-line);
-    color: var(--ask-fg);
-    font-weight: 600;
-  }
-  .slice-action-btn.is-ask:hover:not(:disabled) {
-    background-color: var(--ask);
-    border-color: var(--ask);
-    color: var(--acc-ink);
   }
 
   /* 父卡顶部告警带 · 待决子切片直达裁决 */
@@ -1255,8 +1083,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .slice-progress-fill,
-    .slice-row {
+    .slice-item {
       transition: none;
     }
   }
@@ -1269,25 +1096,17 @@
       grid-column: 1 / -1;
       order: 3;
     }
-    .tele-strip,
-    .slice-tele-strip {
+    .tele-strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .slice-tele-cell:nth-child(2n) {
-      border-right: 0;
+    .slice-item {
+      grid-template-columns: 38px minmax(0, 1fr) auto;
     }
-    .slice-tele-cell:nth-child(n + 3) {
-      border-top: 1px solid var(--line);
-    }
-    .slice-row {
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
-    .slice-usage {
-      grid-column: 1 / -1;
-      align-items: flex-start;
+    .slice-item-meta {
+      grid-column: 2 / -1;
       flex-direction: row;
-      flex-wrap: wrap;
-      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
       order: 3;
     }
     .tele-tui-cell {
@@ -1314,14 +1133,12 @@
       display: none;
     }
     .tele-strip,
-    .slice-tele-strip,
     .split-cols,
     .gate-grid,
     .stage-ledger .accept-thumb-grid {
       grid-template-columns: 1fr;
     }
     .tele-cell,
-    .slice-tele-cell,
     .gate-cell,
     .split-col:first-child,
     .split-col:last-child {
@@ -1329,19 +1146,24 @@
       padding-left: 14px;
       padding-right: 14px;
     }
-    .slice-tele-cell {
-      border-top: 1px solid var(--line);
+    .slice-item {
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding: 8px 12px;
+      gap: 6px 10px;
     }
-    .slice-tele-cell:first-child {
-      border-top: 0;
+    .slice-wave-num {
+      justify-self: start;
     }
-    .slice-row {
-      grid-template-columns: 1fr;
-      padding: 10px 14px;
-      gap: 8px;
+    .slice-item-main {
+      grid-column: 1 / -1;
     }
-    .slice-actions {
-      justify-content: flex-start;
+    .slice-item-end {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+    .slice-summary {
+      display: none;
     }
     .child-decision-banner {
       padding: 8px 12px;
