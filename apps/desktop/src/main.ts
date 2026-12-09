@@ -27,6 +27,7 @@ import {
   destroyMainWindow,
   hasMainWindow,
   openOrFocusMainWindow,
+  reloadMainWindow,
   resolveAppIconPath,
 } from "./window-manager.js";
 
@@ -164,6 +165,12 @@ class KilnDesktopApp implements TrayCoordinator {
     void this.ensureKilndAndOpen(route).finally(() => {
       this.isOpeningWindow = false;
     });
+  }
+
+  reloadWorkbench(ignoreCache = false): void {
+    if (!reloadMainWindow(ignoreCache)) {
+      this.openWorkbench(null);
+    }
   }
 
   async quitApp(stopDaemon: boolean): Promise<void> {

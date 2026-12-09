@@ -150,6 +150,18 @@ export function openOrFocusMainWindow(
   });
 }
 
+export function reloadMainWindow(ignoreCache = false): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return false;
+  }
+  if (ignoreCache) {
+    mainWindow.webContents.reloadIgnoringCache();
+  } else {
+    mainWindow.webContents.reload();
+  }
+  return true;
+}
+
 export function destroyMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.destroy();

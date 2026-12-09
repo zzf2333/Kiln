@@ -33,6 +33,7 @@ export interface TrayCoordinator {
   finishStartKilnd(error: string | null): void;
   requestShutdown(): void;
   openWorkbench(route?: WorkbenchRoute | null): void;
+  reloadWorkbench(ignoreCache?: boolean): void;
   quitApp(stopDaemon: boolean): Promise<void>;
 }
 
@@ -139,6 +140,10 @@ export class DesktopTrayController {
         label: "打开工作台",
         accelerator: "CommandOrControl+Shift+K",
         click: () => this.coordinator.openWorkbench(null),
+      },
+      {
+        label: "刷新工作台页面",
+        click: () => this.coordinator.reloadWorkbench(true),
       },
       {
         label: "新建需求",
@@ -275,13 +280,11 @@ export class DesktopTrayController {
   }
 }
 
-export function setupMacApplicationMenu(
+export function buildMacApplicationMenuTemplate(
   kilndUrl: NormalizedKilndUrl,
   coordinator: TrayCoordinator,
-): void {
-  if (process.platform !== "darwin") return;
-
-  const template: MenuItemConstructorOptions[] = [
+): MenuItemConstructorOptions[] {
+  return [
     {
       label: "Kiln",
       submenu: [
@@ -348,6 +351,9 @@ export function setupMacApplicationMenu(
           click: () => coordinator.openWorkbench("usage"),
         },
         { type: "separator" },
+        { role: "reload", label: "刷新工作台" },
+        { role: "forceReload", label: "强制刷新（忽略缓存）" },
+        { type: "separator" },
         {
           label: "在默认浏览器打开",
           click: () => {
@@ -386,8 +392,16 @@ export function setupMacApplicationMenu(
       ],
     },
   ];
+}
 
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+export function setupMacApplicationMenu(
+  kilndUrl: NormalizedKilndUrl,
+  coordinator: TrayCoordinator,
+): void {
+  if (process.platform !== "darwin") return;
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(buildMacApplicationMenuTemplate(kilndUrl, coordinator)),
+  );
 }
 
 export { destroyMainWindow };
