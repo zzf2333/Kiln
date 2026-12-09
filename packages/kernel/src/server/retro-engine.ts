@@ -25,6 +25,7 @@ import { resolveRosterStageAssignment } from "../scheduler/role-resolver.js";
 import { upsertImprovementProposals, type CandidateProposalInput } from "./improvements.js";
 import { computeUsageSnapshot, readOptionalText } from "./pending-decisions.js";
 import { parseRetroJsonBlock, renderRetroMarkdown } from "./retro-format.js";
+import { resolveServerRunIsolation } from "./run-dispatch-policy.js";
 
 /** Deterministic 0-Token post-task retro extraction across runs, gates, accepts & usage. */
 export function extractDeterministicTaskRetro(store: KilnStore, taskId: string): TaskRetroReport {
@@ -371,6 +372,12 @@ export async function runAiTaskRetro(input: {
   ].join("\n");
 
   const cwd = store.paths.taskDir(taskId);
+  const retroIsolation = resolveServerRunIsolation({
+    store,
+    backend,
+    agent: effectiveAssignment.agent,
+    defaultMode: "headless_clean",
+  });
   const sessionRef = await backend.start({
     runId: retroRunId,
     taskId,
@@ -385,6 +392,7 @@ export async function runAiTaskRetro(input: {
     freshContext: true,
     allowFullAccessFallback: effectiveAssignment.allowFullAccessFallback,
     readOnly: true,
+    isolationMode: retroIsolation.mode,
   });
 
   const messages: string[] = [];

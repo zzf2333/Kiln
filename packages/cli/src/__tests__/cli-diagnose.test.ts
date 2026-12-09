@@ -171,4 +171,99 @@ describe("kiln diagnose CLI", () => {
     const badSegment = await runCli(["diagnose", "../escape", "--kiln-home", kilnHome]);
     expect(badSegment.exitCode).toBe(2);
   });
+
+  it("renders isolation status and turn1_in telemetry while keeping legacy runs clean", async () => {
+    const kilnHome = makeTempDir();
+    seedTask(kilnHome, "t-iso");
+    const paths = new KilnPaths(kilnHome);
+
+    // Legacy 001-implement (no isolation_mode in RUN.yaml) keeps output free of isolation= but prints turn1_in=1.0K
+    const legacyHuman = await runCli(["diagnose", "t-iso", "--kiln-home", kilnHome]);
+    expect(legacyHuman.exitCode).toBe(0);
+    expect(legacyHuman.stdout).toContain("turn1_in=1.0K");
+    expect(legacyHuman.stdout).not.toContain("isolation=");
+
+    // Add isolated enforced run + unsupported ACP run (no usage events)
+    fs.mkdirSync(paths.runDir("t-iso", "002-review"), { recursive: true });
+    fs.writeFileSync(
+      paths.runYaml("t-iso", "002-review"),
+      [
+        "schema_version: 1",
+        "run_id: run-t-iso-2",
+        "task_id: t-iso",
+        "stage: review",
+        "round: 1",
+        "role: reviewer",
+        "contract_version: 1",
+        "backend_id: composite",
+        "agent: pi",
+        "model: gpt-5",
+        "session_ref: { backendId: composite, sessionId: pi:2 }",
+        "isolation_mode: headless_clean",
+        "isolation_status: enforced",
+        "started_at: 2026-12-08T00:01:00.000Z",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      paths.runEventsNdjson("t-iso", "002-review"),
+      [
+        JSON.stringify({
+          kind: "usage",
+          at: "2026-12-08T00:01:10.000Z",
+          turnId: "r1",
+          agent: "pi",
+          model: "gpt-5",
+          inputTokens: 24_500,
+          cachedInputTokens: 4_500,
+          outputTokens: 200,
+        }),
+        JSON.stringify({ kind: "exit", at: "2026-12-08T00:01:20.000Z", reason: "completed" }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    fs.mkdirSync(paths.runDir("t-iso", "003-accept"), { recursive: true });
+    fs.writeFileSync(
+      paths.runYaml("t-iso", "003-accept"),
+      [
+        "schema_version: 1",
+        "run_id: run-t-iso-3",
+        "task_id: t-iso",
+        "stage: accept",
+        "round: 1",
+        "role: verifier",
+        "contract_version: 1",
+        "backend_id: composite",
+        "agent: gemini",
+        "model: gemini-2.5-pro",
+        "session_ref: { backendId: composite, sessionId: gemini:3 }",
+        "isolation_mode: headless_clean",
+        "isolation_status: unsupported",
+        "started_at: 2026-12-08T00:01:30.000Z",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      paths.runEventsNdjson("t-iso", "003-accept"),
+      `${JSON.stringify({ kind: "exit", at: "2026-12-08T00:01:40.000Z", reason: "completed" })}\n`,
+      "utf8",
+    );
+
+    const humanRes = await runCli(["diagnose", "t-iso", "--kiln-home", kilnHome]);
+    expect(humanRes.exitCode).toBe(0);
+    const lines = humanRes.stdout.split("\n");
+    const run1Line = lines.find((l) => l.includes("001-implement")) ?? "";
+    const run2Line = lines.find((l) => l.includes("002-review")) ?? "";
+    const run3Line = lines.find((l) => l.includes("003-accept")) ?? "";
+
+    expect(run1Line).not.toContain("isolation=");
+    expect(run1Line).toContain("turn1_in=1.0K");
+    expect(run2Line).toContain("isolation=headless_clean(enforced)");
+    expect(run2Line).toContain("turn1_in=24.5K");
+    expect(run3Line).toContain("isolation=headless_clean(unsupported)");
+    expect(run3Line).not.toContain("turn1_in=");
+  });
 });

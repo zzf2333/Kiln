@@ -73,9 +73,23 @@ import {
   readOptionalText,
 } from "./pending-decisions.js";
 import type { LiveRateTracker } from "./rate-tracker.js";
+import {
+  buildKilnMcpMount,
+  isCompiledKilnBinary,
+  resolveMcpServerCommand,
+  resolveServerRunIsolation,
+  type CompiledBinaryDetectInput,
+  type McpCommandSpec,
+} from "./run-dispatch-policy.js";
 import type { SseHub } from "./sse.js";
 
-export { normalizeResearchMarkdown };
+export {
+  isCompiledKilnBinary,
+  normalizeResearchMarkdown,
+  resolveMcpServerCommand,
+  type CompiledBinaryDetectInput,
+  type McpCommandSpec,
+};
 
 const DEFAULT_BACKEND_QUERY_TIMEOUT_MS = 5_000;
 const DEFAULT_BACKEND_REFRESH_TIMEOUT_MS = 15_000;
@@ -642,122 +656,6 @@ export async function snapshotBackends(
   );
 
   return { agents, backends, providerUsage };
-}
-
-export interface McpCommandSpec {
-  command: string;
-  args: string[];
-  env?: Record<string, string>;
-}
-
-export interface CompiledBinaryDetectInput {
-  isBun?: boolean;
-  argv1?: string;
-  moduleUrl?: string;
-  bunMain?: string;
-}
-
-function isBunVirtualFsPath(value: string): boolean {
-  return (
-    value.includes("/$bunfs/") || value.includes("\\$bunfs\\") || /[\\/]~BUN[\\/]/i.test(value)
-  );
-}
-
-/**
- * Detects whether the current process is executing from a standalone single-file
- * Bun-compiled binary (`bun build --compile`). Returns `false` in Node.js and in
- * uncompiled `bun run` dev sessions.
- */
-export function isCompiledKilnBinary(input?: CompiledBinaryDetectInput): boolean {
-  const bunRuntime = (globalThis as { Bun?: { main?: unknown } }).Bun;
-  const isBun = input?.isBun ?? typeof bunRuntime !== "undefined";
-  if (!isBun) {
-    return false;
-  }
-
-  const argv1 = input?.argv1 ?? process.argv[1] ?? "";
-  if (isBunVirtualFsPath(argv1)) {
-    return true;
-  }
-
-  const moduleUrl = input?.moduleUrl ?? import.meta.url;
-  if (isBunVirtualFsPath(moduleUrl)) {
-    return true;
-  }
-
-  const bunMain = input?.bunMain ?? (typeof bunRuntime?.main === "string" ? bunRuntime.main : "");
-  if (isBunVirtualFsPath(bunMain)) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Resolves the `kiln-mcp` stdio command specification used when mounting MCP tools onto agent sessions.
- * In standalone compiled binaries, invokes `[process.execPath, "__mcp"]` in-process via the hidden CLI entrypoint.
- */
-export function resolveMcpServerCommand(
-  override?: McpCommandSpec,
-  options?: {
-    compiledBinary?: boolean;
-    execPath?: string;
-    electronRuntime?: boolean;
-    searchStartDir?: string;
-  },
-): McpCommandSpec {
-  if (override) {
-    return {
-      command: override.command,
-      args: [...override.args],
-      ...(override.env ? { env: { ...override.env } } : {}),
-    };
-  }
-
-  const electronRuntime =
-    options?.electronRuntime ?? Boolean((process.versions as { electron?: string }).electron);
-  const attachElectronEnv = (spec: McpCommandSpec): McpCommandSpec =>
-    electronRuntime
-      ? {
-          ...spec,
-          env: {
-            ...spec.env,
-            ELECTRON_RUN_AS_NODE: "1",
-          },
-        }
-      : spec;
-  const execPath = options?.execPath ?? process.execPath;
-
-  const compiled = options?.compiledBinary ?? isCompiledKilnBinary();
-  if (compiled) {
-    return {
-      command: execPath,
-      args: ["__mcp"],
-    };
-  }
-
-  let current = options?.searchStartDir ?? import.meta.dirname;
-  for (let i = 0; i < 6; i++) {
-    const flatElectronMcp = path.join(current, "kiln-mcp.mjs");
-    if (fs.existsSync(flatElectronMcp)) {
-      return attachElectronEnv({ command: execPath, args: [flatElectronMcp] });
-    }
-    const candidate = path.join(current, "packages", "mcp", "dist", "bin.js");
-    if (fs.existsSync(candidate)) {
-      return attachElectronEnv({ command: execPath, args: [candidate] });
-    }
-    const siblingCandidate = path.join(current, "mcp", "dist", "bin.js");
-    if (fs.existsSync(siblingCandidate)) {
-      return attachElectronEnv({ command: execPath, args: [siblingCandidate] });
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      break;
-    }
-    current = parent;
-  }
-
-  return { command: "kiln-mcp", args: [] };
 }
 
 export interface ChatResponderInput {
@@ -1350,17 +1248,12 @@ export class KilnChatEngine {
   }
 
   private buildMcpMount(token: string): McpStdioMountSpec {
-    return {
-      name: "kiln",
-      command: this.mcpServerCommand.command,
-      args: [...this.mcpServerCommand.args],
-      env: {
-        ...(this.mcpServerCommand.env ?? {}),
-        KILN_RUN_TOKEN: token,
-        KILN_SOCK_PATH: this.socketPath,
-        KILN_HOME: this.store.paths.home,
-      },
-    };
+    return buildKilnMcpMount({
+      mcpServerCommand: this.mcpServerCommand,
+      runToken: token,
+      socketPath: this.socketPath,
+      kilnHome: this.store.paths.home,
+    });
   }
 
   private async canReuseSession(
@@ -1967,6 +1860,12 @@ export class KilnChatEngine {
     const timeoutMs = options?.timeoutMs ?? 50_000;
     let sessionRef: SessionRef | null = null;
     try {
+      const reconIsolation = resolveServerRunIsolation({
+        store: this.store,
+        backend,
+        agent: pickedBinding.provider,
+        defaultMode: "headless_clean",
+      });
       sessionRef = await backend.start({
         runId,
         taskId: safeDraftId,
@@ -1978,6 +1877,7 @@ export class KilnChatEngine {
         prompt: reconPrompt,
         freshContext: true,
         readOnly: true,
+        isolationMode: reconIsolation.mode,
         allowFullAccessFallback: researcher.allow_full_access_fallback ?? false,
       });
 
@@ -2159,6 +2059,12 @@ export class KilnChatEngine {
             kind: "draft",
             draftId: safeDraftId,
           });
+          const intakeIsolation = resolveServerRunIsolation({
+            store: this.store,
+            backend: activeBackend,
+            agent: executor.agent,
+            defaultMode: "inherit_host",
+          });
           const spec: BackendRunSpec = {
             runId,
             taskId: safeDraftId,
@@ -2180,6 +2086,7 @@ export class KilnChatEngine {
               mcpEnabled: executor.mcpEnabled,
             }),
             freshContext: false,
+            isolationMode: intakeIsolation.mode,
             allowFullAccessFallback: executor.allowFullAccessFallback,
             ...(executor.mcpEnabled ? { mcpServers: [this.buildMcpMount(token)] } : {}),
             ...(draftAttachments.length > 0 ? { attachments: draftAttachments } : {}),
@@ -2409,6 +2316,12 @@ export class KilnChatEngine {
           await executor.backend.send(sessionRef, promptForAgent);
         } else {
           const firstTurnPrompt = this.composePromptForAgent(effectiveMessage, turnContextNotes);
+          const resolverIsolation = resolveServerRunIsolation({
+            store: this.store,
+            backend: executor.backend,
+            agent: executor.agent,
+            defaultMode: "inherit_host",
+          });
           const spec: BackendRunSpec = {
             runId,
             taskId: safeTaskId,
@@ -2427,6 +2340,7 @@ export class KilnChatEngine {
               resolverCwd,
             ),
             freshContext: false,
+            isolationMode: resolverIsolation.mode,
             allowFullAccessFallback: executor.allowFullAccessFallback,
             ...(executor.mcpEnabled ? { mcpServers: [this.buildMcpMount(token)] } : {}),
           };

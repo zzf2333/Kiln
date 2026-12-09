@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { SessionRef, StageId } from "@kiln/protocol";
+import type { BackendIsolationMode, SessionRef, StageId } from "@kiln/protocol";
 import type { ExecutionBackend } from "../backend/index.js";
 import { realpathCanonical } from "../store/fs-atomic.js";
 
@@ -38,6 +38,7 @@ export interface WarmSessionEntry {
   stepIndex?: number | null;
   stepLabel?: string | undefined;
   customInstructions?: string | undefined;
+  isolationMode?: BackendIsolationMode | undefined;
   lastRunId: string;
   reuseCount: number;
   lastContextPercent: number | null;
@@ -56,6 +57,7 @@ export interface WarmSessionMatchQuery {
   stepIndex?: number | null;
   stepLabel?: string | undefined;
   customInstructions?: string | undefined;
+  isolationMode?: BackendIsolationMode | undefined;
 }
 
 export interface WarmSessionTakeOptions {
@@ -405,6 +407,9 @@ export class WarmSessionPool {
       entry.model !== query.model ||
       this.normalizeWarmCwdForMatch(entry.cwd) !== this.normalizeWarmCwdForMatch(query.cwd) ||
       entry.contractVersion !== query.contractVersion ||
+      (query.isolationMode !== undefined &&
+        entry.isolationMode !== undefined &&
+        entry.isolationMode !== query.isolationMode) ||
       (!isPlanAdviseSlot &&
         (entry.rosterRoleId !== query.rosterRoleId ||
           (entry.stepIndex ?? null) !== (query.stepIndex ?? null) ||

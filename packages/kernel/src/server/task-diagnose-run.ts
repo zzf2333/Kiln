@@ -227,6 +227,15 @@ export function evaluateRun(
 
   const dedupedTurns = Array.from(turnMap.values());
   const turns = dedupedTurns.length;
+  const firstTurnUsage = dedupedTurns[0];
+  const firstTurnInputTokens = firstTurnUsage
+    ? firstTurnUsage.inputTokens > 0
+      ? firstTurnUsage.inputTokens
+      : (() => {
+          const orth = toOrthogonalUsage(firstTurnUsage);
+          return orth.uncachedInputTokens + orth.cacheReadTokens;
+        })()
+    : null;
   const firstAgent = runMeta?.agent ?? dedupedTurns[0]?.agent ?? "unknown";
   const firstModel = runMeta?.model ?? dedupedTurns[0]?.model ?? "unknown";
 
@@ -478,6 +487,9 @@ export function evaluateRun(
     session_reused: Boolean(runMeta?.session_reused),
     session_resume_mode: runMeta?.session_resume_mode ?? null,
     handoff_warm_mode: parseHandoffWarmMode(run.handoffHeader),
+    isolation_mode: runMeta?.isolation_mode ?? null,
+    isolation_status: runMeta?.isolation_status ?? null,
+    first_turn_input_tokens: firstTurnInputTokens,
     wall_ms: wallMs,
     llm_wait_ms: llmWaitMs,
     tool_exec_ms: toolExecMs,

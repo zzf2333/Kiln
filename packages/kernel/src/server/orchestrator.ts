@@ -34,6 +34,7 @@ import {
   type AcceptVerificationReport,
   type AdvisorRequest,
   type BackendCapabilities,
+  type BackendIsolationMode,
   type DualSynthesisCandidateSummary,
   type DualSynthesisRecord,
   type GateReport,
@@ -153,7 +154,12 @@ import {
 import type { CaffeinateController } from "./caffeinate.js";
 import { captureHostEnvironmentSnapshot } from "./host-snapshot.js";
 import type { RemoteNotifier } from "./remote-notify.js";
-import { resolveMcpServerCommand, type McpCommandSpec } from "./chat.js";
+import {
+  buildKilnMcpMount,
+  resolveMcpServerCommand,
+  resolveServerRunIsolation,
+  type McpCommandSpec,
+} from "./run-dispatch-policy.js";
 import { ServerHttpError } from "./errors.js";
 import { validateCommitContract } from "./space-inspect.js";
 import type {
@@ -2093,6 +2099,7 @@ export class KilnOrchestrator {
     rosterRoleId: string | undefined;
     stepLabel?: string;
     customInstructions?: string;
+    isolationMode?: BackendIsolationMode;
   }): {
     lastRunId: string;
     providerSessionId?: string;
@@ -2119,6 +2126,7 @@ export class KilnOrchestrator {
       rosterRoleId,
       stepLabel,
       customInstructions,
+      isolationMode,
     } = params;
     const isPlanAdviseSlot = stage === "plan" || stage === "advise";
     const expectedStepLabel = stepLabel?.trim() || undefined;
@@ -2185,7 +2193,10 @@ export class KilnOrchestrator {
       r.meta.backend_id !== backendId ||
       r.meta.agent !== agent ||
       r.meta.model !== model ||
-      r.meta.contract_version !== card.contract_version
+      r.meta.contract_version !== card.contract_version ||
+      (isolationMode !== undefined &&
+        r.meta.isolation_mode !== undefined &&
+        r.meta.isolation_mode !== isolationMode)
     ) {
       return null;
     }
@@ -2943,6 +2954,13 @@ export class KilnOrchestrator {
 
     const caps = await backend.capabilities(assignment.agent);
     assertRoleAgentEligible(plan.role, assignment.agent, caps);
+    const runIsolation = resolveServerRunIsolation({
+      store: this.store,
+      backend,
+      agent: assignment.agent,
+      capabilities: caps,
+      defaultMode: "headless_clean",
+    });
 
     const effectiveAcceptEntry =
       plan.stage === "accept" ? this.resolveEffectiveAcceptEntry(plan.card) : null;
@@ -3234,6 +3252,8 @@ export class KilnOrchestrator {
               backendId: backend.backendId,
               sessionId: `env-failed-${runId}`,
             },
+            isolation_mode: runIsolation.mode,
+            isolation_status: runIsolation.status,
             cwd: workspace.cwd,
             ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
             started_at: now,
@@ -3580,6 +3600,7 @@ export class KilnOrchestrator {
             stepIndex: plan.stepIndex,
             stepLabel: assignment.stepLabel,
             customInstructions: assignment.customInstructions,
+            isolationMode: runIsolation.mode,
           },
           this.nowMs(),
           this.getWarmCacheTtlMs(),
@@ -3693,6 +3714,8 @@ export class KilnOrchestrator {
         session_reused: true,
         session_resume_mode: "warm_memory",
         session_continuity: "persistent",
+        isolation_mode: runIsolation.mode,
+        isolation_status: runIsolation.status,
         ...(assignment.stepLabel?.trim() ? { step_label: assignment.stepLabel.trim() } : {}),
         ...(assignment.customInstructions?.trim()
           ? { custom_instructions: assignment.customInstructions.trim() }
@@ -3794,6 +3817,7 @@ export class KilnOrchestrator {
           ...(assignment.customInstructions !== undefined
             ? { customInstructions: assignment.customInstructions }
             : {}),
+          isolationMode: runIsolation.mode,
         })
       : null;
 
@@ -3828,6 +3852,8 @@ export class KilnOrchestrator {
       model: assignment.model,
       session_ref: placeholderSessionRef,
       session_continuity: canReuseStageSession ? "persistent" : "cold",
+      isolation_mode: runIsolation.mode,
+      isolation_status: runIsolation.status,
       ...(assignment.stepLabel?.trim() ? { step_label: assignment.stepLabel.trim() } : {}),
       ...(assignment.customInstructions?.trim()
         ? { custom_instructions: assignment.customInstructions.trim() }
@@ -3901,24 +3927,19 @@ export class KilnOrchestrator {
 
     const mcpServers: McpStdioMountSpec[] | undefined = caps.mcpInjection
       ? [
-          {
-            name: "kiln",
-            command: this.mcpServerCommand.command,
-            args: [...this.mcpServerCommand.args],
-            env: {
-              ...(this.mcpServerCommand.env ?? {}),
-              KILN_RUN_TOKEN: this.issueRunToken({
-                taskId: plan.taskId,
-                runId,
-                role: plan.role,
-                contractVersion: plan.contractVersion,
-                ...(coldSessionKey !== undefined ? { sessionKey: coldSessionKey } : {}),
-                ttlSeconds: 7_200,
-              }),
-              KILN_SOCK_PATH: this.socketPath,
-              KILN_HOME: this.store.paths.home,
-            },
-          },
+          buildKilnMcpMount({
+            mcpServerCommand: this.mcpServerCommand,
+            runToken: this.issueRunToken({
+              taskId: plan.taskId,
+              runId,
+              role: plan.role,
+              contractVersion: plan.contractVersion,
+              ...(coldSessionKey !== undefined ? { sessionKey: coldSessionKey } : {}),
+              ttlSeconds: 7_200,
+            }),
+            socketPath: this.socketPath,
+            kilnHome: this.store.paths.home,
+          }),
         ]
       : undefined;
 
@@ -3962,6 +3983,7 @@ export class KilnOrchestrator {
       ...(canReuseStageSession ? { persistSession: true } : {}),
       allowFullAccessFallback: assignment.allowFullAccessFallback,
       readOnly: isReadOnly,
+      isolationMode: runIsolation.mode,
       ...(allowedWriteRoots !== undefined ? { allowedWriteRoots } : {}),
       ...(mcpServers !== undefined ? { mcpServers } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
@@ -4032,13 +4054,11 @@ export class KilnOrchestrator {
           session_ref: rotatedPlaceholderRef,
         };
         const effectiveColdMcpServers: McpStdioMountSpec[] | undefined =
-          activeSessionKey !== undefined && caps.mcpInjection && baseColdRunSpec.mcpServers
-            ? baseColdRunSpec.mcpServers.map((srv) => ({
-                ...srv,
-                ...(srv.args ? { args: [...srv.args] } : {}),
-                env: {
-                  ...(srv.env ?? {}),
-                  KILN_RUN_TOKEN: this.issueRunToken({
+          activeSessionKey !== undefined && caps.mcpInjection
+            ? [
+                buildKilnMcpMount({
+                  mcpServerCommand: this.mcpServerCommand,
+                  runToken: this.issueRunToken({
                     taskId: plan.taskId,
                     runId,
                     role: baseColdRunSpec.role,
@@ -4046,8 +4066,10 @@ export class KilnOrchestrator {
                     sessionKey: activeSessionKey,
                     ttlSeconds: 7_200,
                   }),
-                },
-              }))
+                  socketPath: this.socketPath,
+                  kilnHome: this.store.paths.home,
+                }),
+              ]
             : baseColdRunSpec.mcpServers;
         const effectiveColdRunSpec: BackendRunSpec = {
           ...baseColdRunSpec,
@@ -4267,6 +4289,13 @@ export class KilnOrchestrator {
 
     const capsA = await backendA.capabilities(primaryAssignment.agent);
     assertRoleAgentEligible("advisor", primaryAssignment.agent, capsA);
+    const primaryIsolation = resolveServerRunIsolation({
+      store: this.store,
+      backend: backendA,
+      agent: primaryAssignment.agent,
+      capabilities: capsA,
+      defaultMode: "headless_clean",
+    });
 
     fs.rmSync(this.store.paths.planCandidateAMd(plan.taskId), { force: true });
     fs.rmSync(this.store.paths.planCandidateBMd(plan.taskId), { force: true });
@@ -4314,6 +4343,8 @@ export class KilnOrchestrator {
         backendId: backendA.backendId,
         sessionId: `dual-${runId}`,
       },
+      isolation_mode: primaryIsolation.mode,
+      isolation_status: primaryIsolation.status,
       cwd: workspace.cwd,
       ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
       started_at: now,
@@ -4516,23 +4547,18 @@ export class KilnOrchestrator {
 
         const mcpServers: McpStdioMountSpec[] | undefined = caps.mcpInjection
           ? [
-              {
-                name: "kiln",
-                command: this.mcpServerCommand.command,
-                args: [...this.mcpServerCommand.args],
-                env: {
-                  ...(this.mcpServerCommand.env ?? {}),
-                  KILN_RUN_TOKEN: this.issueRunToken({
-                    taskId: plan.taskId,
-                    runId: auxRunId,
-                    role: "advisor",
-                    contractVersion: plan.contractVersion,
-                    ttlSeconds: 7_200,
-                  }),
-                  KILN_SOCK_PATH: this.socketPath,
-                  KILN_HOME: this.store.paths.home,
-                },
-              },
+              buildKilnMcpMount({
+                mcpServerCommand: this.mcpServerCommand,
+                runToken: this.issueRunToken({
+                  taskId: plan.taskId,
+                  runId: auxRunId,
+                  role: "advisor",
+                  contractVersion: plan.contractVersion,
+                  ttlSeconds: 7_200,
+                }),
+                socketPath: this.socketPath,
+                kilnHome: this.store.paths.home,
+              }),
             ]
           : undefined;
 
@@ -4579,6 +4605,13 @@ export class KilnOrchestrator {
           kind: "task",
           taskId: plan.taskId,
         });
+        const candIsolation = resolveServerRunIsolation({
+          store: this.store,
+          backend,
+          agent: assign.agent,
+          capabilities: caps,
+          defaultMode: "headless_clean",
+        });
         const auxSpec: BackendRunSpec = {
           runId: auxRunId,
           taskId: plan.taskId,
@@ -4593,6 +4626,7 @@ export class KilnOrchestrator {
           freshContext: true,
           allowFullAccessFallback: assign.allowFullAccessFallback,
           readOnly: true,
+          isolationMode: candIsolation.mode,
           ...(mcpServers !== undefined ? { mcpServers } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
         };
@@ -6036,6 +6070,7 @@ export class KilnOrchestrator {
               stepIndex: warmStepMeta?.stepIndex ?? latestRunMeta.step_index ?? null,
               stepLabel: warmStepMeta?.stepLabel,
               customInstructions: warmStepMeta?.customInstructions,
+              isolationMode: latestRunMeta.isolation_mode,
               lastRunId: latestRunMeta.run_id,
               reuseCount,
               lastContextPercent,

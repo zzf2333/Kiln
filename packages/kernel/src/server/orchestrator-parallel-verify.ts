@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   RunMetaSchema,
   type BackendCapabilities,
+  type BackendIsolationMode,
   type ParallelVerifyPair,
   type RunEvent,
   type RunMeta,
@@ -23,16 +24,14 @@ import {
 import type { DispatchPlan, ResolvedRoleAssignment } from "../scheduler/index.js";
 import { ensureDir, writeFileAtomic, writeYamlAtomic } from "../store/index.js";
 
-const RATE_LIMIT_MESSAGE_RE = /\b429\b|rate[_ -]?limit|too many requests|quota exceeded/i;
-function isRateLimitErrorMessage(message: string): boolean {
-  return RATE_LIMIT_MESSAGE_RE.test(message);
-}
 import { resolveRunAttachmentInputs } from "./attachments.js";
 import { shouldPreferSequentialAcceptBeforeReview } from "./accept-guidance.js";
 import { recordParallelVerifyBoardOutcomes } from "./orchestrator-board-log.js";
 import { resolveParallelAcceptAndReviewOutcome } from "./parallel-verify-resolve.js";
+import { resolveServerRunIsolation } from "./run-dispatch-policy.js";
 import {
   buildParallelMcpMount,
+  isParallelRateLimitErrorMessage as isRateLimitErrorMessage,
   resolveReviewPeerAssignment,
   type ParallelVerifyGuard,
   type ParallelVerifyHost,
@@ -140,6 +139,21 @@ export async function dispatchParallelAcceptReviewStageRun(
     return true;
   }
 
+  const acceptIso = resolveServerRunIsolation({
+    store: host.store,
+    backend: acceptBackend,
+    agent: acceptAssign.agent,
+    capabilities: acceptCaps,
+    defaultMode: "headless_clean",
+  });
+  const reviewIso = resolveServerRunIsolation({
+    store: host.store,
+    backend: reviewBackend,
+    agent: reviewAssign.agent,
+    capabilities: reviewCaps,
+    defaultMode: "headless_clean",
+  });
+
   const acceptRunMeta: RunMeta = {
     schema_version: 1,
     run_id: acceptRunId,
@@ -155,6 +169,8 @@ export async function dispatchParallelAcceptReviewStageRun(
     model: acceptAssign.model,
     session_ref: { backendId: acceptBackend.backendId, sessionId: `pending-${acceptRunId}` },
     session_continuity: "cold",
+    isolation_mode: acceptIso.mode,
+    isolation_status: acceptIso.status,
     cwd: blackbox.cwd,
     ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
     started_at: now,
@@ -214,6 +230,8 @@ export async function dispatchParallelAcceptReviewStageRun(
     model: reviewAssign.model,
     session_ref: { backendId: reviewBackend.backendId, sessionId: `pending-${reviewRunId}` },
     session_continuity: "cold",
+    isolation_mode: reviewIso.mode,
+    isolation_status: reviewIso.status,
     cwd: workspace.cwd,
     ...(workspace.inputRef !== undefined ? { input_ref: workspace.inputRef } : {}),
     started_at: now,
@@ -260,6 +278,7 @@ export async function dispatchParallelAcceptReviewStageRun(
       caps: BackendCapabilities,
       cwd: string,
       prompt: string,
+      isolationMode: BackendIsolationMode,
     ): BackendRunSpec => ({
       runId: rId,
       taskId: plan.taskId,
@@ -272,6 +291,7 @@ export async function dispatchParallelAcceptReviewStageRun(
       freshContext: true,
       allowFullAccessFallback: assign.allowFullAccessFallback,
       readOnly: isReadOnlyRole(role),
+      isolationMode,
       ...(caps.mcpInjection
         ? {
             mcpServers: buildParallelMcpMount(host, {
@@ -292,6 +312,7 @@ export async function dispatchParallelAcceptReviewStageRun(
       acceptCaps,
       blackbox.cwd,
       acceptHandoff.fullMarkdown,
+      acceptIso.mode,
     );
     const reviewSpec = buildSpec(
       reviewRunId,
@@ -300,6 +321,7 @@ export async function dispatchParallelAcceptReviewStageRun(
       reviewCaps,
       workspace.cwd,
       reviewPrompt,
+      reviewIso.mode,
     );
 
     const startOne = async (

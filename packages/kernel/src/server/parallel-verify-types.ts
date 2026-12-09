@@ -25,6 +25,7 @@ import {
 import type { StageCounters } from "../state/index.js";
 import type { KilnStore } from "../store/index.js";
 import type { AcceptEnvHandoffContext, HandoffPayload } from "./orchestrator-handoff.js";
+import { buildKilnMcpMount } from "./run-dispatch-policy.js";
 import type { LiveRateTracker } from "./rate-tracker.js";
 import type { RunRuntimeTracker } from "./run-runtime-tracker.js";
 import type { SseHub } from "./sse.js";
@@ -244,28 +245,28 @@ export interface ParallelVerifyHost extends ParallelVerifyResolveHost {
   ) => void;
 }
 
+const RATE_LIMIT_MESSAGE_RE = /\b429\b|rate[_ -]?limit|too many requests|quota exceeded/i;
+export function isParallelRateLimitErrorMessage(message: string): boolean {
+  return RATE_LIMIT_MESSAGE_RE.test(message);
+}
+
 export function buildParallelMcpMount(
   host: ParallelVerifyHost,
   params: { taskId: string; runId: string; role: RoleId; contractVersion: number },
 ): McpStdioMountSpec[] {
   return [
-    {
-      name: "kiln",
-      command: host.mcpServerCommand.command,
-      args: [...host.mcpServerCommand.args],
-      env: {
-        ...(host.mcpServerCommand.env ?? {}),
-        KILN_RUN_TOKEN: host.issueRunToken({
-          taskId: params.taskId,
-          runId: params.runId,
-          role: params.role,
-          contractVersion: params.contractVersion,
-          ttlSeconds: 7_200,
-        }),
-        KILN_SOCK_PATH: host.socketPath,
-        KILN_HOME: host.store.paths.home,
-      },
-    },
+    buildKilnMcpMount({
+      mcpServerCommand: host.mcpServerCommand,
+      runToken: host.issueRunToken({
+        taskId: params.taskId,
+        runId: params.runId,
+        role: params.role,
+        contractVersion: params.contractVersion,
+        ttlSeconds: 7_200,
+      }),
+      socketPath: host.socketPath,
+      kilnHome: host.store.paths.home,
+    }),
   ];
 }
 

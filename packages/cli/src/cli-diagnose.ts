@@ -84,10 +84,18 @@ function formatRunLine(r: RunDiagnoseEntry): string {
   const reuseTag = r.session_reused
     ? (r.handoff_warm_mode ?? r.session_resume_mode ?? "warm")
     : "cold";
+  const isolationTag =
+    r.isolation_mode !== null && r.isolation_mode !== undefined
+      ? ` | isolation=${r.isolation_mode}${r.isolation_status ? `(${r.isolation_status})` : ""}`
+      : "";
+  const turn1Tag =
+    r.first_turn_input_tokens !== null && r.first_turn_input_tokens !== undefined
+      ? ` turn1_in=${formatTokens(r.first_turn_input_tokens)}`
+      : "";
   const tags = r.root_cause_tags.length > 0 ? ` [${r.root_cause_tags.join(",")}]` : "";
   const waste = r.failed ? " FAILED" : r.wasted ? " WASTED" : "";
   const peakPct = r.peak_context_percent !== null ? `/${r.peak_context_percent.toFixed(0)}%` : "";
-  return `  - ${r.run_dir} | ${r.stage}#${r.round} | ${r.model} | ${r.status} | ${reuseTag} | wall=${formatDuration(r.wall_ms)} (llm=${formatPct(r.llm_wait_ratio)}) | turns=${r.turns} tools/t=${r.tools_per_turn.toFixed(1)} bash=${formatPct(r.bash_ratio)} | comp=${r.compaction_count}(${r.compaction_source}) peak=${formatTokens(r.peak_context_tokens)}${peakPct} | raw=${formatTokens(r.raw_tokens)} eff=${formatTokens(r.effective_tokens)} $${r.cost_usd.toFixed(4)}${waste}${tags}`;
+  return `  - ${r.run_dir} | ${r.stage}#${r.round} | ${r.model} | ${r.status} | ${reuseTag}${isolationTag} | wall=${formatDuration(r.wall_ms)} (llm=${formatPct(r.llm_wait_ratio)}) | turns=${r.turns} tools/t=${r.tools_per_turn.toFixed(1)} bash=${formatPct(r.bash_ratio)} | comp=${r.compaction_count}(${r.compaction_source}) peak=${formatTokens(r.peak_context_tokens)}${peakPct}${turn1Tag} | raw=${formatTokens(r.raw_tokens)} eff=${formatTokens(r.effective_tokens)} $${r.cost_usd.toFixed(4)}${waste}${tags}`;
 }
 
 export function formatDiagnoseReport(report: TaskDiagnoseReport): string {
