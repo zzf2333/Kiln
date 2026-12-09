@@ -690,6 +690,7 @@ export function DetailView() {
 
           <DetailFlowRail
             detail={detail}
+            childTasks={childTasks}
             pipelineStages={pipelineStages}
             normalizedRuns={normalizedRuns}
             selectedIdx={selectedIdx}
@@ -705,6 +706,7 @@ export function DetailView() {
                 store.selectRun(idx);
               }
             }}
+            onOpenTask={(id) => store.openTask(id)}
             activeStageId={openStageId}
             clickableStageIds={clickableStageIds}
             onSelectStage={(stageId, preferredRunIdx) => {
@@ -789,10 +791,10 @@ export function DetailView() {
                 </section>
               ) : null}
 
-              {childTasks.length > 0 ? (
-                <section className="ledger-align-bar" aria-label="并行裂变子卡">
+              {childTasks.length > 0 && !pipelineStages.includes("implement") ? (
+                <section className="ledger-align-bar" aria-label="裂变子卡">
                   <div className="ledger-align-head">
-                    <b>{`并行裂变子卡 (${completedChildCount}/${childTasks.length})`}</b>
+                    <b>{`裂变子卡 (${completedChildCount}/${childTasks.length})`}</b>
                     <span className="ledger-align-headline">
                       子卡合入父工作树并全部完成后，父卡将自动唤醒执行总集成验收
                     </span>

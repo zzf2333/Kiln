@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { StageId } from "@kiln/protocol/web";
-import type { TaskDetailResponse } from "../../api/types";
+import type { BootstrapTask, TaskDetailResponse } from "../../api/types";
 import { fmtDurationMs, fmtTime, stageMeta } from "../../state/format";
 import { KilnStepFlameIcon } from "../ChatThinkingCard";
 import { type NormalizedRun, verdictMeta } from "./detailHelpers";
 import { useKineticFlowCanvas } from "./kineticFlowCanvas";
 import { CheckMarkSvg, EqBars, OrbitRingSvg, ReturnMarkSvg } from "./kineticFlowIcons";
-import { deriveKineticCircuitModel, type KineticStageNode } from "./kineticFlowModel";
+import {
+  deriveKineticCircuitModel,
+  type KineticImplementSubmodule,
+  type KineticStageNode,
+} from "./kineticFlowModel";
 
 export interface DetailFlowRailProps {
   detail: TaskDetailResponse;
+  childTasks?: readonly BootstrapTask[];
   pipelineStages: StageId[];
   normalizedRuns: NormalizedRun[];
   selectedIdx: number;
@@ -18,6 +23,7 @@ export interface DetailFlowRailProps {
   detailsOpen: boolean;
   onToggleDetails: () => void;
   onSelectRun: (idx: number) => void;
+  onOpenTask?: (taskId: string) => void;
   activeStageId?: StageId | null;
   clickableStageIds?: ReadonlySet<StageId>;
   onSelectStage?: (stageId: StageId, preferredRunIdx?: number) => void;
@@ -167,9 +173,168 @@ function KineticStageStation(props: {
   );
 }
 
+function KineticImplementSubmoduleStation(props: {
+  node: KineticStageNode;
+  submodule: KineticImplementSubmodule;
+  isSelected: boolean;
+  clickable: boolean;
+  hasInPin: boolean;
+  hasOutPin: boolean;
+  hasTopPin: boolean;
+  hasTopReturnPin: boolean;
+  hasBotPin: boolean;
+  onActivate: () => void;
+  onOpenTask?: (taskId: string) => void;
+}) {
+  const {
+    node,
+    submodule,
+    isSelected,
+    clickable,
+    hasInPin,
+    hasOutPin,
+    hasTopPin,
+    hasTopReturnPin,
+    hasBotPin,
+    onActivate,
+    onOpenTask,
+  } = props;
+
+  const badgeInner =
+    node.cls === "done" ? (
+      <CheckMarkSvg />
+    ) : node.cls === "returned" ? (
+      <ReturnMarkSvg />
+    ) : (
+      <span>{node.badgeText}</span>
+    );
+
+  const headInner = (
+    <>
+      <div className="k-title-wrap">
+        <span className="st-mark k-badge-ring mono">
+          {node.cls === "live" ? <OrbitRingSvg /> : null}
+          {badgeInner}
+        </span>
+        <span className="st-name">{node.label}</span>
+        <span className="k-impl-topo-badge mono" data-mode={submodule.topologyMode}>
+          {submodule.modeBadge}
+        </span>
+      </div>
+      <div className="k-impl-mod-meta">
+        <span className="st-sub mono">{node.sub}</span>
+        {node.cls === "live" ? <EqBars /> : null}
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      className={`station k-impl-module ${node.cls}`}
+      data-kinetic-id={node.id}
+      data-node-kind="stage"
+      data-selected={isSelected ? "true" : "false"}
+    >
+      {node.cls === "live" ? (
+        <span className="k-laser-track" aria-hidden="true">
+          <i className="k-laser-bar" />
+        </span>
+      ) : null}
+      {hasInPin ? <span className="k-pin in" aria-hidden="true" /> : null}
+      {hasOutPin ? <span className="k-pin out" aria-hidden="true" /> : null}
+      {hasTopPin ? <span className="k-pin top" aria-hidden="true" /> : null}
+      {hasTopReturnPin ? <span className="k-pin top-ret" aria-hidden="true" /> : null}
+      {hasBotPin ? <span className="k-pin bot" aria-hidden="true" /> : null}
+
+      {clickable ? (
+        <button
+          type="button"
+          className="k-impl-mod-head k-impl-mod-head-btn"
+          aria-pressed={isSelected}
+          title="点击展开「实施」阶段台账"
+          onClick={onActivate}
+        >
+          {headInner}
+        </button>
+      ) : (
+        <div className="k-impl-mod-head">{headInner}</div>
+      )}
+
+      <div className="k-sub-waves" role="list" aria-label="实施裂变子卡波次">
+        {submodule.waves.map((wave, waveIdx) => (
+          <div key={`wave-${wave.waveNumber}`} className="k-wave-unit">
+            {waveIdx > 0 ? (
+              <span
+                className="k-wave-link"
+                data-state={
+                  submodule.waves[waveIdx - 1]?.status === "done"
+                    ? wave.status === "live"
+                      ? "active"
+                      : "done"
+                    : "idle"
+                }
+                aria-hidden="true"
+              >
+                <span className="k-wave-link-bar" />
+              </span>
+            ) : null}
+            <div className="k-wave-col" data-wave-status={wave.status} data-wave-mode={wave.mode}>
+              <div className="k-wave-head">
+                <span className="k-wave-tag mono">W{wave.waveNumber}</span>
+                <span className="k-wave-mode mono">
+                  {wave.mode === "parallel" ? `并行 x${wave.items.length}` : "串联"}
+                </span>
+              </div>
+              <div className="k-wave-cards">
+                {wave.items.map((item) => (
+                  <div
+                    key={item.task.id}
+                    className="k-sub-card"
+                    data-status={item.cls}
+                    role="listitem"
+                  >
+                    <div className="k-sub-card-head">
+                      <span className="k-sub-dot" aria-hidden="true" />
+                      {onOpenTask ? (
+                        <button
+                          type="button"
+                          className="k-sub-card-trigger mono"
+                          title={`${item.task.id} · ${item.task.title}`}
+                          onClick={() => onOpenTask(item.task.id)}
+                        >
+                          {item.task.id}
+                        </button>
+                      ) : (
+                        <span className="k-sub-card-id mono">{item.task.id}</span>
+                      )}
+                      <span className="k-sub-stage mono">{item.stageLabel}</span>
+                    </div>
+                    <div className="k-sub-card-title" title={item.task.title}>
+                      {item.task.title}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="k-impl-mod-foot">
+        <span className="k-impl-mod-hint">
+          {submodule.doneCount === submodule.totalCount
+            ? `全部 ${submodule.totalCount} 张子卡已合入父工作树，主流程已唤醒后续验真`
+            : "各波次子卡合入父工作树并全部完成后，自动唤醒「验真」总集成"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function DetailFlowRail(props: DetailFlowRailProps) {
   const {
     detail,
+    childTasks,
     pipelineStages,
     normalizedRuns,
     selectedIdx,
@@ -178,6 +343,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
     detailsOpen,
     onToggleDetails,
     onSelectRun,
+    onOpenTask,
     activeStageId,
     clickableStageIds,
     onSelectStage,
@@ -194,10 +360,11 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
         pipelineStages,
         normalizedRuns,
         detail,
+        childTasks,
         nowMs,
         taskRate,
       }),
-    [pipelineStages, normalizedRuns, detail, nowMs, taskRate],
+    [pipelineStages, normalizedRuns, detail, childTasks, nowMs, taskRate],
   );
 
   const svgTracks = useKineticFlowCanvas({
@@ -246,6 +413,32 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
     const hasBotPin =
       model.reworkBus.visible &&
       (st === model.reworkBus.targetId || st === model.reworkBus.sourceId);
+    const activate = () => {
+      if (onSelectStage) {
+        onSelectStage(st, node.runIdx >= 0 ? node.runIdx : undefined);
+      } else if (node.runIdx >= 0) {
+        onSelectRun(node.runIdx);
+      }
+    };
+
+    if (st === "implement" && model.implementSubmodule) {
+      return (
+        <KineticImplementSubmoduleStation
+          key={st}
+          node={node}
+          submodule={model.implementSubmodule}
+          isSelected={isSelected}
+          clickable={clickable}
+          hasInPin={st !== firstStageId}
+          hasOutPin={st !== lastStageId}
+          hasTopPin={hasTopPin}
+          hasTopReturnPin={hasTopPin}
+          hasBotPin={hasBotPin}
+          onActivate={activate}
+          onOpenTask={onOpenTask}
+        />
+      );
+    }
 
     return (
       <KineticStageStation
@@ -258,13 +451,7 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
         hasTopPin={hasTopPin}
         hasTopReturnPin={hasTopPin}
         hasBotPin={hasBotPin}
-        onActivate={() => {
-          if (onSelectStage) {
-            onSelectStage(st, node.runIdx >= 0 ? node.runIdx : undefined);
-          } else if (node.runIdx >= 0) {
-            onSelectRun(node.runIdx);
-          }
-        }}
+        onActivate={activate}
       />
     );
   };
@@ -318,7 +505,11 @@ export function DetailFlowRail(props: DetailFlowRailProps) {
         </header>
 
         <div className="kinetic-board-scroll">
-          <div className="kinetic-stage" ref={stageRef}>
+          <div
+            className="kinetic-stage"
+            ref={stageRef}
+            style={{ minWidth: `${model.stageMinWidthPx}px` }}
+          >
             <svg className="kinetic-wires-svg" aria-hidden="true">
               {svgTracks.map((tr) => (
                 <path

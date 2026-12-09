@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import { buildWorkflowPreset, type StageId } from "@kiln/protocol/web";
-import type { TaskDetailResponse, TaskRunDetail } from "../api/types";
+import type { BootstrapTask, TaskDetailResponse, TaskRunDetail } from "../api/types";
 import { normalizeTaskRuns } from "../components/detail/detailHelpers";
 import { buildRoundedSvgPath } from "../components/detail/kineticFlowCanvas";
 import { deriveKineticCircuitModel } from "../components/detail/kineticFlowModel";
@@ -47,11 +47,42 @@ function mkRun(opts: {
   };
 }
 
+function mkChildTask(opts: {
+  id: string;
+  title: string;
+  status: BootstrapTask["status"];
+  stage?: StageId | null;
+  dependsOn?: string[];
+  createdAt?: string;
+}): BootstrapTask {
+  return {
+    id: opts.id,
+    space: "proj-a",
+    parent_id: "t-kin-model",
+    title: opts.title,
+    priority: "P2",
+    effective_priority: "P2",
+    track: "L2",
+    workspace_mode: "git_worktree",
+    status: opts.status,
+    stage: opts.stage ?? null,
+    round: opts.status === "queued" ? null : 1,
+    active_run_id: null,
+    contract_version: 1,
+    depends_on: opts.dependsOn ?? [],
+    created_at: opts.createdAt ?? "2026-12-07T08:01:00.000Z",
+    updated_at: "2026-12-07T08:02:00.000Z",
+    tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+    cost_usd: 0,
+  };
+}
+
 function mkDetail(params: {
   status?: TaskDetailResponse["state"]["status"];
   stage?: StageId;
   parallelVerify?: boolean;
   runs?: TaskRunDetail[];
+  stateEvents?: TaskDetailResponse["stateEvents"];
 }): TaskDetailResponse {
   const workflow = params.parallelVerify
     ? (() => {
@@ -106,6 +137,7 @@ function mkDetail(params: {
     decisions: "",
     ledgerProposals: [],
     runs: params.runs ?? [],
+    stateEvents: params.stateEvents,
     usage: {
       inputTokens: 0,
       outputTokens: 0,
@@ -315,5 +347,157 @@ describe("deriveKineticCircuitModel & buildRoundedSvgPath", () => {
       10,
     );
     expect(d).toBe("M 100 40 L 100 70 Q 100 80 110 80 L 200 80");
+  });
+
+  it("derives serial topological waves inside 03 实施 for dependent split child tasks (mirroring t-106)", () => {
+    const detail = mkDetail({
+      stage: "verify",
+      status: "queued",
+      parallelVerify: true,
+      runs: [mkRun({ stage: "intake", status: "done" }), mkRun({ stage: "plan", status: "done" })],
+      stateEvents: [
+        {
+          type: "subtasks_spawned",
+          at: "2026-12-07T08:01:00.000Z",
+          run_id: "r-plan-1",
+          contract_version: 1,
+          child_task_ids: ["t-6e3c", "t-9003", "t-e9e0", "t-3f1e"],
+          base_ref_sha: "abc",
+          resume_stage: "verify",
+          resume_step_index: 3,
+        },
+      ],
+    });
+    // Deliberately pass hash-sorted order out of topological sequence to verify topological ordering
+    const children: BootstrapTask[] = [
+      mkChildTask({
+        id: "t-3f1e",
+        title: "演示页与文档",
+        status: "queued",
+        dependsOn: ["t-e9e0"],
+      }),
+      mkChildTask({
+        id: "t-6e3c",
+        title: "主题令牌与非图表组件",
+        status: "running",
+        stage: "implement",
+      }),
+      mkChildTask({
+        id: "t-9003",
+        title: "RgbaCanvas 与基础图表",
+        status: "queued",
+        dependsOn: ["t-6e3c"],
+      }),
+      mkChildTask({
+        id: "t-e9e0",
+        title: "三大图表与不变量",
+        status: "queued",
+        dependsOn: ["t-9003"],
+      }),
+    ];
+
+    const model = deriveKineticCircuitModel({
+      pipelineStages: baseStages,
+      normalizedRuns: normalizeTaskRuns(detail, Date.parse("2026-12-07T08:05:00.000Z")),
+      detail,
+      childTasks: children,
+      nowMs: Date.parse("2026-12-07T08:05:00.000Z"),
+      taskRate: 120,
+    });
+
+    expect(model.implementSubmodule).toBeTruthy();
+    expect(model.implementSubmodule!.topologyMode).toBe("serial");
+    expect(model.implementSubmodule!.modeBadge).toBe("串行 4 波");
+    expect(model.implementSubmodule!.waves.map((w) => w.items.map((it) => it.task.id))).toEqual([
+      ["t-6e3c"],
+      ["t-9003"],
+      ["t-e9e0"],
+      ["t-3f1e"],
+    ]);
+    expect(model.implementSubmodule!.waves[0]!.items[0]!.stageLabel).toBe("实施中");
+    expect(model.implementSubmodule!.waves[1]!.items[0]!.stageLabel).toBe("等 W1");
+    expect(model.implementSubmodule!.waves[2]!.items[0]!.stageLabel).toBe("等 W2");
+    expect(model.implementSubmodule!.waves[3]!.items[0]!.stageLabel).toBe("等 W3");
+
+    expect(model.nodes.implement!.cls).toBe("live");
+    expect(model.nodes.implement!.sub).toBe("实施 0/4");
+    expect(model.conduits.find((c) => c.id === "plan__implement")).toMatchObject({
+      state: "active",
+      tone: "copper",
+    });
+    expect(model.headline).toContain("第 1/4 波「t-6e3c」正在实施中 (0/4 完成)");
+    expect(model.dockTicker).toMatchObject({ badge: "实施 · W1", tone: "live" });
+    expect(model.stageMinWidthPx).toBeGreaterThan(1150);
+  });
+
+  it("derives parallel, mixed DAG, blocked, and all-done states for 03 实施 submodule", () => {
+    const baseDetail = mkDetail({
+      stage: "verify",
+      status: "queued",
+      parallelVerify: true,
+      runs: [mkRun({ stage: "intake", status: "done" }), mkRun({ stage: "plan", status: "done" })],
+    });
+
+    // 1) Pure parallel (2 independent slices)
+    const parallelChildren = [
+      mkChildTask({ id: "t-p1", title: "切片 A", status: "running", stage: "implement" }),
+      mkChildTask({ id: "t-p2", title: "切片 B", status: "running", stage: "review" }),
+    ];
+    const parModel = deriveKineticCircuitModel({
+      pipelineStages: baseStages,
+      normalizedRuns: normalizeTaskRuns(baseDetail, Date.parse("2026-12-07T08:05:00.000Z")),
+      detail: baseDetail,
+      childTasks: parallelChildren,
+      nowMs: Date.parse("2026-12-07T08:05:00.000Z"),
+      taskRate: 150,
+    });
+    expect(parModel.implementSubmodule!.topologyMode).toBe("parallel");
+    expect(parModel.implementSubmodule!.modeBadge).toBe("并行 2 路");
+    expect(parModel.implementSubmodule!.waves).toHaveLength(1);
+    expect(parModel.implementSubmodule!.waves[0]!.mode).toBe("parallel");
+    expect(parModel.headline).toContain("第 1/1 波 2 张子卡并发推进 (0/2 完成)");
+
+    // 2) Mixed DAG (W1 -> [W2 parallel] -> W3), with one child waiting
+    const mixedChildren = [
+      mkChildTask({ id: "t-m1", title: "底座", status: "done" }),
+      mkChildTask({ id: "t-m2", title: "前端", status: "waiting", dependsOn: ["t-m1"] }),
+      mkChildTask({
+        id: "t-m3",
+        title: "后端",
+        status: "running",
+        stage: "implement",
+        dependsOn: ["t-m1"],
+      }),
+      mkChildTask({ id: "t-m4", title: "总装", status: "queued", dependsOn: ["t-m2", "t-m3"] }),
+    ];
+    const mixModel = deriveKineticCircuitModel({
+      pipelineStages: baseStages,
+      normalizedRuns: normalizeTaskRuns(baseDetail, Date.parse("2026-12-07T08:05:00.000Z")),
+      detail: baseDetail,
+      childTasks: mixedChildren,
+      nowMs: Date.parse("2026-12-07T08:05:00.000Z"),
+      taskRate: 0,
+    });
+    expect(mixModel.implementSubmodule!.topologyMode).toBe("mixed");
+    expect(mixModel.implementSubmodule!.modeBadge).toBe("混合 3 波 · 4 卡");
+    expect(mixModel.nodes.implement!.cls).toBe("blocked");
+    expect(mixModel.nodes.implement!.sub).toBe("待决 1/4");
+    expect(mixModel.implementSubmodule!.waves[2]!.items[0]!.stageLabel).toBe("等 W2");
+
+    // 3) All done -> 03 实施 turns done (4/4 已合入)
+    const doneChildren = mixedChildren.map((c) => ({ ...c, status: "done" as const }));
+    const doneModel = deriveKineticCircuitModel({
+      pipelineStages: baseStages,
+      normalizedRuns: normalizeTaskRuns(
+        { ...baseDetail, state: { ...baseDetail.state, status: "running", stage: "verify" } },
+        Date.parse("2026-12-07T08:05:00.000Z"),
+      ),
+      detail: baseDetail,
+      childTasks: doneChildren,
+      nowMs: Date.parse("2026-12-07T08:05:00.000Z"),
+      taskRate: 0,
+    });
+    expect(doneModel.nodes.implement!.cls).toBe("done");
+    expect(doneModel.nodes.implement!.sub).toBe("4/4 已合入");
   });
 });

@@ -2,7 +2,12 @@ import type { StageId } from "@kiln/protocol/web";
 import type { TaskDetailResponse } from "../../api/types";
 import { stageMeta } from "../../state/format";
 import { extractLiveBurnSteps, type NormalizedRun } from "./detailHelpers";
-import type { KineticAdvisorNode, KineticReworkBus, KineticStageNode } from "./kineticFlowTypes";
+import type {
+  KineticAdvisorNode,
+  KineticImplementSubmodule,
+  KineticReworkBus,
+  KineticStageNode,
+} from "./kineticFlowTypes";
 
 export interface KineticNarrativeResult {
   headline: string;
@@ -19,6 +24,7 @@ export interface KineticNarrativeResult {
 export function deriveKineticNarratives(params: {
   pipelineStages: StageId[];
   nodes: Record<string, KineticStageNode>;
+  implementSubmodule: KineticImplementSubmodule | null;
   advisor: KineticAdvisorNode;
   reworkBus: KineticReworkBus;
   normalizedRuns: NormalizedRun[];
@@ -29,6 +35,7 @@ export function deriveKineticNarratives(params: {
   const {
     pipelineStages,
     nodes,
+    implementSubmodule,
     advisor,
     reworkBus,
     normalizedRuns,
@@ -41,7 +48,7 @@ export function deriveKineticNarratives(params: {
   const blockedNode = pipelineStages.map((s) => nodes[s]).find((n) => n?.cls === "blocked");
   const lastRun = normalizedRuns[normalizedRuns.length - 1];
   const lastSteps = lastRun ? extractLiveBurnSteps(lastRun.raw.events) : [];
-  const latestTickerText =
+  let latestTickerText =
     blockedNode || detail.state.status === "waiting"
       ? blockedNode?.stepText || lastRun?.outLabel || advisor.stepText || "等待人工裁决"
       : advisor.cls === "live"
@@ -59,8 +66,16 @@ export function deriveKineticNarratives(params: {
   let tickerBadge = stageMeta(fallbackStage).label;
   let tickerTone: "live" | "blocked" | "done" | "returned" | "idle" = "idle";
 
-  if (blockedNode || detail.state.status === "waiting") {
-    const lbl = blockedNode?.label ?? stageMeta(fallbackStage).label;
+  const parentBlocked =
+    detail.state.status === "waiting" ||
+    pipelineStages.some((s) => s !== "implement" && nodes[s]?.cls === "blocked");
+
+  if (parentBlocked) {
+    const parentBlockedNode = pipelineStages
+      .filter((s) => s !== "implement")
+      .map((s) => nodes[s])
+      .find((n) => n?.cls === "blocked");
+    const lbl = parentBlockedNode?.label ?? stageMeta(fallbackStage).label;
     headline = `人类硬红线停靠 · 挂起在「${lbl}」等待确认后继续流转`;
     subline = "已保留完整流转现场，点击节点或上方决策卡处理";
     tickerBadge = lbl;
@@ -73,6 +88,37 @@ export function deriveKineticNarratives(params: {
     subline = "常规技术阻塞由顾问自决回流实施，五条人类硬红线守卫中";
     tickerBadge = advisor.code === "TR" ? "TR 异常研判" : "AD 顾问旁路";
     tickerTone = "blocked";
+  } else if (implementSubmodule && implementSubmodule.aggregateCls === "blocked") {
+    const waitingChild = implementSubmodule.waitingItems[0];
+    headline = waitingChild
+      ? `裂变实施挂起 · 子卡「${waitingChild.task.id}」等待人工裁决 (${implementSubmodule.doneCount}/${implementSubmodule.totalCount})`
+      : `裂变实施挂起 · 子卡等待人工裁决 (${implementSubmodule.doneCount}/${implementSubmodule.totalCount})`;
+    subline = `${implementSubmodule.modeBadge} · 点击对应子卡可跳转处理待决问题`;
+    tickerBadge = "实施分片";
+    tickerTone = "blocked";
+    latestTickerText = waitingChild
+      ? `${waitingChild.task.id} ${waitingChild.task.title} · 等你决定`
+      : "子卡等待裁决";
+  } else if (implementSubmodule && implementSubmodule.aggregateCls === "live") {
+    const { activeWaveNumber, waves, runningItems, doneCount, totalCount, modeBadge } =
+      implementSubmodule;
+    const waveTag = `第 ${activeWaveNumber ?? 1}/${waves.length} 波`;
+    if (runningItems.length > 1) {
+      headline = `裂变并行实施中 · ${waveTag} ${runningItems.length} 张子卡并发推进 (${doneCount}/${totalCount} 完成)`;
+    } else if (runningItems.length === 1) {
+      const curr = runningItems[0]!;
+      headline = `裂变实施推进中 · ${waveTag}「${curr.task.id}」正在${curr.stageLabel} (${doneCount}/${totalCount} 完成)`;
+    } else {
+      headline = `裂变实施调度中 · ${modeBadge} (${doneCount}/${totalCount} 完成)`;
+    }
+    subline = `${modeBadge} · 各波次子卡合入父工作树后自动唤醒「验真」总集成`;
+    tickerBadge = `实施 · W${activeWaveNumber ?? 1}`;
+    tickerTone = "live";
+    const activeWave = waves.find((w) => w.waveNumber === activeWaveNumber);
+    const focusChild = runningItems[0] ?? activeWave?.items.find((it) => it.cls !== "done");
+    latestTickerText = focusChild
+      ? `${focusChild.task.id} ${focusChild.task.title} · ${focusChild.stageLabel}`
+      : `${doneCount}/${totalCount} 子卡推进中`;
   } else if (reworkBus.active && liveNode) {
     headline = `第 ${reworkBus.rounds} 轮打回修复 · 回流总线正在驱动「${liveNode.label}」`;
     subline = "底部红色能量束携带打回上下文回流至实施端口";

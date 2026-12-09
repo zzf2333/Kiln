@@ -406,4 +406,108 @@ describe("DetailView kinetic flowchart & drawer behavior", () => {
       document.documentElement.removeAttribute("data-reduced-motion");
     }
   });
+
+  it("renders split child topological waves inside 03 实施 station without duplicating the detached child list", async () => {
+    const parentDetail = makeDetail({
+      id: "t-split-parent",
+      title: "父任务裂变流程图展示",
+      status: "queued",
+      stage: "verify",
+      parallelVerify: true,
+      runs: [
+        makeRun({ stage: "intake", status: "done" }),
+        makeRun({ stage: "plan", status: "done" }),
+      ],
+    });
+    const childDetails = [
+      makeDetail({ id: "t-c-wave1", title: "基础令牌与原语", status: "done", stage: "deliver" }),
+      makeDetail({ id: "t-c-wave2a", title: "并行图表 A", status: "running", stage: "implement" }),
+      makeDetail({ id: "t-c-wave2b", title: "并行图表 B", status: "queued", stage: "implement" }),
+    ];
+
+    vi.stubGlobal("fetch", mockDetailFetch({ "t-split-parent": parentDetail }));
+    const store = new KilnWebStore();
+    store.getState().authMode = "local";
+    store.getState().tasks = [
+      {
+        ...parentDetail.card,
+        parent_id: null,
+        status: "queued",
+        stage: "verify",
+        round: null,
+        active_run_id: null,
+        effective_priority: "P1",
+        depends_on: [],
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0,
+      },
+      {
+        ...childDetails[0]!.card,
+        parent_id: "t-split-parent",
+        status: "done",
+        stage: "deliver",
+        round: 1,
+        active_run_id: null,
+        effective_priority: "P2",
+        depends_on: [],
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0,
+      },
+      {
+        ...childDetails[1]!.card,
+        parent_id: "t-split-parent",
+        status: "running",
+        stage: "implement",
+        round: 1,
+        active_run_id: "r-c-1",
+        effective_priority: "P2",
+        depends_on: ["t-c-wave1"],
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0,
+      },
+      {
+        ...childDetails[2]!.card,
+        parent_id: "t-split-parent",
+        status: "queued",
+        stage: null,
+        round: null,
+        active_run_id: null,
+        effective_priority: "P2",
+        depends_on: ["t-c-wave1"],
+        tokens: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        cost_usd: 0,
+      },
+    ];
+    const openSpy = vi.spyOn(store, "openTask");
+
+    await act(async () => {
+      store.openTask("t-split-parent");
+    });
+    await waitFor(() => {
+      expect(store.getState().taskDetails["t-split-parent"]).toBeTruthy();
+    });
+
+    const { container } = render(
+      <StoreContext.Provider value={store}>
+        <DetailView />
+      </StoreContext.Provider>,
+    );
+
+    const implModule = container.querySelector('[data-kinetic-id="implement"].k-impl-module');
+    expect(implModule).toBeTruthy();
+    expect(implModule?.classList.contains("live")).toBe(true);
+    expect(implModule?.textContent).toContain("混合 2 波 · 3 卡");
+    expect(implModule?.textContent).toContain("W1");
+    expect(implModule?.textContent).toContain("W2");
+    expect(implModule?.textContent).toContain("并行 x2");
+    expect(implModule?.textContent).toContain("已合入");
+    expect(implModule?.textContent).toContain("实施中");
+
+    // Detached "并行裂变子卡" bar should NOT duplicate the embedded 03 实施 module
+    expect(screen.queryByRole("region", { name: "并行裂变子卡" })).toBeNull();
+
+    // Clicking a child card inside 03 实施 navigates directly to that child task
+    fireEvent.click(screen.getByRole("button", { name: "t-c-wave2a" }));
+    expect(openSpy).toHaveBeenCalledWith("t-c-wave2a");
+  });
 });

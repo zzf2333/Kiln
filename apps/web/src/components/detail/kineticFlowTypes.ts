@@ -1,4 +1,5 @@
 import type { StageId } from "@kiln/protocol/web";
+import type { BootstrapTask } from "../../api/types";
 import type { computeStationStatus, NormalizedRun } from "./detailHelpers";
 
 export type StationCls = ReturnType<typeof computeStationStatus>["cls"];
@@ -68,6 +69,35 @@ export interface KineticReworkBus {
   targetId: string | null;
 }
 
+export interface KineticSubtaskItem {
+  task: BootstrapTask;
+  dependsOnIds: string[];
+  waitingOnWaveNumbers: number[];
+  cls: StationCls;
+  stageLabel: string;
+}
+
+export interface KineticSubtaskWave {
+  waveNumber: number;
+  mode: "parallel" | "serial";
+  status: StationCls;
+  items: KineticSubtaskItem[];
+}
+
+export interface KineticImplementSubmodule {
+  topologyMode: "parallel" | "serial" | "mixed" | "single";
+  modeBadge: string;
+  waves: KineticSubtaskWave[];
+  doneCount: number;
+  totalCount: number;
+  aggregateCls: StationCls;
+  aggregateSub: string;
+  activeWaveNumber: number | null;
+  runningItems: KineticSubtaskItem[];
+  waitingItems: KineticSubtaskItem[];
+  summaryText: string;
+}
+
 export interface KineticCircuitModel {
   isParallelVerify: boolean;
   preForkStages: StageId[];
@@ -75,10 +105,12 @@ export interface KineticCircuitModel {
   postForkStages: StageId[];
   linearStages: StageId[];
   gridTemplateColumns: string;
+  stageMinWidthPx: number;
   advColStart: number;
   redlineColStart: number;
   hasRightRedlineSlot: boolean;
   nodes: Record<string, KineticStageNode>;
+  implementSubmodule: KineticImplementSubmodule | null;
   advisor: KineticAdvisorNode;
   syncGate: KineticSyncGate;
   reworkBus: KineticReworkBus;
