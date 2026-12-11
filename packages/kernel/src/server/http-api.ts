@@ -4,7 +4,6 @@ import path from "node:path";
 import { Hono, type Context } from "hono";
 import { z, ZodError } from "zod";
 import {
-  AcceptVerificationReportSchema,
   AutonomyModeSchema,
   CardContractSchema,
   CardLimitsSchema,
@@ -193,11 +192,11 @@ import {
   type EmbeddedStaticAssets,
 } from "./static-files.js";
 import {
-  buildRunOverviewSummary,
   detectAvailableTuiTerminals,
   launchNativeAgentTui,
   resolveNativeTuiCommand,
 } from "./tui-launcher.js";
+import { loadProjectedTaskRuns, resolveRawTaskRunHttpResult } from "./run-detail-projection.js";
 import { extractActiveSteerNotes } from "./orchestrator-handoff.js";
 import { buildUpsertedSpaceConfig } from "./accept-guidance.js";
 import { ProbeCheckRequestSchema, runReadOnlyProbeCheck } from "./probe-check-proxy.js";
@@ -1633,8 +1632,15 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     });
   });
 
+  app.get("/api/tasks/:id/runs/:dirName", (c) => {
+    const taskId = requireExistingTask(c.req.param("id"));
+    const res = resolveRawTaskRunHttpResult(store, taskId, c.req.param("dirName"));
+    return c.json(res.body, res.status);
+  });
+
   app.get("/api/tasks/:id", async (c) => {
     const taskId = requireExistingTask(c.req.param("id"));
+    const compact = !/^(1|true)$/.test(c.req.query("includeRaw") ?? "");
     const card = store.readTaskCard(taskId);
     const stateEvents = store.readStateEvents(taskId);
     const derived = deriveTaskStatus(card, stateEvents);
@@ -1650,64 +1656,17 @@ export function createHttpApiApp(deps: HttpApiDependencies): Hono {
     const spaceConfig = store.readSpace(card.space);
     const usageTurns = store.listUsageTurns({ taskId });
 
-    const runs: Array<Record<string, unknown>> = [];
-    const runMetas: RunMeta[] = [];
-    let latestMeta: RunMeta | null = null;
-    const runsDir = store.paths.runsDir(taskId);
-    if (fs.existsSync(runsDir)) {
-      const dirNames = fs
-        .readdirSync(runsDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-        .map((entry) => assertSafeSegment(entry.name, "runDirName"))
-        .sort((a, b) => a.localeCompare(b));
-
-      for (const runDirName of dirNames) {
-        const meta = readYamlOptional(store.paths.runYaml(taskId, runDirName), RunMetaSchema);
-        if (meta) {
-          latestMeta = meta;
-          runMetas.push(meta);
-        }
-        const handoff = readOptionalText(store.paths.handoffMd(taskId, runDirName));
-        const receipt = readOptionalText(store.paths.receiptMd(taskId, runDirName));
-        const gate = readYamlOptional(store.paths.gateYaml(taskId, runDirName), GateReportSchema);
-        const acceptReport = readYamlOptional(
-          store.paths.runAcceptReportYaml(taskId, runDirName),
-          AcceptVerificationReportSchema,
-        );
-        const events = readNdjsonValidated(
-          store.paths.runEventsNdjson(taskId, runDirName),
-          RunEventSchema,
-        );
-        const exitEv = [...events].reverse().find((e) => e.kind === "exit");
-        const overview = buildRunOverviewSummary({
-          card,
-          meta,
-          receipt,
-          gate,
-          events,
-          usageTurns,
-          pricing,
-          dirName: runDirName,
-          activeRunId: derived.activeRunId,
-          taskStatus: derived.status,
-          spaceRepoPath: spaceConfig?.repo_path,
-        });
-
-        runs.push({
-          dirName: runDirName,
-          meta,
-          handoff,
-          receipt,
-          gate,
-          ...(acceptReport ? { acceptReport } : {}),
-          events,
-          eventsCount: events.length,
-          ...(meta?.started_at ? { startedAt: meta.started_at } : {}),
-          endedAt: exitEv ? exitEv.at : null,
-          ...overview,
-        });
-      }
-    }
+    const { runs, runMetas, latestMeta } = loadProjectedTaskRuns({
+      store,
+      taskId,
+      card,
+      usageTurns,
+      pricing,
+      activeRunId: derived.activeRunId,
+      taskStatus: derived.status,
+      spaceRepoPath: spaceConfig?.repo_path,
+      compact,
+    });
 
     let liveViewUrl: string | null = null;
     if (latestMeta && backendRegistry && backendRegistry.has(latestMeta.backend_id)) {

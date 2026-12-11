@@ -125,6 +125,7 @@ export interface StageLedgerItem {
   retroSummary: string | null;
   rawReceipt: string | null;
   rawHandoff: string | null;
+  hasHandoff?: boolean;
 }
 
 export interface StageLedgerGroup {

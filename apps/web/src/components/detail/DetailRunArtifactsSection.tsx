@@ -1,4 +1,6 @@
-import type { TaskDetailResponse } from "../../api/types";
+import { useEffect, useState } from "react";
+import { fetchTaskRunRaw } from "../../api/run-raw";
+import type { TaskDetailResponse, TaskRunRawResponse } from "../../api/types";
 import { CheckIcon } from "../Icons";
 import { MarkdownContent } from "../MarkdownContent";
 import { splitFrontmatter } from "../../state/format";
@@ -35,6 +37,42 @@ export function DetailRunArtifactsSection({
   onSelectRun,
   onOpenRunTui,
 }: DetailRunArtifactsSectionProps) {
+  const [loadedRaw, setLoadedRaw] = useState<TaskRunRawResponse | null>(null);
+  const [rawLoading, setRawLoading] = useState(false);
+
+  const runDirName = selectedRun.raw.dirName;
+  useEffect(() => {
+    setLoadedRaw(null);
+    setRawLoading(false);
+  }, [detail.card.id, runDirName]);
+
+  const ensureRawLoaded = (): void => {
+    if (loadedRaw || rawLoading) return;
+    setRawLoading(true);
+    void fetchTaskRunRaw(detail.card.id, runDirName)
+      .then((res) => setLoadedRaw(res))
+      .catch(() => {})
+      .finally(() => setRawLoading(false));
+  };
+
+  const hasHandoff = Boolean(selectedRun.raw.handoff || selectedRun.raw.hasHandoff);
+  const effectiveHandoff = selectedRun.raw.handoff ?? loadedRaw?.handoff ?? null;
+  const effectiveEvents = loadedRaw?.events ?? selectedRun.raw.events;
+  const totalEventsCount =
+    loadedRaw?.eventsCount ?? selectedRun.raw.eventsCount ?? effectiveEvents.length;
+
+  useEffect(() => {
+    if ((showHandoff || !selectedRun.raw.receipt) && hasHandoff && !effectiveHandoff) {
+      ensureRawLoaded();
+    }
+  }, [showHandoff, selectedRun.raw.receipt, hasHandoff, effectiveHandoff]);
+
+  useEffect(() => {
+    if (showRawEvents && selectedRun.raw.eventsTruncated && !loadedRaw) {
+      ensureRawLoaded();
+    }
+  }, [showRawEvents, selectedRun.raw.eventsTruncated, loadedRaw]);
+
   return (
     <section className="ledger-section">
       <div className="ledger-sec-bar">
@@ -151,37 +189,55 @@ export function DetailRunArtifactsSection({
           })()
         : null}
 
-      {selectedRun.raw.handoff ? (
+      {hasHandoff ? (
         <LedgerFold
           key={`${detail.card.id}-handoff-${selectedRun.raw.dirName}`}
           foldId="handoff"
           title="本步交接上下文（HANDOFF.md）"
           defaultOpen={showHandoff || !selectedRun.raw.receipt}
           forceOpen={showHandoff}
+          onOpenChange={(open) => {
+            if (open && !effectiveHandoff) ensureRawLoaded();
+          }}
         >
           <div className="ledger-doc-sheet">
-            <MarkdownContent text={selectedRun.raw.handoff} />
+            {effectiveHandoff ? (
+              <MarkdownContent text={effectiveHandoff} />
+            ) : (
+              <p className="muted" style={{ fontSize: "12px", margin: 0 }}>
+                {rawLoading ? "正在按需加载完整交接单…" : "展开后按需加载交接单正文"}
+              </p>
+            )}
           </div>
         </LedgerFold>
       ) : null}
 
-      {selectedRun.raw.events.length > 0 ? (
+      {totalEventsCount > 0 ? (
         <div className="ledger-raw-events">
           <div className="events-toggle-row">
-            <span className="ledger-doc-title">执行事件流（{selectedRun.raw.events.length}）</span>
-            <button type="button" className="btn btn-sm" onClick={onToggleRawEvents}>
-              {showRawEvents
-                ? "收起原始执行事件"
-                : `展开原始执行事件（${selectedRun.raw.events.length}）`}
+            <span className="ledger-doc-title">执行事件流（{totalEventsCount}）</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                if (!showRawEvents && selectedRun.raw.eventsTruncated && !loadedRaw) {
+                  ensureRawLoaded();
+                }
+                onToggleRawEvents();
+              }}
+            >
+              {showRawEvents ? "收起原始执行事件" : `展开原始执行事件（${totalEventsCount}）`}
             </button>
           </div>
           {!showRawEvents ? (
             <p className="muted events-collapsed-hint">
               完整步骤细节默认折叠；可点击右上角「打开原生 TUI」，或按需展开原始事件流。
             </p>
+          ) : rawLoading && selectedRun.raw.eventsTruncated && !loadedRaw ? (
+            <p className="muted events-collapsed-hint">正在按需加载完整执行事件…</p>
           ) : (
             <div className="code" style={{ marginTop: "8px" }}>
-              {selectedRun.raw.events.map(formatRawRunEvent).join("\n")}
+              {effectiveEvents.map(formatRawRunEvent).join("\n")}
             </div>
           )}
         </div>

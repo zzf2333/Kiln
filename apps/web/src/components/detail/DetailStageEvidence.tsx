@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { acceptEvidenceUrl } from "../../api/client";
-import type { TaskAttachment } from "../../api/types";
+import { fetchTaskRunRaw } from "../../api/run-raw";
+import type { TaskAttachment, TaskRunRawResponse } from "../../api/types";
 import { MarkdownContent } from "../MarkdownContent";
 import { formatRawRunEvent } from "./detailHelpers";
 import { ArrowRightGlyph, ImageGlyph, ShieldGlyph, ZoomInGlyph } from "./DetailStageIcons";
@@ -29,6 +30,23 @@ export function DetailStageEvidence({
   onOpenCustomLightbox,
 }: DetailStageEvidenceProps) {
   const [showRawEvents, setShowRawEvents] = useState(false);
+  const [loadedRaw, setLoadedRaw] = useState<TaskRunRawResponse | null>(null);
+  const [rawLoading, setRawLoading] = useState(false);
+
+  const runDirName = item.run?.raw.dirName ?? item.sourceDirName ?? null;
+  useEffect(() => {
+    setLoadedRaw(null);
+    setRawLoading(false);
+  }, [taskId, runDirName]);
+
+  const ensureRawLoaded = (): void => {
+    if (!runDirName || loadedRaw || rawLoading) return;
+    setRawLoading(true);
+    void fetchTaskRunRaw(taskId, runDirName)
+      .then((res) => setLoadedRaw(res))
+      .catch(() => {})
+      .finally(() => setRawLoading(false));
+  };
 
   const report = item.acceptReport;
   const scenarios = item.scenarios;
@@ -40,7 +58,10 @@ export function DetailStageEvidence({
   );
   const hasAcceptSection = Boolean(report) || scenarios.length > 0;
   const shownPaths = filesExpanded ? item.changedPaths : item.changedPaths.slice(0, 8);
-  const rawEvents = item.run?.raw.events ?? [];
+  const rawEvents = loadedRaw?.events ?? item.run?.raw.events ?? [];
+  const totalEventsCount = loadedRaw?.eventsCount ?? item.run?.raw.eventsCount ?? rawEvents.length;
+  const hasHandoff = Boolean(item.rawHandoff || item.hasHandoff);
+  const effectiveHandoff = item.rawHandoff ?? loadedRaw?.handoff ?? null;
 
   return (
     <>
@@ -275,34 +296,54 @@ export function DetailStageEvidence({
           </LedgerFold>
         ) : null}
 
-        {item.rawHandoff ? (
+        {hasHandoff ? (
           <LedgerFold
             key={`${taskId}-handoff-${item.id}`}
             foldId="handoff"
             title="执行交接单（HANDOFF.md）"
+            onOpenChange={(open) => {
+              if (open && !effectiveHandoff) ensureRawLoaded();
+            }}
           >
             <div className="ledger-doc-sheet">
-              <MarkdownContent text={item.rawHandoff} />
+              {effectiveHandoff ? (
+                <MarkdownContent text={effectiveHandoff} />
+              ) : (
+                <p className="muted" style={{ fontSize: "12px", margin: 0 }}>
+                  {rawLoading ? "正在按需加载完整交接单…" : "展开后按需加载交接单正文"}
+                </p>
+              )}
             </div>
           </LedgerFold>
         ) : null}
 
-        {rawEvents.length > 0 ? (
+        {totalEventsCount > 0 ? (
           <div className="raw-events-wrap">
             <button
               type="button"
               className="tui-ghost-btn"
-              onClick={() => setShowRawEvents((v) => !v)}
+              onClick={() => {
+                if (!showRawEvents && item.run?.raw.eventsTruncated && !loadedRaw) {
+                  ensureRawLoaded();
+                }
+                setShowRawEvents((v) => !v);
+              }}
             >
-              {showRawEvents ? "收起原始执行事件" : `展开原始执行事件 (${rawEvents.length})`}
+              {showRawEvents ? "收起原始执行事件" : `展开原始执行事件 (${totalEventsCount})`}
             </button>
             {showRawEvents ? (
-              <pre className="raw-pre mono">
-                {rawEvents
-                  .slice(-40)
-                  .map((ev) => formatRawRunEvent(ev))
-                  .join("\n")}
-              </pre>
+              rawLoading && item.run?.raw.eventsTruncated && !loadedRaw ? (
+                <p className="muted" style={{ fontSize: "12px", margin: "6px 0 0" }}>
+                  正在按需加载完整执行事件…
+                </p>
+              ) : (
+                <pre className="raw-pre mono">
+                  {rawEvents
+                    .slice(-40)
+                    .map((ev) => formatRawRunEvent(ev))
+                    .join("\n")}
+                </pre>
+              )
             ) : null}
           </div>
         ) : null}

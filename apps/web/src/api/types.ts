@@ -392,10 +392,12 @@ export interface TaskRunDetail {
   dirName: string;
   meta: RunMeta | null;
   handoff: string | null;
+  hasHandoff?: boolean;
   receipt: string | null;
   gate: GateReport | null;
   events: RunEvent[];
   eventsCount: number;
+  eventsTruncated?: boolean;
   startedAt?: string;
   endedAt?: string | null;
   status?: string;
@@ -403,6 +405,14 @@ export interface TaskRunDetail {
   ioSummary?: RunIoSummary;
   antiDriftSummary?: RunAntiDriftSummary;
   acceptReport?: AcceptVerificationReport;
+}
+
+export interface TaskRunRawResponse {
+  dirName: string;
+  handoff: string | null;
+  receipt: string | null;
+  events: RunEvent[];
+  eventsCount: number;
 }
 
 export interface ActiveAcceptEnvSnapshot {

@@ -6,6 +6,7 @@ export interface LedgerFoldProps {
   rightMeta?: ReactNode;
   defaultOpen?: boolean;
   forceOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }
 
@@ -15,12 +16,16 @@ export function LedgerFold({
   rightMeta,
   defaultOpen = false,
   forceOpen,
+  onOpenChange,
   children,
 }: LedgerFoldProps) {
   const [isOpen, setIsOpen] = useState(Boolean(defaultOpen || forceOpen));
 
   useEffect(() => {
-    if (forceOpen) setIsOpen(true);
+    if (forceOpen) {
+      setIsOpen(true);
+      onOpenChange?.(true);
+    }
   }, [forceOpen]);
 
   return (
@@ -29,7 +34,11 @@ export function LedgerFold({
         className="ledger-doc-summary"
         onClick={(e) => {
           e.preventDefault();
-          setIsOpen((prev) => !prev);
+          setIsOpen((prev) => {
+            const next = !prev;
+            onOpenChange?.(next);
+            return next;
+          });
         }}
       >
         <span className="ledger-doc-title">{title}</span>

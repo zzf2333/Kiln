@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { StageId } from "@kiln/protocol/web";
 import type { TaskAttachment } from "../api/types";
+import { downloadMarkdownText, resolveHandoffClipboardText } from "../api/run-raw";
 import { AttachmentLightbox } from "../components/AttachmentLightbox";
 import { CheckpointPopover } from "../components/CheckpointPopover";
 import { DeliverPrModal } from "../components/DeliverPrModal";
@@ -414,19 +415,21 @@ export function DetailView() {
   const taskAttachmentUrl = (att: TaskAttachment): string =>
     `/api/tasks/${encodeURIComponent(card.id)}/attachments/${encodeURIComponent(att.id)}`;
 
-  const buildHandoffContent = (): string =>
-    [
-      `# ${card.id}: ${card.title}`,
-      `space: ${card.space} | track: ${taskState.track} | contract_version: v${taskState.contractVersion}`,
-      `goal: ${card.contract.goal}`,
-      `accept_cmd: ${card.contract.accept_cmd}`,
-      selectedRun?.raw.handoff ?? brief,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+  const loadHandoffContent = (): Promise<string> =>
+    resolveHandoffClipboardText({
+      taskId: card.id,
+      title: card.title,
+      space: card.space,
+      track: taskState.track,
+      contractVersion: taskState.contractVersion,
+      goal: card.contract.goal,
+      acceptCmd: card.contract.accept_cmd,
+      brief,
+      selectedRun: selectedRun?.raw,
+    });
 
   const handleCopyHandoff = async (): Promise<void> => {
-    const content = buildHandoffContent();
+    const content = await loadHandoffContent();
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(content);
@@ -439,31 +442,13 @@ export function DetailView() {
     }
   };
 
-  const handleDownloadHandoff = (): void => {
-    const content = buildHandoffContent();
-    if (
-      typeof document === "undefined" ||
-      typeof Blob === "undefined" ||
-      typeof URL === "undefined" ||
-      typeof URL.createObjectURL !== "function"
-    ) {
+  const handleDownloadHandoff = async (): Promise<void> => {
+    const content = await loadHandoffContent();
+    if (!downloadMarkdownText(`${card.id}-HANDOFF.md`, content)) {
       store.showToast("当前环境不支持文件下载");
       return;
     }
-    const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-    const objectUrl = URL.createObjectURL(blob);
-    try {
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = `${card.id}-HANDOFF.md`;
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      store.showToast(`已下载 ${card.id}-HANDOFF.md`);
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
+    store.showToast(`已下载 ${card.id}-HANDOFF.md`);
   };
 
   const stateEventsList = detail.stateEvents ?? [];

@@ -253,6 +253,7 @@ function buildRunItem(params: {
     retroSummary: null,
     rawReceipt: run.raw.receipt,
     rawHandoff: run.raw.handoff,
+    hasHandoff: Boolean(run.raw.handoff || run.raw.hasHandoff),
   };
 }
 
