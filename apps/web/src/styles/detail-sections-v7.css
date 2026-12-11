@@ -592,4 +592,115 @@
     font-size: 11px;
     color: var(--t1);
   }
+
+  /* ---------- 5. DecisionBox 通俗分层排版（Inbox / Detail / Resolve 通用） ---------- */
+  .decision-q {
+    white-space: normal;
+    font-size: 13.5px;
+    line-height: 1.68;
+    color: var(--t1);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .decision-q p {
+    margin: 0 0 8px;
+  }
+  .decision-q p:last-child {
+    margin-bottom: 0;
+  }
+  .decision-q ul,
+  .decision-q ol {
+    margin: 4px 0 8px;
+    padding-left: 18px;
+  }
+  .decision-q li + li {
+    margin-top: 4px;
+  }
+  .decision-q pre {
+    margin: 8px 0;
+  }
+  .decision-plain-callout {
+    padding: 10px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--ask-line);
+    background: var(--ask-soft);
+    color: var(--t1);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  .decision-context-block {
+    padding: 10px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--surface-well);
+    color: var(--t2);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  .decision-section-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--t2);
+    margin-bottom: 5px;
+  }
+  .decision-section-label.is-plain {
+    color: var(--ask-fg);
+  }
+  .decision-question-block {
+    min-width: 0;
+  }
+  .decision-tech-fold {
+    margin-top: 2px;
+    font-size: 12px;
+  }
+  .decision-tech-fold > summary {
+    cursor: pointer;
+    user-select: none;
+  }
+  .decision-tech-raw {
+    margin-top: 6px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--surface-well);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 11.5px;
+    line-height: 1.55;
+  }
+  .opt-consequence-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+  .opt-act-code {
+    font-size: 11px;
+    color: var(--t3);
+  }
+  .opt-effect {
+    margin-top: 5px;
+    line-height: 1.6;
+  }
+  .opt-effect p {
+    margin: 0 0 4px;
+  }
+  .opt-effect p:last-child {
+    margin-bottom: 0;
+  }
+  .decision-accept-cmd-wrap,
+  .decision-note-wrap {
+    margin-top: 10px;
+  }
+  .decision-accept-cmd-label {
+    display: block;
+    font-size: 12px;
+    margin-bottom: 4px;
+  }
+  .decision-accept-cmd-hint {
+    font-size: 11.5px;
+    margin: 4px 0 0;
+  }
 }

@@ -152,7 +152,13 @@ import {
   formatGatePassedTokenCapQuestion,
   isConvergenceLimitReason,
   resolveChildCardMaxTokens,
+  resolveLastRunRawTokens,
 } from "./convergence-guards.js";
+import {
+  buildGatePassedTokenCapOptions,
+  canSalvageRawTokenBreakerRun,
+  resolveGatePassedProceedStage,
+} from "./raw-token-salvage.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import { captureHostEnvironmentSnapshot } from "./host-snapshot.js";
 import type { RemoteNotifier } from "./remote-notify.js";
@@ -5987,7 +5993,16 @@ export class KilnOrchestrator {
         contractVersion: runMeta.contract_version,
       };
 
-      if (exitEvent?.reason === "failed") {
+      if (
+        exitEvent?.reason === "failed" &&
+        !canSalvageRawTokenBreakerRun({
+          store: this.store,
+          taskId,
+          runDirName,
+          runMeta,
+          exitEvent,
+        })
+      ) {
         await this.handleStageExitFailure(
           taskId,
           runDirName,
@@ -6148,7 +6163,11 @@ export class KilnOrchestrator {
 
   private ensureLeaseCommittedForDiskReceipt(taskId: string, runMeta: RunMeta): boolean {
     const lease = this.store.getStageLease(taskId);
-    if (!lease || lease.run_id !== runMeta.run_id) {
+    if (
+      !lease ||
+      lease.run_id !== runMeta.run_id ||
+      lease.contract_version !== runMeta.contract_version
+    ) {
       return false;
     }
     if (lease.state === "completed") {
@@ -7055,6 +7074,7 @@ export class KilnOrchestrator {
           reason: decision.reason,
           runId: runMeta.run_id,
           totalRawTokens: counters.totalRawTokens,
+          lastRunRawTokens: resolveLastRunRawTokens(this.store, taskId, runMeta.run_id),
           lifetimeImplementRounds: counters.totalImplementRounds,
           detail: failure.kind === "runtime_error" ? failure.message : undefined,
         }),
@@ -7812,6 +7832,7 @@ export class KilnOrchestrator {
           reason: stageDecision.reason,
           runId: runMeta.run_id,
           totalRawTokens: counters.totalRawTokens,
+          lastRunRawTokens: resolveLastRunRawTokens(this.store, taskId, runMeta.run_id),
           lifetimeImplementRounds: counters.totalImplementRounds,
         }),
         guard,
@@ -7823,30 +7844,13 @@ export class KilnOrchestrator {
       stageDecision.gatePassed &&
       (stageDecision.reason === "max_tokens_exceeded" ||
         stageDecision.reason === "max_raw_tokens_exceeded");
-    const afterCurrentStep = nextWorkflowStepAfter(
-      latestCard,
-      runMeta.step_index ?? null,
+    const proceedTargetStage = resolveGatePassedProceedStage({
+      card: latestCard,
+      stepIndex: runMeta.step_index ?? null,
       effectiveStage,
-      stageDecision.effectiveTrack,
-    );
-    const afterVerifyStep =
-      afterCurrentStep?.stage === "verify"
-        ? nextWorkflowStepAfter(
-            latestCard,
-            afterCurrentStep.stepIndex,
-            "verify",
-            stageDecision.effectiveTrack,
-          )
-        : afterCurrentStep;
-    const fallbackTargetStage =
-      afterVerifyStep?.stage ??
-      nextTaskStageAfter(latestCard, "verify", stageDecision.effectiveTrack);
-    const proceedTargetStage: StageId =
-      fallbackTargetStage && fallbackTargetStage !== "implement" && fallbackTargetStage !== "verify"
-        ? fallbackTargetStage
-        : hasReviewInPipeline
-          ? "review"
-          : "deliver";
+      effectiveTrack: stageDecision.effectiveTrack,
+      hasReviewInPipeline,
+    });
 
     const hasOutOfScopeWaiting =
       !gatePassedTokenCap &&
@@ -7870,36 +7874,13 @@ export class KilnOrchestrator {
         : `任务 "${latestCard.title}" 门禁或实施异常 (${stageDecision.reason})，请选择后续处理方式。`;
 
     const gateDecisionOptions = gatePassedTokenCap
-      ? [
-          proceedTargetStage === "review"
-            ? {
-                id: "opt-send-review",
-                label: "转入独立审查",
-                action: "resume" as const,
-                target_stage: "review" as const,
-                recommended: true,
-              }
-            : {
-                id: "opt-proceed-next",
-                label: proceedTargetStage === "accept" ? "进入真实验收" : "进入交付",
-                action: "resume" as const,
-                target_stage: proceedTargetStage,
-                recommended: true,
-              },
-          {
-            id: "opt-retry-implement",
-            label: "退回实施阶段修复",
-            action: "resume" as const,
-            target_stage: "implement" as const,
-            recommended: false,
-          },
-          {
-            id: "opt-cancel",
-            label: "取消任务",
-            action: "cancel" as const,
-            recommended: false,
-          },
-        ]
+      ? buildGatePassedTokenCapOptions({
+          proceedTargetStage,
+          reason: stageDecision.reason,
+          card: latestCard,
+          totalRawTokens: counters.totalRawTokens,
+          lastRunRawTokens: resolveLastRunRawTokens(this.store, taskId, runMeta.run_id),
+        })
       : [
           ...(canOfferQuarantineOption
             ? [
@@ -8688,15 +8669,20 @@ export class KilnOrchestrator {
     }
 
     if (isConvergenceLimitReason(reviewDecision.reason)) {
+      const targetStage: StageId =
+        parsedReceipt.ok && reviewDecision.reason === "max_raw_tokens_exceeded"
+          ? "implement"
+          : "review";
       this.transitionTaskToWaiting(
         taskId,
         buildConvergenceLimitPendingDecision({
           taskId,
           card,
-          stage: "review",
+          stage: targetStage,
           reason: reviewDecision.reason,
           runId: runMeta.run_id,
           totalRawTokens: counters.totalRawTokens,
+          lastRunRawTokens: resolveLastRunRawTokens(this.store, taskId, runMeta.run_id),
           lifetimeImplementRounds: counters.totalImplementRounds,
         }),
         guard,
@@ -9054,15 +9040,18 @@ export class KilnOrchestrator {
         }
 
         if (isConvergenceLimitReason(acceptDecision.reason)) {
+          const targetStage: StageId =
+            acceptDecision.reason === "max_raw_tokens_exceeded" ? "implement" : "accept";
           this.transitionTaskToWaiting(
             taskId,
             buildConvergenceLimitPendingDecision({
               taskId,
               card,
-              stage: "accept",
+              stage: targetStage,
               reason: acceptDecision.reason,
               runId: runMeta.run_id,
               totalRawTokens: counters.totalRawTokens,
+              lastRunRawTokens: resolveLastRunRawTokens(this.store, taskId, runMeta.run_id),
               lifetimeImplementRounds: counters.totalImplementRounds,
             }),
             guard,

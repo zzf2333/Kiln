@@ -1,17 +1,10 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { z } from "zod";
 import {
-  DecisionOptionSchema,
-  PendingDecisionSchema,
   getImplementAgentMode,
   getVerifyGateCheckMode,
-  parseFrontmatterMarkdown,
   type AcceptEntryKind,
   type AcceptServiceStatus,
   type AdvisorRequest,
-  type DecisionOption,
-  type PendingDecision,
   type RoleId,
   type StageId,
   type TaskCard,
@@ -22,6 +15,11 @@ import type { KilnStore } from "../store/index.js";
 import { resolveHandoffVerifierPolicy } from "./accept-guidance.js";
 import { buildReceiptTemplateSection } from "./orchestrator-receipt-templates.js";
 import { parseContextMapHeader } from "./context-map.js";
+import {
+  HUMAN_DECISION_WRITING_GUIDANCE,
+  extractDecisionFromNeedDecisionReceipt,
+  extractSection,
+} from "./decision-copy.js";
 import {
   compactHandoffSection,
   compactPlanForActiveSlice,
@@ -43,19 +41,12 @@ export {
   compactPlanForActiveSlice,
   compactReworkHandoff,
   extractActiveSteerNotes,
+  extractDecisionFromNeedDecisionReceipt,
+  extractSection,
   extractUnconsumedPostDispatchSteers,
   formatDecisionsForHandoff,
   hasUnconsumedPostDispatchSteer,
 };
-
-export function extractSection(markdownBody: string, heading: string): string {
-  const pattern = new RegExp(`^#{1,3}[ \\t]+${heading}(?:[ \\t:(（][^\\r\\n]*)?(?=\\r?\\n|$)`, "m");
-  const match = pattern.exec(markdownBody);
-  if (!match) return "";
-  const after = markdownBody.slice(match.index + match[0].length);
-  const next = /^#{1,3}[ \t]+/m.exec(after);
-  return (next ? after.slice(0, next.index) : after).trim();
-}
 
 export interface HandoffPayload {
   stablePrefix: string;
@@ -378,6 +369,7 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
   const genericProtocolNote = mcpEnabled
     ? [
         `请使用 kiln-mcp 工具（wb_get_context / wb_read_ledger / wb_submit_receipt / wb_ask_decision）提交阶段产物。`,
+        HUMAN_DECISION_WRITING_GUIDANCE,
         ...(advisorRoutingHint ? [advisorRoutingHint] : []),
       ].join("\n")
     : isReadOnlyNoMcp
@@ -385,13 +377,19 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
           `当前为只读无 MCP 会话（已禁用文件写入工具）：严禁尝试写盘或寻找写文件方式。`,
           `- 每个需核查的文件或目录最多读取 1 次，完成核对后立即停止调用任何工具！`,
           `- 请在**最终回复正文**中直接原样输出完整阶段回执（第一行必须是 \`---\`，不要包裹 \`\`\`markdown 代码围栏，且包含全部必需二级标题）；\`kilnd\` 将自动校验并持久化回执。`,
-          `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
+          ...(role === "advisor"
+            ? [
+                `- 若遇到阻塞必须由人工拍板，请在回执 frontmatter 填写 \`outcome: need_decision\`，并在正文用大白话写明前因、卡点、后果与建议方案。`,
+                HUMAN_DECISION_WRITING_GUIDANCE,
+              ]
+            : []),
           ...(advisorRoutingHint ? [advisorRoutingHint] : []),
         ].join("\n")
       : [
           `当前执行环境未注入 MCP，请严格遵守文件降级协议：`,
           `- 阶段回执**只能**写入下文末尾「# 本轮执行指令」给出的**工作区外回执投递绝对路径**；**严禁在当前项目工作区 (\`cwd\`) 内创建回执或任何临时协议文件**，否则必触发 \`scope_ok=false\` 范围门禁拦截！`,
-          `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
+          `- 若遇到阻塞需要裁决，请在回执 frontmatter 填写 outcome: need_decision、category、reason（≤24字短中文标签）、question 与 options，并在正文 "## 未完成或待决问题" 写明详情。`,
+          HUMAN_DECISION_WRITING_GUIDANCE,
           ...(advisorRoutingHint ? [advisorRoutingHint] : []),
         ].join("\n");
 
@@ -716,131 +714,6 @@ export function buildHandoffPayload(params: BuildHandoffParams): HandoffPayload 
 
 export function buildHandoffMarkdown(params: BuildHandoffParams): string {
   return buildHandoffPayload(params).fullMarkdown;
-}
-
-export function extractDecisionFromNeedDecisionReceipt(
-  rawReceipt: string,
-  taskId: string,
-  runId: string,
-  contractVersion: number,
-  body: string,
-): PendingDecision {
-  const parsedFm = parseFrontmatterMarkdown(rawReceipt).frontmatter;
-  const issueSection = extractSection(body, "未完成或待决问题") || extractSection(body, "待决问题");
-
-  const question =
-    typeof parsedFm.question === "string" && parsedFm.question.trim().length > 0
-      ? parsedFm.question.trim()
-      : issueSection
-          .split(/\r?\n/)
-          .find((l) => l.trim().length > 0)
-          ?.trim() || `任务 "${taskId}" 在执行过程中提出待决问题，请确认继续方案`;
-
-  const reason =
-    typeof parsedFm.reason === "string" && parsedFm.reason.trim().length > 0
-      ? parsedFm.reason.trim()
-      : "worker_need_decision";
-
-  const category =
-    typeof parsedFm.category === "string" && parsedFm.category.trim().length > 0
-      ? parsedFm.category.trim()
-      : "worker_decision";
-
-  let options: DecisionOption[] | null = null;
-  if (Array.isArray(parsedFm.options)) {
-    const parsedOpts = z.array(DecisionOptionSchema).min(1).safeParse(parsedFm.options);
-    if (parsedOpts.success) {
-      options = parsedOpts.data;
-    }
-  }
-
-  if (!options) {
-    const parsedFromBullets: DecisionOption[] = [];
-    for (const line of body.split(/\r?\n/)) {
-      const m =
-        /^[-*]\s+\[([^\]]+)\]\s+(.+?)(?:\s+\(action:\s*(resume|return_external|finish|cancel)\))?$/i.exec(
-          line.trim(),
-        );
-      if (m) {
-        parsedFromBullets.push(
-          DecisionOptionSchema.parse({
-            id: m[1]!.trim(),
-            label: m[2]!.trim(),
-            action: (m[3]?.toLowerCase() ?? "resume") as DecisionOption["action"],
-            recommended: parsedFromBullets.length === 0,
-          }),
-        );
-      }
-    }
-    if (parsedFromBullets.length > 0) {
-      options = parsedFromBullets;
-    }
-  }
-
-  let strippedReturnExternal = false;
-  if (options) {
-    const filtered = options.filter((opt) => opt.action !== "return_external");
-    if (filtered.length !== options.length) {
-      strippedReturnExternal = true;
-      options = filtered;
-    }
-  }
-
-  if (!options || options.length === 0) {
-    options = [
-      DecisionOptionSchema.parse({
-        id: "opt-resume",
-        label: "确认澄清并继续推进当前阶段",
-        action: "resume",
-        target_stage: "implement",
-        recommended: true,
-      }),
-      DecisionOptionSchema.parse({
-        id: "opt-cancel",
-        label: "取消任务",
-        action: "cancel",
-        recommended: false,
-      }),
-    ];
-  } else if (strippedReturnExternal) {
-    if (!options.some((opt) => opt.action === "resume")) {
-      options.unshift(
-        DecisionOptionSchema.parse({
-          id: "opt-resume",
-          label: "确认澄清并继续推进当前阶段",
-          action: "resume",
-          target_stage: "implement",
-          recommended: !options.some((opt) => opt.recommended),
-        }),
-      );
-    }
-    if (!options.some((opt) => opt.action === "cancel")) {
-      options.push(
-        DecisionOptionSchema.parse({
-          id: "opt-cancel",
-          label: "取消任务",
-          action: "cancel",
-          recommended: false,
-        }),
-      );
-    }
-  }
-
-  const effectiveQuestion = strippedReturnExternal
-    ? `${question}\n\n（注：执行阶段不支持自动转入外部等待，已由内核移除不合法的 return_external 选项）`
-    : question;
-
-  return PendingDecisionSchema.parse({
-    id: `dec-${randomUUID().slice(0, 8)}`,
-    task_id: taskId,
-    run_id: runId,
-    contract_version: contractVersion,
-    reason,
-    category,
-    question: effectiveQuestion,
-    options,
-    created_at: new Date().toISOString(),
-  });
 }
 
 export { touchesHighRiskReviewPaths } from "./autonomy-policy.js";

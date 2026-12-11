@@ -1,8 +1,17 @@
 import { isGateReportPassed, type StageId } from "@kiln/protocol/web";
 import type { TaskDetailResponse, TaskRunDetail } from "../../api/types";
 import { fmtTime } from "../../state/format";
+import { parseReceiptDocument } from "./receiptParser";
 
-export type RunVisualState = "active" | "paused" | "paused_manual" | "returned" | "done";
+export type RunVisualState =
+  | "active"
+  | "paused"
+  | "paused_manual"
+  | "interrupted"
+  | "returned"
+  | "done";
+
+export type ConvergenceInterruptKind = "raw_tokens" | "run_turns" | "budget" | null;
 
 export interface NormalizedRun {
   raw: TaskRunDetail;
@@ -149,10 +158,121 @@ export function parseStageFromDir(dirName: string): StageId {
 
 export const isGatePassed = isGateReportPassed;
 
+type RunExitEvent = Extract<TaskRunDetail["events"][number], { kind: "exit" }>;
+
+function findLastExitEvent(
+  events: readonly TaskRunDetail["events"][number][],
+): RunExitEvent | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (ev.kind === "exit") return ev;
+  }
+  return undefined;
+}
+
+function detectRunConvergenceInterrupt(
+  events: readonly TaskRunDetail["events"][number][],
+): ConvergenceInterruptKind {
+  const ev = findLastExitEvent(events);
+  if (!ev || ev.reason !== "failed") return null;
+  const detail = (ev.detail ?? "").trim();
+  if (/^max_raw_tokens_exceeded\b/i.test(detail)) return "raw_tokens";
+  if (/^run_turns_exceeded\b/i.test(detail)) return "run_turns";
+  if (
+    /^(?:max_tokens_exceeded|max_cost_usd_exceeded|max_total_implement_rounds_exceeded|budget_exceeded)\b/i.test(
+      detail,
+    )
+  ) {
+    return "budget";
+  }
+  return null;
+}
+
+function classifyReceiptOutcome(
+  receipt: string | null | undefined,
+  stage: StageId,
+): { returned: boolean; reviewPassedClean: boolean } {
+  if (!receipt) return { returned: false, reviewPassedClean: false };
+  const trimmed = receipt.trim();
+  if (trimmed.startsWith("---")) {
+    const parsed = parseReceiptDocument(trimmed);
+    const verdict = parsed.verdict?.trim().toLowerCase();
+    const forgedReviewPass =
+      stage === "review" && verdict === "pass" && (parsed.p0 > 0 || parsed.p1 > 0);
+    return {
+      returned: verdict === "changes_requested" || verdict === "fail" || forgedReviewPass,
+      reviewPassedClean:
+        stage === "review" && verdict === "pass" && parsed.p0 === 0 && parsed.p1 === 0,
+    };
+  }
+  const returnedVerdict = /^\s*verdict:\s*(changes_requested|fail)\b/im.test(trimmed);
+  const forgedInline =
+    stage === "review" &&
+    /^\s*verdict:\s*pass\b/im.test(trimmed) &&
+    /^\s*p[01]:\s*[1-9]\d*\b/im.test(trimmed);
+  return {
+    returned: returnedVerdict || forgedInline,
+    reviewPassedClean:
+      stage === "review" &&
+      /^\s*verdict:\s*pass\b/im.test(trimmed) &&
+      !/^\s*p[01]:\s*[1-9]\d*\b/im.test(trimmed),
+  };
+}
+
+function isSalvagedPassRun(run: TaskRunDetail, stage: StageId): boolean {
+  if (stage === "accept") {
+    return Boolean(
+      run.acceptReport && run.acceptReport.verdict === "pass" && run.acceptReport.gate_ok,
+    );
+  }
+  if (stage === "review") {
+    return classifyReceiptOutcome(run.receipt, "review").reviewPassedClean;
+  }
+  if (stage === "implement" || stage === "verify") {
+    return run.gate !== null && isGatePassed(run.gate);
+  }
+  return false;
+}
+
+export function formatBlockedRunStatus(run: NormalizedRun): string {
+  if (run.visualState === "paused_manual") return "已暂停";
+  if (run.visualState === "interrupted") {
+    const kind = detectRunConvergenceInterrupt(run.raw.events);
+    if (kind === "raw_tokens") return "预算熔断";
+    if (kind === "run_turns") return "回合熔断";
+    return "熔断中断";
+  }
+  return "等你决定";
+}
+
+export function resolveRunLedgerTone(
+  run: NormalizedRun,
+  parsedVerdict?: string,
+): "done" | "live" | "blocked" | "returned" {
+  if (run.visualState === "active") return "live";
+  if (
+    run.visualState === "paused" ||
+    run.visualState === "paused_manual" ||
+    run.visualState === "interrupted"
+  ) {
+    return "blocked";
+  }
+  if (run.visualState === "returned") return "returned";
+  if (parsedVerdict === "changes_requested" || parsedVerdict === "fail") return "returned";
+  if (
+    run.raw.acceptReport &&
+    (run.raw.acceptReport.verdict !== "pass" || !run.raw.acceptReport.gate_ok)
+  ) {
+    return "returned";
+  }
+  return "done";
+}
+
 export function verdictMeta(vs: RunVisualState, stage: StageId): [string, string] {
   if (vs === "active") return ["进行中", "live"];
   if (vs === "paused") return ["等你决定", "ask"];
   if (vs === "paused_manual") return ["已暂停", "paused"];
+  if (vs === "interrupted") return ["熔断中断", "ask"];
   if (vs === "returned") return ["退回", "bad"];
   return [stage === "verify" || stage === "review" || stage === "accept" ? "通过" : "完成", "ok"];
 }
@@ -167,7 +287,7 @@ export function normalizeTaskRuns(detail: TaskDetailResponse, nowMs: number): No
       ? new Date(startIso).getTime()
       : nowMs;
 
-    const exitEvent = r.events.find((e) => e.kind === "exit");
+    const exitEvent = findLastExitEvent(r.events);
     const lastEvent = r.events[r.events.length - 1];
     const isActiveRun =
       r.status === "active" ||
@@ -195,9 +315,12 @@ export function normalizeTaskRuns(detail: TaskDetailResponse, nowMs: number): No
 
     const isLastRun = idx === detail.runs.length - 1;
     const gateFailed = r.gate !== null && !isGatePassed(r.gate);
-    const receiptReturned =
-      r.receipt !== null && /\bverdict:\s*(changes_requested|fail)\b/i.test(r.receipt);
+    const acceptReportFailed =
+      r.acceptReport != null && (r.acceptReport.verdict !== "pass" || !r.acceptReport.gate_ok);
+    const receiptReturned = classifyReceiptOutcome(r.receipt, stage).returned;
     const exitFailed = exitEvent?.kind === "exit" && exitEvent.reason === "failed";
+    const convergenceInterrupt = exitFailed ? detectRunConvergenceInterrupt(r.events) : null;
+    const salvagedPass = convergenceInterrupt !== null && isSalvagedPassRun(r, stage);
 
     let visualState: RunVisualState = "done";
     if (isActiveRun) {
@@ -210,7 +333,13 @@ export function normalizeTaskRuns(detail: TaskDetailResponse, nowMs: number): No
         (!pendingDecision?.run_id && isLastRun))
     ) {
       visualState = "paused";
-    } else if (gateFailed || receiptReturned || exitFailed) {
+    } else if (gateFailed || acceptReportFailed || receiptReturned) {
+      visualState = "returned";
+    } else if (salvagedPass) {
+      visualState = "done";
+    } else if (convergenceInterrupt !== null) {
+      visualState = "interrupted";
+    } else if (exitFailed) {
       visualState = "returned";
     }
 
@@ -283,6 +412,9 @@ export function computeStationStatus(
   if (last.visualState === "paused_manual") {
     return { cls: "paused-manual", sub: "已暂停" };
   }
+  if (last.visualState === "interrupted") {
+    return { cls: "blocked", sub: "熔断中断" };
+  }
   if (last.visualState === "returned") {
     return { cls: "returned", sub: "已退回" };
   }
@@ -326,6 +458,45 @@ export function formatRawRunEvent(ev: TaskRunDetail["events"][number]): string {
     return `[exit] ${ev.reason}${ev.detail ? ` (${ev.detail})` : ""}`;
   }
   return "[thinking]";
+}
+
+export function fmtClockMs(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function fmtCompactDur(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  if (m < 60) return s > 0 ? `${m}m${String(s).padStart(2, "0")}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm > 0 ? `${h}h${rm}m` : `${h}h`;
+}
+
+export function compactAgentLabel(
+  run: NormalizedRun | null,
+  stage: StageId,
+  idleHint?: string,
+): string {
+  if (!run?.raw.meta) return idleHint ?? stage;
+  const agent = run.raw.meta.agent.trim();
+  const rawModel = run.raw.meta.model
+    .trim()
+    .replace(/-20\d{6}$/, "")
+    .replace(/-orchestrator-neon$/i, "")
+    .replace(/^(gemini-\d+-carbon)-high$/i, "$1")
+    .replace(/^claude-([a-z0-9-]+)-\d{8}$/i, "claude-$1");
+  if (!rawModel || rawModel.toLowerCase() === agent.toLowerCase()) return agent;
+  const prefix = `${agent.toLowerCase()}-`;
+  const shortModel = rawModel.toLowerCase().startsWith(prefix)
+    ? rawModel.slice(prefix.length)
+    : rawModel;
+  return `${agent} · ${shortModel}`;
 }
 
 export function formatSteerToast(res: { interrupted: boolean; mode?: string }): string {

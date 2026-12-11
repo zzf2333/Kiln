@@ -86,6 +86,16 @@ export const UpsertDraftContractPatchSchema = CardContractSchema.partial().exten
   non_goals: flexibleDraftStringListSchema,
 });
 
+export const DecisionOptionWithNoteSchema = DecisionOptionSchema.extend({
+  note: z.string().optional(),
+}).transform(({ note, ...rest }) => {
+  const hasCostNote = typeof rest.cost_note === "string" && rest.cost_note.trim().length > 0;
+  if (!hasCostNote && typeof note === "string" && note.trim().length > 0) {
+    return { ...rest, cost_note: note.trim() };
+  }
+  return rest;
+});
+
 export const WbPlanInputSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("upsert_draft"),
@@ -114,18 +124,48 @@ export const WbPlanInputSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("update_decision"),
     task_id: z.string().min(1),
-    question: z.string().min(1),
-    options: z.array(DecisionOptionSchema).min(1),
-    resolution_summary: z.string().min(1).optional(),
+    question: z
+      .string()
+      .min(1)
+      .describe(
+        "Plain-language Markdown summary for the human operator explaining what happened (cause), why it is blocked, consequences, and what exact action/command to run.",
+      ),
+    options: z
+      .array(DecisionOptionWithNoteSchema)
+      .min(1)
+      .describe(
+        "Actionable options with clear Chinese labels and detailed cost_note (or note alias) explaining what happens and any side effects when chosen.",
+      ),
+    resolution_summary: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Concrete execution summary passed forward once the human confirms."),
     max_tokens: z.number().int().min(50_000).max(50_000_000).optional(),
   }),
 ]);
 
 export const WbAskDecisionInputSchema = z.object({
-  category: z.string().min(1),
-  reason: z.string().min(1),
-  question: z.string().min(1),
-  options: z.array(DecisionOptionSchema).min(1),
+  category: z
+    .string()
+    .min(1)
+    .describe("Short classification tag (e.g. scope_clarification, external_action)."),
+  reason: z
+    .string()
+    .min(1)
+    .describe("Short <=24-char Chinese reason label (do NOT put long analysis or raw logs here)."),
+  question: z
+    .string()
+    .min(1)
+    .describe(
+      "Plain-language, detailed Markdown explanation for a human: (1) what happened (cause), (2) why it is blocked, (3) consequences of ignoring/wrong choice, (4) exact next step or terminal command with expected success output.",
+    ),
+  options: z
+    .array(DecisionOptionSchema)
+    .min(1)
+    .describe(
+      "Clear Chinese action options; each option should include cost_note explaining exact execution steps, affected files, and expected outcome.",
+    ),
 });
 
 export const WbSubmitReceiptInputSchema = z.object({

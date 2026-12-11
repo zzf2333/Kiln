@@ -64,7 +64,7 @@ const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   wb_plan:
     "Create or update a task draft (upsert_draft), bump contract_version with affected stages (update_contract), or update a waiting task's pending decision options/instructions (update_decision). Task creation always requires explicit human confirmation.",
   wb_ask_decision:
-    "Suspend execution into waiting state and submit a structured pending decision with explicit action options.",
+    "Suspend execution into waiting state and ask the human a plain-language, detailed pending decision (short <=24-char Chinese reason tag; question covering cause, why blocked, consequences, and exact steps; options with clear cost_note consequences).",
   wb_submit_receipt:
     "Submit stage execution receipt or judgment conclusion markdown; kilnd validates active lease and contract_version atomically.",
   wb_propose_ledger:
@@ -192,7 +192,8 @@ function buildWbPlanFlatInputSchema(): ToolInputSchema {
       },
       question: {
         type: "string",
-        description: "Pending decision question for update_decision.",
+        description:
+          "Plain-language Markdown decision prompt for update_decision covering cause, why blocked, consequences, and exact steps/commands.",
       },
       options: {
         type: "array",
@@ -206,7 +207,15 @@ function buildWbPlanFlatInputSchema(): ToolInputSchema {
             action: { type: "string", enum: [...DECISION_ACTIONS] },
             target_stage: { type: "string", enum: [...STAGE_IDS] },
             recommended: { type: "boolean" },
-            note: { type: "string" },
+            cost_note: {
+              type: "string",
+              description:
+                "Detailed plain-language explanation of steps, file impact, and expected outcome.",
+            },
+            note: {
+              type: "string",
+              description: "Alias for cost_note explaining steps and outcome.",
+            },
           },
         },
       },

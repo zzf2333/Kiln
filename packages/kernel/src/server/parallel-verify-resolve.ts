@@ -26,6 +26,11 @@ import {
 } from "../state/index.js";
 import { writeFileAtomic, writeYamlAtomic } from "../store/index.js";
 import { validateVerifierEvidenceGate } from "./accept-evidence.js";
+import { isConvergenceLimitReason } from "./convergence-guards.js";
+import {
+  buildStageConvergenceLimitDecision,
+  canSalvageRawTokenBreakerRun,
+} from "./raw-token-salvage.js";
 import type { ParallelVerifyGuard, ParallelVerifyResolveHost } from "./parallel-verify-types.js";
 import { readOptionalText } from "./pending-decisions.js";
 
@@ -89,7 +94,14 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
   }
 
   if (
-    acceptExit?.reason === "failed" ||
+    (acceptExit?.reason === "failed" &&
+      !canSalvageRawTokenBreakerRun({
+        store: host.store,
+        taskId,
+        runDirName: acceptDirName,
+        runMeta: acceptRunMeta,
+        exitEvent: acceptExit,
+      })) ||
     (acceptRateLimited && !fs.existsSync(host.store.paths.receiptMd(taskId, acceptDirName)))
   ) {
     await host.handleStageExitFailure(
@@ -356,7 +368,9 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
     parsedReview.frontmatter.run_id === reviewRunId &&
     parsedReview.frontmatter.contract_version === latestCard.contract_version &&
     (reviewDecision.action === "advance_stage" ||
-      (pair.reviewNode.on_fail === "continue" && reviewDecision.reason !== "max_tokens_exceeded"));
+      (pair.reviewNode.on_fail === "continue" &&
+        reviewDecision.reason !== "max_tokens_exceeded" &&
+        reviewDecision.reason !== "max_raw_tokens_exceeded"));
 
   if (acceptPassed && reviewPassed) {
     const nextStage =
@@ -443,6 +457,23 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
       return;
     }
     if (acceptDecision.action === "wait_human" || acceptDecision.action === "invoke_triage") {
+      if (isConvergenceLimitReason(acceptDecision.reason)) {
+        host.transitionTaskToWaiting(
+          taskId,
+          buildStageConvergenceLimitDecision({
+            store: host.store,
+            taskId,
+            card: latestCard,
+            stage: acceptDecision.reason === "max_raw_tokens_exceeded" ? "implement" : "accept",
+            reason: acceptDecision.reason,
+            runId: acceptRunId,
+            totalRawTokens: accCounts.counters.totalRawTokens,
+            lifetimeImplementRounds: accCounts.counters.totalImplementRounds,
+          }),
+          guard,
+        );
+        return;
+      }
       host.transitionTaskToWaiting(
         taskId,
         buildParallelStageEscalationDecision({
@@ -534,11 +565,31 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
     !reviewPassed &&
     (reviewDecision.action === "wait_human" || reviewDecision.action === "invoke_triage")
   ) {
+    if (isConvergenceLimitReason(reviewDecision.reason)) {
+      host.transitionTaskToWaiting(
+        taskId,
+        buildStageConvergenceLimitDecision({
+          store: host.store,
+          taskId,
+          card: latestCard,
+          stage:
+            hasValidReview && reviewDecision.reason === "max_raw_tokens_exceeded"
+              ? "implement"
+              : "review",
+          reason: reviewDecision.reason,
+          runId: reviewRunId,
+          totalRawTokens: revCounts.counters.totalRawTokens,
+          lifetimeImplementRounds: revCounts.counters.totalImplementRounds,
+        }),
+        guard,
+      );
+      return;
+    }
     host.transitionTaskToWaiting(
       taskId,
       buildParallelStageEscalationDecision({
         taskId,
-        runId: acceptRunId,
+        runId: reviewRunId,
         contractVersion: latestCard.contract_version,
         reason: reviewDecision.reason,
         stage: "review",

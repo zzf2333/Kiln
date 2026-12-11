@@ -1,7 +1,14 @@
 import type { PricingConfig, StageId } from "@kiln/protocol/web";
 import type { BootstrapTask, TaskDetailResponse } from "../../api/types";
 import { stageMeta } from "../../state/format";
-import { computeStationStatus, extractLiveBurnSteps, type NormalizedRun } from "./detailHelpers";
+import {
+  compactAgentLabel,
+  computeStationStatus,
+  extractLiveBurnSteps,
+  fmtClockMs,
+  fmtCompactDur,
+  type NormalizedRun,
+} from "./detailHelpers";
 import { deriveKineticNarratives } from "./kineticFlowNarratives";
 import { deriveImplementSubmodule } from "./kineticSubtaskWaves";
 import type {
@@ -52,39 +59,8 @@ const IDLE_AGENT_HINT: Record<StageId, string> = {
   triage: "triage",
 };
 
-function fmtClockMs(ms: number): string {
-  const sec = Math.max(0, Math.floor(ms / 1000));
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-function fmtCompactDur(ms: number): string {
-  const sec = Math.max(0, Math.floor(ms / 1000));
-  if (sec < 60) return `${sec}s`;
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  if (m < 60) return s > 0 ? `${m}m${String(s).padStart(2, "0")}s` : `${m}m`;
-  const h = Math.floor(m / 60);
-  const rm = m % 60;
-  return rm > 0 ? `${h}h${rm}m` : `${h}h`;
-}
-
 function compactAgentText(run: NormalizedRun | null, stage: StageId): string {
-  if (!run?.raw.meta) return IDLE_AGENT_HINT[stage] ?? stage;
-  const agent = run.raw.meta.agent.trim();
-  const rawModel = run.raw.meta.model
-    .trim()
-    .replace(/-20\d{6}$/, "")
-    .replace(/-orchestrator-neon$/i, "")
-    .replace(/^(gemini-\d+-carbon)-high$/i, "$1")
-    .replace(/^claude-([a-z0-9-]+)-\d{8}$/i, "claude-$1");
-  if (!rawModel || rawModel.toLowerCase() === agent.toLowerCase()) return agent;
-  const prefix = `${agent.toLowerCase()}-`;
-  const shortModel = rawModel.toLowerCase().startsWith(prefix)
-    ? rawModel.slice(prefix.length)
-    : rawModel;
-  return `${agent} · ${shortModel}`;
+  return compactAgentLabel(run, stage, IDLE_AGENT_HINT[stage]);
 }
 
 export function findLatestRunIndexForStage(runs: NormalizedRun[], stage: StageId): number {
@@ -173,6 +149,9 @@ function buildAdvisorNode(
     if (run.visualState === "paused_manual") {
       cls = "paused-manual";
       sub = "已暂停";
+    } else if (run.visualState === "interrupted") {
+      cls = "blocked";
+      sub = "熔断中断";
     } else if (run.visualState === "returned") {
       cls = "returned";
       sub = "已退出";
@@ -248,9 +227,9 @@ function buildReworkBus(
   }
 
   const returnedRuns = normalizedRuns.filter((r) => r.visualState === "returned");
-  const maxRound = normalizedRuns.reduce((acc, r) => Math.max(acc, r.round), 1);
-  const returnedCount = Math.max(returnedRuns.length, maxRound - 1);
+  const returnedCount = returnedRuns.length;
   const hasHistory = returnedCount > 0;
+  const reworkRounds = hasHistory ? returnedCount + 1 : 1;
   const lastRun = normalizedRuns[normalizedRuns.length - 1];
   const isTerminal = cardStatus === "done" || cardStatus === "cancelled";
   const inLoopLive =
@@ -260,14 +239,14 @@ function buildReworkBus(
     nodes.review?.cls === "live";
   const active = !isTerminal && hasHistory && (inLoopLive || lastRun?.visualState === "returned");
   const badgeText = hasHistory
-    ? `自动纠偏回路 · 第 ${maxRound} 轮 (${returnedCount} 次退回)`
+    ? `自动纠偏回路 · 第 ${reworkRounds} 轮 (${returnedCount} 次退回)`
     : "自动纠偏回路 · 待命";
 
   return {
     visible: true,
     active,
     hasHistory,
-    rounds: maxRound,
+    rounds: reworkRounds,
     returnedCount,
     badgeText,
     sourceId,

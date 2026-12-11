@@ -4,6 +4,7 @@ import type { BootstrapTask, SubmitDecisionPayload } from "../api/types";
 import { fmtTime, stageMeta } from "../state/format";
 import { diagnoseDispatchErrorCard } from "../state/readiness";
 import { useKilnStore } from "../state/store";
+import { buildDecisionBrief } from "./decisionBrief";
 import { WarnCircleIcon } from "./Icons";
 import { MarkdownContent } from "./MarkdownContent";
 
@@ -13,81 +14,6 @@ const ACTION_LABEL: Record<DecisionAction, string> = {
   finish: "直接完成",
   cancel: "取消",
 };
-
-const CATEGORY_LABEL: Record<string, string> = {
-  dispatch_error: "派发配置拦截",
-  stage_failure_escalation: "阶段异常升级",
-  gate_failure_escalation: "门禁拦截待决",
-  frozen_test_escalation: "冻结测试变更待决",
-  need_decision: "需要人工拍板",
-  plan_decision: "方案待决",
-  research_decision: "调研待决",
-  upstream_cancelled: "前置任务已取消",
-  budget_exceeded: "预算超限拦截",
-  advisor_guardrail_escalation: "顾问护栏升级",
-  read_only_guardrail_escalation: "只读护栏拦截",
-  accept_command_error: "验收命令异常",
-  accept_env_startup_failed: "验收环境启动失败",
-};
-
-function translateReasonSummary(reason: string): string {
-  if (/Missing reviewer RECEIPT\.md/i.test(reason)) return "独立审查阶段未产出合规回执";
-  if (/Missing verifier RECEIPT\.md/i.test(reason)) return "真实验收阶段未产出合规回执";
-  if (/Missing advisor PLAN RECEIPT\.md/i.test(reason)) return "方案阶段未产出合规回执";
-  if (/Missing researcher RECEIPT\.md/i.test(reason)) return "调研阶段未产出合规回执";
-  if (/Missing .*RECEIPT\.md/i.test(reason)) return "当前阶段未产出合规回执";
-  if (/gate_scope_violation/i.test(reason)) return "工作区存在越界文件改动";
-  if (/gate_accept_cmd_failed/i.test(reason)) return "确定性验收命令未通过";
-  if (/gate_schema_failed/i.test(reason)) return "阶段回执格式校验未通过";
-  if (/gate_artifacts_failed/i.test(reason)) return "预期交付产物缺失或为空";
-  if (/stuck_same_failure/i.test(reason)) return "连续多轮命中同一门禁阻塞";
-  if (/read_only_workspace_mutation|verifier_workspace_mutation/i.test(reason)) {
-    return "只读阶段检测到工作区文件改动";
-  }
-  if (/accept_command_execution_error/i.test(reason)) return "真实验收命令无法启动或语法异常";
-  if (/accept_env_startup_failed/i.test(reason)) return "真实验收环境启动失败";
-  if (
-    /Model\s+["']?[^"'\r\n]+["']?\s+(?:not found|does not exist|is not available|is invalid)|model_not_found|Use --list-models/i.test(
-      reason,
-    )
-  ) {
-    return "所绑定的模型不存在或不可用";
-  }
-  if (/authentication required|not logged in|\brequiresOpenaiAuth\b|API key/i.test(reason)) {
-    return "订阅底座尚未完成登录认证";
-  }
-  if (/StdioRpcProcess exited|exited unexpectedly|exited before emitting result/i.test(reason)) {
-    return "底层进程启动或执行异常";
-  }
-  if (reason === "dispatch_error") return "执行配置尚未就绪";
-  return reason;
-}
-
-function formatDecisionQuestionForDisplay(decision: PendingDecision): string {
-  const modelMatch =
-    /Model\s+["']?([^"'\r\n]+)["']?\s+(?:not found|does not exist|is not available|is invalid)/i.exec(
-      `${decision.question}\n${decision.reason}`,
-    );
-  if (
-    modelMatch ||
-    /StdioRpcProcess exited[^\r\n]*Model\s+["']?[^"'\r\n]+["']?/i.test(decision.question)
-  ) {
-    if (
-      !/无法启动：当前绑定的模型|请前往「工作流」切换为已就绪的真实模型/.test(decision.question)
-    ) {
-      const badModel = modelMatch?.[1] ?? "default";
-      return `当前阶段绑定的模型 \`${badModel}\` 不存在或底座尚未配置可用模型，导致任务无法启动。请前往「工作流」切换为已就绪的真实模型（或在「设置 → Providers 订阅底座」接入模型后一键初始化），然后再恢复原卡。`;
-    }
-  }
-  if (/read_only_workspace_mutation|verifier_workspace_mutation/i.test(decision.question)) {
-    const detailMatch = /[：:]\s*([^）\r\n]+)[）]/.exec(decision.question);
-    const affectedFiles = detailMatch?.[1]?.trim();
-    return affectedFiles
-      ? `真实验收在只读检查期间改写了已审查的工作区文件（${affectedFiles}），系统已自动备份留证并暂停流转。建议先恢复已审查工作区后再重新验收，或保留改动退回实施修改。`
-      : "真实验收在只读检查期间改写了已审查的工作区文件，系统已自动备份留证并暂停流转。建议先恢复已审查工作区后再重新验收，或保留改动退回实施修改。";
-  }
-  return decision.question;
-}
 
 const ACTION_DESC: Record<DecisionAction, string> = {
   resume: "确认后继续推进",
@@ -158,14 +84,10 @@ export function DecisionBox({
     isAcceptCommandError &&
     selectedOption?.action === "resume" &&
     selectedOption?.target_stage === "accept";
-  const isDispatchError = decision.category === "dispatch_error";
-  const displayQuestion = formatDecisionQuestionForDisplay(decision);
-  const hasRawTechTokens =
-    isDispatchError ||
-    displayQuestion !== decision.question ||
-    /roles\.yaml|dispatch_error|stage_failure_escalation|gate_failure_escalation|frozen_test_escalation|gate_scope_violation|stuck_same_failure|read_only_guardrail_escalation|read_only_workspace_mutation|verifier_workspace_mutation|accept_command_execution_error|accept_env_startup_failed|Missing .*RECEIPT\.md|StdioRpcProcess exited|Model\s+["']?[^"'\r\n]+["']?\s+not found|Use --list-models/i.test(
-      `${decision.question} ${decision.reason} ${decision.category}`,
-    );
+
+  const brief = buildDecisionBrief(decision);
+  const isDispatchError = brief.rawCategory === "dispatch_error";
+  const hasStructuredLead = Boolean(brief.plainSummary || brief.backgroundDetail);
 
   const handleSelectOption = (optionId: string): void => {
     setSelectedOptionId(optionId);
@@ -214,18 +136,38 @@ export function DecisionBox({
             {decision.updated_at ? <span className="decision-sync-tag">已按讨论同步</span> : null}
           </div>
           <span className="muted">
-            {CATEGORY_LABEL[decision.category] ?? decision.category} ·{" "}
-            {fmtTime(decision.updated_at ?? decision.created_at)} ·{" "}
-            {translateReasonSummary(decision.reason)}
+            {brief.categoryLabel} · {fmtTime(decision.updated_at ?? decision.created_at)}
+            {brief.headerReasonTag ? ` · ${brief.headerReasonTag}` : ""}
           </span>
         </div>
       </div>
+
       <div className="decision-q">
-        <MarkdownContent text={displayQuestion} />
-        {hasRawTechTokens ? (
-          <details style={{ marginTop: "6px", fontSize: "12px" }} className="muted">
-            <summary style={{ cursor: "pointer" }}>展开技术详情</summary>
-            <div className="mono" style={{ marginTop: "4px", whiteSpace: "pre-wrap" }}>
+        {brief.plainSummary ? (
+          <div className="decision-plain-callout" role="note">
+            <div className="decision-section-label is-plain">用大白话来说</div>
+            <MarkdownContent text={brief.plainSummary} />
+          </div>
+        ) : null}
+
+        {brief.backgroundDetail ? (
+          <div className="decision-context-block">
+            <div className="decision-section-label">前因与详细说明</div>
+            <MarkdownContent text={brief.backgroundDetail} />
+          </div>
+        ) : null}
+
+        <div className="decision-question-block">
+          {hasStructuredLead ? (
+            <div className="decision-section-label">现在需要你确认 / 操作</div>
+          ) : null}
+          <MarkdownContent text={brief.displayQuestion} />
+        </div>
+
+        {brief.hasRawTechTokens ? (
+          <details className="decision-tech-fold muted">
+            <summary>展开技术详情</summary>
+            <div className="mono decision-tech-raw">
               {`category=${decision.category} | reason=${decision.reason}${
                 isDispatchError ? "\n相关配置：workflows.yaml / roster.yaml" : ""
               }\n${decision.question}`}
@@ -233,6 +175,7 @@ export function DecisionBox({
           </details>
         ) : null}
       </div>
+
       {dispatchDiag.kind === "needs_config" ? (
         <div className="decision-config-guide" data-decision-config-guide="needs_config">
           <div>
@@ -270,6 +213,7 @@ export function DecisionBox({
           </div>
         </div>
       ) : null}
+
       <div className="options">
         {decision.options.map((opt) => {
           const checked = opt.id === selectedOption?.id;
@@ -286,6 +230,8 @@ export function DecisionBox({
                 <div className="opt-label">
                   {opt.recommended ? <span className="rec">推荐</span> : null}
                   <span>{opt.label}</span>
+                </div>
+                <div className="opt-consequence-row">
                   <span
                     className={opt.action === "return_external" ? "opt-act is-warn" : "opt-act"}
                     data-action={opt.action}
@@ -293,22 +239,24 @@ export function DecisionBox({
                   >
                     {ACTION_LABEL[opt.action]}
                   </span>
-                  <span className="mono muted" style={{ fontSize: "11px" }}>
-                    {opt.action}
-                  </span>
                   <span
                     className={
                       opt.action === "return_external" ? "opt-act-desc is-warn" : "opt-act-desc"
                     }
                   >
                     {opt.target_stage
-                      ? `进入${stageMeta(opt.target_stage).label}`
+                      ? `确认后进入「${stageMeta(opt.target_stage).label}」阶段`
                       : ACTION_DESC[opt.action]}
                   </span>
+                  <span className="opt-act-code mono">{opt.action}</span>
                 </div>
-                {opt.cost_note ? <div className="opt-effect">{opt.cost_note}</div> : null}
+                {opt.cost_note ? (
+                  <div className="opt-effect">
+                    <MarkdownContent text={opt.cost_note} />
+                  </div>
+                ) : null}
                 {opt.ledger_rule ? (
-                  <div className="opt-effect muted">可选账本规则：{opt.ledger_rule}</div>
+                  <div className="opt-effect muted">可选长期规则：{opt.ledger_rule}</div>
                 ) : null}
               </div>
             </label>
@@ -328,12 +276,8 @@ export function DecisionBox({
       ) : null}
 
       {showAcceptCmdEditor ? (
-        <div style={{ marginTop: "10px" }}>
-          <label
-            htmlFor="decision-accept-cmd"
-            className="muted"
-            style={{ display: "block", fontSize: "12px", marginBottom: "4px" }}
-          >
+        <div className="decision-accept-cmd-wrap">
+          <label htmlFor="decision-accept-cmd" className="decision-accept-cmd-label muted">
             修正验收命令（可选）
           </label>
           <input
@@ -345,19 +289,18 @@ export function DecisionBox({
             value={acceptCmdDraft}
             onChange={(e) => setAcceptCmdDraft((e.currentTarget as HTMLInputElement).value)}
           />
-          <p className="muted" style={{ fontSize: "11.5px", margin: "4px 0 0" }}>
-            若原 `accept_cmd` 存在语法或启动错误，可直接在此修正；提交时将自动更新契约并刷新
-            accept_files_hash 后从 accept 阶段继续。
+          <p className="decision-accept-cmd-hint muted">
+            若原验收命令存在语法或启动错误，可直接在此修正；提交时会自动更新契约并重跑「真实验收」。
           </p>
         </div>
       ) : null}
 
-      <div style={{ marginTop: "10px" }}>
+      <div className="decision-note-wrap">
         <textarea
           rows={2}
           className="input decision-note-in"
           aria-label="补充说明（可选）"
-          placeholder="补充拍板理由或下轮执行指令（选填，确认后写入 decisions.md）"
+          placeholder="补充你的决定理由或给下一轮的具体要求（选填，确认后会一并记录）"
           value={rationale}
           onChange={(e) => setRationale((e.currentTarget as HTMLTextAreaElement).value)}
         />
@@ -368,10 +311,10 @@ export function DecisionBox({
           {resumeBlockedByConfig
             ? "当前阶段执行配置尚未补齐，请先点击上方按钮前往设置或工作流配置就绪后再恢复任务（也可选择取消任务）。"
             : selectedOption.action === "resume"
-              ? `点击下方按钮将写入 decisions.md，并立即唤醒任务${
-                  targetStageLabel ? `进入「${targetStageLabel}」` : "继续执行"
+              ? `点击「确认执行」后，系统会记录你的选择并立即恢复任务${
+                  targetStageLabel ? `，进入「${targetStageLabel}」阶段` : "继续执行"
                 }。`
-              : `${ACTION_DESC[selectedOption.action]}（将写入 decisions.md）。`}
+              : `${ACTION_DESC[selectedOption.action]}（确认后会记录本次决定）。`}
         </div>
       ) : null}
 

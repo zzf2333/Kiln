@@ -54,7 +54,7 @@ export function buildReceiptTemplateSection(params: {
       );
       fieldNotes = [
         "- `run_id` / `contract_version`: 提交时务必替换为末尾「本轮执行指令」给出的真实值",
-        "- `outcome`: 仅允许 `completed` | `need_decision`（若提交 `need_decision`，尤其是 file-protocol 工作区如 `pi`，可在 frontmatter 附带 `category` 如 `workflow_replan` / `technical_ambiguity` / `implementation_choice` 与 `question`，由内核自动唤醒 `advisor`）",
+        "- `outcome`: 仅允许 `completed` | `need_decision`（若提交 `need_decision`，请务必附带简短中文 `reason`（≤24字）、`category`，并在 `question` 与 `## 未完成或待决问题` 用大白话详细写清「发生了什么前因 → 为什么卡住 → 不处理或选错的后果 → 需要用户做什么」，同时在 `options[].cost_note` 写清各选项动作与影响；非 MCP 如 `pi` 遇内部技术分歧可填 `category: workflow_replan / technical_ambiguity` 由 `advisor` 先行裁决）",
         "- `accept_result`: 仅允许 `pass` | `fail` | `skipped`",
         "- `changed_paths`: 字符串数组（相对路径，或 `host_scoped` 下的绝对白名单路径）",
         "- `is_bugfix`: 布尔值；若为 `true`，必须额外包含非空的 `## 修前复现证据` 二级标题章节",
@@ -146,7 +146,7 @@ export function buildReceiptTemplateSection(params: {
       );
       fieldNotes = [
         "- `run_id` / `contract_version`: 提交时务必替换为末尾「本轮执行指令」给出的真实值",
-        "- `outcome`: 仅允许 `resolved` | `need_decision`",
+        "- `outcome`: 仅允许 `resolved` | `need_decision`（若提交 `need_decision` 转交人类拍板，`chosen_approach` 请用简短通俗中文写清待决焦点，并在正文中按「发生了什么前因 → 为什么卡住 → 不处理或选错的后果 → 建议选项与代价」写明供人工阅读；若具备 `wb_ask_decision` 工具则优先通过工具传入短中文 `reason`、完整 `question` 与带 `cost_note` 的 `options`）",
         "- `chosen_approach`: 非空字符串",
         "- `decision_kind` / `target_stage`: 可选；`decision_kind` 支持 `plan` | `technical_ambiguity` | `review_deadlock` | `stuck_recovery` | `workflow_replan` | `subtask_split` | `contract_amendment`；`target_stage` 支持 `implement` | `review` | `accept`",
         '- `workflow_patch` (可选，与 `spawn_subtasks`、`contract_amendment` 互斥): 动态重排剩余流程 `{ rationale, replace_remaining_steps }`（严禁删除既有 `accept`/`deliver`）。`replace_remaining_steps` 元素必须严格符合 `WorkflowStep`：`{ kind: "agent", stage: "research", role: "advisor", fresh_context: true, roster_role?: "researcher" | "debugger" }`、`{ kind: "agent", stage: "plan", role: "advisor", fresh_context: true }`、`{ kind: "agent", stage: "implement", role: "worker", fresh_context: false, roster_role?: "main_dev" | "fast_fix" | "frontend_ui" | "doc_writer" }`、`{ kind: "gate", stage: "verify", check: "full" }`、`{ kind: "agent", stage: "review", role: "reviewer", fresh_context: true }`',

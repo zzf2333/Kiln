@@ -120,7 +120,45 @@ export function countLifetimeImplementRuns(
 }
 
 export const MAX_AUTO_BUMPED_RAW_TOKENS = 100_000_000;
+export const MIN_RAW_TOKEN_BUMP = 1_000_000;
+export const DEFAULT_RAW_TOKEN_BUMP_FLOOR = 10_000_000;
+export const MAX_RAW_TOKEN_BUMP_STEP = 20_000_000;
 export const MAX_LIFETIME_IMPLEMENT_ROUNDS_CAP = 30;
+
+export function computeRawTokenBump(params: {
+  currentLimit: number;
+  lastRunRawTokens?: number;
+}): number {
+  const { currentLimit, lastRunRawTokens } = params;
+  const baseRatio = Math.ceil(currentLimit * 0.35);
+  const dynamicFromLastRun =
+    lastRunRawTokens !== undefined && lastRunRawTokens > 0 ? Math.ceil(lastRunRawTokens * 2) : 0;
+  const floor =
+    currentLimit >= DEFAULT_RAW_TOKEN_BUMP_FLOOR
+      ? DEFAULT_RAW_TOKEN_BUMP_FLOOR
+      : MIN_RAW_TOKEN_BUMP;
+  return Math.min(MAX_RAW_TOKEN_BUMP_STEP, Math.max(floor, baseRatio, dynamicFromLastRun));
+}
+
+export function resolveLastRunRawTokens(
+  store: KilnStore,
+  taskId: string,
+  runId?: string,
+): number | undefined {
+  const turns = runId
+    ? store.listUsageTurns({ taskId, runId })
+    : (() => {
+        const all = store.listUsageTurns({ taskId });
+        const lastRunId = all[all.length - 1]?.run_id;
+        return lastRunId ? all.filter((t) => t.run_id === lastRunId) : [];
+      })();
+  if (turns.length === 0) return undefined;
+  let total = 0;
+  for (const t of turns) {
+    total += t.input_tokens + t.output_tokens;
+  }
+  return total > 0 ? total : undefined;
+}
 
 export function sanitizeSchemaErrorLine(err: string): string {
   return err
@@ -143,6 +181,7 @@ export function buildConvergenceLimitPendingDecision(params: {
   reason: ConvergenceLimitReason;
   runId?: string;
   totalRawTokens?: number;
+  lastRunRawTokens?: number;
   lifetimeImplementRounds?: number;
   detail?: string;
 }): PendingDecision {
@@ -187,7 +226,12 @@ export function buildConvergenceLimitPendingDecision(params: {
     const used = params.totalRawTokens ?? 0;
     const limit = card.limits.max_raw_tokens ?? DEFAULT_MAX_RAW_TOKENS;
     const currentFloor = Math.max(limit, used);
-    const bump = Math.min(5_000_000, Math.max(1_000_000, Math.ceil(limit * 0.25)));
+    const bump = computeRawTokenBump({
+      currentLimit: limit,
+      ...(params.lastRunRawTokens !== undefined
+        ? { lastRunRawTokens: params.lastRunRawTokens }
+        : {}),
+    });
     const nextRawCap = Math.min(Math.max(limit, MAX_AUTO_BUMPED_RAW_TOKENS), currentFloor + bump);
     const canRaise = nextRawCap > currentFloor;
     return PendingDecisionSchema.parse({
@@ -260,6 +304,7 @@ export function buildPreDispatchConvergenceGuardDecision(params: {
         stage,
         reason: "max_raw_tokens_exceeded",
         totalRawTokens: rawTokens,
+        lastRunRawTokens: resolveLastRunRawTokens(store, taskId),
       });
     }
   }
@@ -328,25 +373,32 @@ export function applyConvergenceLimitOverrideOnResume(params: {
     pending.reason === "max_raw_tokens_exceeded" &&
     (selectedOption.id === "opt-raise-raw-tokens" ||
       selectedOption.id === "opt-send-review" ||
-      selectedOption.id === "opt-proceed-next")
+      selectedOption.id === "opt-proceed-next" ||
+      selectedOption.id === "opt-retry-implement")
   ) {
     const card = store.readTaskCard(taskId);
     const rawTokens = store.getTaskTotalTokens(taskId).total_tokens;
     const curMaxRaw = card.limits.max_raw_tokens ?? DEFAULT_MAX_RAW_TOKENS;
-    const bump = Math.min(5_000_000, Math.max(1_000_000, Math.ceil(curMaxRaw * 0.25)));
+    const lastRunRaw = resolveLastRunRawTokens(store, taskId, pending.run_id);
+    const bump = computeRawTokenBump({
+      currentLimit: curMaxRaw,
+      ...(lastRunRaw !== undefined ? { lastRunRawTokens: lastRunRaw } : {}),
+    });
     const nextMaxRaw = Math.min(
       Math.max(curMaxRaw, MAX_AUTO_BUMPED_RAW_TOKENS),
       Math.max(curMaxRaw, rawTokens) + bump,
     );
-    writeYamlAtomic(
-      store.paths.cardYaml(taskId),
-      TaskCardSchema.parse({
-        ...card,
-        limits: { ...card.limits, max_raw_tokens: nextMaxRaw },
-        updated_at: new Date().toISOString(),
-      }),
-      TaskCardSchema,
-    );
+    if (nextMaxRaw > curMaxRaw) {
+      writeYamlAtomic(
+        store.paths.cardYaml(taskId),
+        TaskCardSchema.parse({
+          ...card,
+          limits: { ...card.limits, max_raw_tokens: nextMaxRaw },
+          updated_at: new Date().toISOString(),
+        }),
+        TaskCardSchema,
+      );
+    }
     return;
   }
 

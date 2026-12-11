@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   ChatOptionQuestionSchema,
-  DecisionOptionSchema,
+  DecisionOptionWithNoteSchema,
   DraftCardSchema,
   SessionRefSchema,
   StageIdSchema,
@@ -58,6 +58,10 @@ import {
   type ChatMessageRecord,
 } from "./chat-attachments.js";
 import { selectActiveLedgerEntriesForHandoff } from "./improvements.js";
+import {
+  KILN_OPTIONS_PROMPT_INSTRUCTION,
+  RESOLVER_DECISION_WRITING_GUIDANCE,
+} from "./decision-copy.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import {
   extractLabeledJsonPatchBlock,
@@ -148,7 +152,7 @@ const NonMcpContractPatchSchema = z.object({
 
 const NonMcpDecisionPatchSchema = z.object({
   question: z.string().trim().min(1),
-  options: z.array(DecisionOptionSchema).min(1),
+  options: z.array(DecisionOptionWithNoteSchema).min(1),
   resolution_summary: optionalTrimmedString,
   max_tokens: z.number().int().min(50_000).max(50_000_000).optional(),
 });
@@ -156,11 +160,6 @@ const NonMcpDecisionPatchSchema = z.object({
 const OPTION_KEYS_POOL = ["A", "B", "C", "D", "E", "F"] as const;
 const OPTION_REC_TAG_RE = /\s*[（(]\s*(?:推荐|建议|recommended)\s*[）)]\s*/gi;
 const OPTION_NEEDS_INPUT_RE = /指定|列出|补充|其他|自定义|名称|填入|请写|说明/;
-
-const KILN_OPTIONS_PROMPT_INSTRUCTION = [
-  `选项组件协议（重要）：正文可自由使用对比表格或要点阐述利弊，但**只要本轮回复需要用户做选择或确认**（包括多方案 A/B/C 对比、多题澄清、或“同意并继续 / 有补充说明”这类二选一确认），**必须**在回复最末尾附一个 \`\`\`kiln-options\\n{...}\\n\`\`\` JSON 代码块（即使前面或末尾已附 \`kiln-draft-patch\` / \`kiln-decision-patch\` / \`kiln-contract-patch\`，只要同时需要用户点选或确认，也一并附带；纯信息汇报无需用户选答时不要附带）。`,
-  `格式：\`\`\`kiln-options\n{"questions":[{"number":"1","title":"<简短问题标题>","multi_select":false,"options":[{"key":"A","label":"<简短选项标题>","detail":"<收益与代价说明>","recommended":true,"needs_input":false},{"key":"B","label":"<备选或补充说明选项>","detail":"<适用条件与代价>","needs_input":false}]}]}\n\`\`\`（最多 6 个选项 \`A\`–\`F\`，推荐项设 \`recommended: true\`，需用户补充具体名称/原因的选项设 \`needs_input: true\`，多选题设 \`multi_select: true\`；系统会自动剥离此块并弹出底部选择向导）。`,
-].join("\n");
 
 function firstTrimmedString(candidates: unknown[]): string | undefined {
   for (const candidate of candidates) {
@@ -1766,11 +1765,13 @@ export class KilnChatEngine {
           `可使用 wb_get_context / wb_list_tasks / wb_read_ledger / wb_plan(mode: "update_contract") / wb_plan(mode: "update_decision")。`,
           `你当前处于任务工作区目录（cwd=${cwd}，若为 host_scoped 可直接只读查看 \`staged/\` 下的暂存清单与脚本），**严禁创建新任务或修改文件**。`,
           `一旦分析出新方案、收敛了用户诉求或需要把「当前默认待决选项」替换为具体执行方案，**必须立刻调用 \`wb_plan({ mode: "update_decision", task_id: "${card.id}", question, options, resolution_summary, max_tokens? })\`** 同步更新右侧「需要你决定」卡片；所有恢复执行、契约改动、宿主机落盘与交付必须留待用户点击右侧确认按钮触发，严禁替用户自动恢复运行。`,
+          RESOLVER_DECISION_WRITING_GUIDANCE,
         ].join("\n")
       : [
           `当前对话运行在无 MCP 模式（cwd=${cwd}），请仅做只读分析与方案讨论，严禁直接修改文件或创建新任务。`,
-          `当提出可具体落地的方案或收敛了用户选择时，请在回复末尾附一个 \`\`\`kiln-decision-patch\\n{"question": "...", "options": [{"id": "opt-1", "label": "...", "action": "resume", "target_stage": "implement", "recommended": true}], "resolution_summary": "给下一阶段的具体执行指令", "max_tokens": 500000}\\n\`\`\` JSON 代码块同步更新右侧「需要你决定」卡片，待用户人工点击确认后继续执行。`,
+          `当提出可具体落地的方案或收敛了用户选择时，请在回复末尾附一个 \`\`\`kiln-decision-patch\\n{"question": "...", "options": [{"id": "opt-1", "label": "...", "action": "resume", "target_stage": "implement", "cost_note": "用大白话写清选此项后的步骤与影响", "recommended": true}], "resolution_summary": "给下一阶段的具体执行指令", "max_tokens": 500000}\\n\`\`\` JSON 代码块同步更新右侧「需要你决定」卡片，待用户人工点击确认后继续执行。`,
           `仅当用户明确要求修改当前任务契约（goal、end、scope 或 accept_cmd）时，才另附 \`\`\`kiln-contract-patch\\n{...}\\n\`\`\` 代码块（含 affected_stages、rationale 与 contract 变更字段；若改 accept_cmd 须同步提供新 accept_files_hash）。`,
+          RESOLVER_DECISION_WRITING_GUIDANCE,
         ].join("\n");
 
     const uxFormattingSection = [

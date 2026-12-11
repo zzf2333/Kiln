@@ -1,7 +1,12 @@
 import type { PricingConfig, StageId } from "@kiln/protocol/web";
 import type { BootstrapTask, TaskDetailResponse, UsageTurnRow } from "../../api/types";
 import { fmtDurationMs, fmtTime, fmtTokens, fmtUsd, stageMeta } from "../../state/format";
-import { summarizeObservedRunTools, type NormalizedRun } from "./detailHelpers";
+import {
+  formatBlockedRunStatus,
+  resolveRunLedgerTone,
+  summarizeObservedRunTools,
+  type NormalizedRun,
+} from "./detailHelpers";
 import {
   cleanMdExcerpt,
   extractMarkdownSection,
@@ -32,20 +37,6 @@ export type {
   SubtaskTopologyMode,
   UpstreamTriggerInfo,
 } from "./stageLedgerTypes";
-
-function resolveRunTone(run: NormalizedRun, parsedVerdict?: string): StageLedgerTone {
-  if (run.visualState === "active") return "live";
-  if (run.visualState === "paused" || run.visualState === "paused_manual") return "blocked";
-  if (run.visualState === "returned") return "returned";
-  if (parsedVerdict === "changes_requested" || parsedVerdict === "fail") return "returned";
-  if (
-    run.raw.acceptReport &&
-    (run.raw.acceptReport.verdict !== "pass" || !run.raw.acceptReport.gate_ok)
-  ) {
-    return "returned";
-  }
-  return "done";
-}
 
 function extractStallDetail(
   events: readonly TaskDetailResponse["runs"][number]["events"][number][],
@@ -82,7 +73,7 @@ function buildRunItem(params: {
   const startIso = run.raw.startedAt ?? meta?.started_at ?? detail.card.created_at;
   const endIso = run.endMs ? new Date(run.endMs).toISOString() : null;
   const durationMs = Math.max(0, (run.endMs ?? nowMs) - run.startMs);
-  const tone = resolveRunTone(run, parsed.verdict);
+  const tone = resolveRunLedgerTone(run, parsed.verdict);
   const scenarios =
     acc?.scenarios && acc.scenarios.length > 0
       ? acc.scenarios
@@ -91,7 +82,7 @@ function buildRunItem(params: {
   let statusText = "已完成";
   if (tone === "live") statusText = "进行中";
   else if (tone === "blocked") {
-    statusText = run.visualState === "paused_manual" ? "已暂停" : "等你决定";
+    statusText = formatBlockedRunStatus(run);
   } else if (run.stage === "advise" || run.stage === "triage") {
     statusText = parsed.requiresHumanApproval ? "升级拍板" : "顾问自决救援";
   } else if (run.stage === "review") {

@@ -13,13 +13,20 @@ export function buildReviewerWorkspaceMutationDecision(
     contract_version: contractVersion,
     reason: "read_only_workspace_mutation",
     category: "read_only_guardrail_escalation",
-    question: `独立审查在只读阶段修改了任务工作区文件（已拦截 read_only_workspace_mutation），请核查工作区改动后决定退回实施或取消任务。`,
+    question: [
+      `代码审查阶段按规定只能「只读查看代码、不改文件」，但本轮审查却意外修改了任务工作区里的文件，系统已触发防篡改保护（\`read_only_workspace_mutation\`）并暂停任务。`,
+      ``,
+      `- **为什么停下来**：审查期间私自改过的代码没有经过编译和测试验证，直接往下走可能会把未测改动带进最终交付。`,
+      `- **建议怎么选**：先检查工作区变动，如果确认要保留或调整代码，退回「实施」阶段重新跑通验证最稳妥。`,
+    ].join("\n"),
     options: [
       {
         id: "opt-retry-impl",
         label: "退回实施阶段核查并重跑验证",
         action: "resume",
         target_stage: "implement",
+        cost_note:
+          "把任务退回「实施」阶段，重新整理改动并跑一遍测试和检查，确保代码可信后再重新送审。",
         recommended: true,
       },
       {
@@ -27,9 +34,16 @@ export function buildReviewerWorkspaceMutationDecision(
         label: "已核查工作区，直接冷启重跑审查",
         action: "resume",
         target_stage: "review",
+        cost_note: "你已确认当前工作区没有问题，跳过实施直接重启一次全新的代码审查。",
         recommended: false,
       },
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "终止当前任务，不会把这次工作区里的改动合入主分支。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -52,7 +66,12 @@ export function buildAdvisorInvalidTargetStageDecision(params: {
     contract_version: params.contractVersion,
     reason: "advisor_invalid_target_stage",
     category: "advisor_guardrail_escalation",
-    question: `技术顾问建议跳转至阶段 "${params.requestedTargetStage}"，但触发防跳步护栏：${params.detail}。请选择后续推进方式：\n- 顾问建议: ${params.chosenApproach}`,
+    question: [
+      `技术顾问建议把任务直接跳到「${params.requestedTargetStage}」阶段，但系统检查发现这会绕过必须的核验步骤（${params.detail}），因此拦截并请你确认。`,
+      ``,
+      `- **顾问给的方案**：${params.chosenApproach}`,
+      `- **为什么拦截**：跳过必需的审查或真实验收环节，可能会导致未经检验的改动直接流向交付。`,
+    ].join("\n"),
     options: [
       {
         id: "opt-resume-safe-stage",
@@ -64,9 +83,16 @@ export function buildAdvisorInvalidTargetStageDecision(params: {
               : "留在流程内，按建议继续实施",
         action: "resume",
         target_stage: resumeTargetStage,
+        cost_note: "采纳顾问的技术方案，但仍按正常流程依次经过验证与审查，不跳过任何质量关口。",
         recommended: true,
       },
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "终止当前任务，不会改动主分支代码。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -86,13 +112,19 @@ export function buildAcceptEnvStartupFailedDecision(params: {
     contract_version: params.contractVersion,
     reason: "accept_env_startup_failed",
     category: "accept_env_startup_failed",
-    question: `被测环境连续 ${params.startupFailCount} 次拉起失败（${params.detail}），请选择退回实施修复或调整空间配置后重试：`,
+    question: [
+      `任务已经做完代码改动，但在「真实验收」准备启动被测服务/应用时连续失败了 ${params.startupFailCount} 次，程序没能成功跑起来（${params.detail}）。`,
+      ``,
+      `- **为什么暂停**：连验收环境都启动不了，Agent 无法做端到端实际测试，继续重试只会白耗 Token。`,
+      `- **怎么处理**：如果是代码本身报错导致启动失败，选第一项让开发回去修；如果你改好了空间启动配置，选第二项重新启动验收。`,
+    ].join("\n"),
     options: [
       {
         id: "opt-back-implement",
         label: "退回实施根据启动日志修复",
         action: "resume",
         target_stage: "implement",
+        cost_note: "把失败的启动日志带回「实施」阶段，让开发定位代码或依赖问题并修复后再来验收。",
         recommended: true,
       },
       {
@@ -100,9 +132,16 @@ export function buildAcceptEnvStartupFailedDecision(params: {
         label: "已调整配置，重新拉起验收",
         action: "resume",
         target_stage: "accept",
+        cost_note: "不改代码，立即用当前空间配置重新尝试启动被测环境并继续验收。",
         recommended: false,
       },
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "放弃本次任务，不会将当前工作区改动合入主分支。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -133,9 +172,16 @@ export function buildAdvisorGuardrailDecision(params: {
         label: labels[resumeTargetStage],
         action: "resume",
         target_stage: resumeTargetStage,
+        cost_note: "按系统护栏确认的安全边界继续执行对应阶段。",
         recommended: true,
       },
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "立即终止任务，不合入任何改动。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -157,7 +203,11 @@ export function buildRedTestLockFailedDecision(params: {
     contract_version: params.contractVersion,
     reason: params.reason,
     category: params.escalateToL2 ? "frozen_test_escalation" : "gate_failure_escalation",
-    question: `红绿建测出卷节点未通过 0-Token 安检：${params.detailNote}`,
+    question: [
+      `红绿建测出卷节点未通过 0-Token 安检：${params.detailNote}`,
+      ``,
+      `- **用大白话来说**：系统要求先写出「专门用来验证需求的失败测试（考卷）」，此时还不能改动业务代码或动已锁定的旧测试；但刚才这一步违反了这条隔离规则，所以被门禁拦下了。`,
+    ].join("\n"),
     options: [
       {
         id: "opt-retry-implement",
@@ -165,9 +215,16 @@ export function buildRedTestLockFailedDecision(params: {
         action: "resume",
         target_stage: "implement",
         step_index: params.stepIndex,
+        cost_note: "让 Agent 仅在允许的测试范围内重新编写失败测试，不动业务源码与锁定测试。",
         recommended: true,
       },
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "终止当前任务，丢弃未合入的工作区改动。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -200,9 +257,21 @@ export function buildAdvisorNeedDecision(params: {
               : "按讨论方向继续实施",
         action: "resume",
         target_stage: resumeTargetStage,
+        cost_note:
+          resumeTargetStage === "review"
+            ? "带着你的补充指示唤醒任务，重新进入「审查」阶段。"
+            : resumeTargetStage === "accept"
+              ? "带着你的补充指示唤醒任务，重新进入「真实验收」阶段。"
+              : "带着你的补充指示唤醒任务，退回「实施」阶段按确认方向修改并重新验证。",
         recommended: true,
       },
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "终止当前任务，不会将当前工作区改动合入主分支。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -238,13 +307,19 @@ export function buildParallelStageEscalationDecision(params: {
           `- **发生了什么**：当前卡启用了「单卡 Token 软上限」限制；为避免继续自动返工或调用技术顾问超出你设定的预算，系统先暂停征求确认。`,
           `- **继续后会怎样**：点选继续后系统会自动为你补充足够的本卡 Token 额度并恢复流转；如需长期不卡预算，可在「工作流」顶部关闭单卡 Token 软上限开关。`,
         ].join("\n")
-      : `任务 "${params.title}" ${isAccept ? "真实验收未通过" : "独立审查未通过"}且达到升级条件 (${params.reason})，请拍板决定。`,
+      : [
+          `任务 "${params.title}" ${isAccept ? "真实验收未通过" : "独立审查未通过"}且达到升级条件 (${params.reason})，请拍板决定。`,
+          ``,
+          `- **发生了什么**：${isAccept ? "多轮真实验收仍未通过全部检查" : "独立审查发现了必须处理的问题且已达到重试上限"}，系统主动暂停，避免继续循环消耗 Token。`,
+          `- **建议处理**：可以在下方输入框补充说明（或点击「开对话讨论」定位根因），再退回实施修复。`,
+        ].join("\n"),
     options: [
       {
         id: "opt-rework",
         label: "退回实施继续修复",
         action: "resume",
         target_stage: "implement",
+        cost_note: "把本轮发现的问题清单带回「实施」阶段，修复后再重新走审查与验收。",
         recommended: true,
       },
       ...(isAccept
@@ -254,11 +329,18 @@ export function buildParallelStageEscalationDecision(params: {
               label: "重跑真实验收",
               action: "resume" as const,
               target_stage: "accept" as const,
+              cost_note: "不改代码，仅重新执行一遍真实验收（适合外部环境抖动导致的偶发失败）。",
               recommended: false,
             },
           ]
         : []),
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "终止当前任务，不会合入尚未通过的改动。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -279,13 +361,21 @@ export function buildAcceptCmdErrorDecision(params: {
     contract_version: params.contractVersion,
     reason: "accept_command_execution_error",
     category: "accept_command_error",
-    question: `真实验收阶段命令执行报错（未判定为业务产物失败），任务已停留在「真实验收」等待处理：\n- 命令：\`${params.command}\`\n- 退出码：${String(params.exitCode ?? "unknown")}\n- 输出：${params.detail}\n\n请确认是否直接在下方修正验收命令后重跑「真实验收」，或确认为代码问题再退回实施。`,
+    question: [
+      `真实验收阶段命令执行报错（未判定为业务产物失败），任务已停留在「真实验收」等待处理：`,
+      `- **命令**：\`${params.command}\``,
+      `- **退出码**：${String(params.exitCode ?? "unknown")}`,
+      `- **输出**：${params.detail}`,
+      ``,
+      `- **用大白话来说**：这更像是测试命令本身写错了、缺参数或环境没准备好，而不是业务功能写坏了。你可以直接在下方修改验收命令后重跑；如果确认是代码问题，再退回实施修复。`,
+    ].join("\n"),
     options: [
       {
         id: "opt-retry-accept",
         label: "留在「真实验收」重跑（可同步修正验收命令）",
         action: "resume",
         target_stage: "accept",
+        cost_note: "不改业务代码，用修正后的（或原）验收命令直接重跑真实验收。",
         recommended: true,
       },
       {
@@ -293,9 +383,16 @@ export function buildAcceptCmdErrorDecision(params: {
         label: "退回实施阶段修改代码",
         action: "resume",
         target_stage: "implement",
+        cost_note: "把报错输出带回「实施」阶段，让开发修正代码或脚本后再重新验证。",
         recommended: false,
       },
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "终止当前任务，不合入当前改动。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
@@ -340,13 +437,18 @@ export function buildStandaloneReviewEscalationDecision(params: {
           `- **发生了什么**：这不是审查轮次耗尽，而是当前卡启用了「单卡 Token 软上限」限制；触达上限后系统暂停了自动退回实施与技术顾问调用，交由你确认是否放宽额度。`,
           `- **继续后会怎样**：点选「退回实施继续修复」后系统会自动补充足够额度并恢复流转；如需默认不限，可在「工作流」顶部关闭单卡 Token 软上限开关。`,
         ].join("\n")
-      : `任务 "${params.title}" 独立审查未通过且达到升级条件 (${params.reason})，请拍板决定。`,
+      : [
+          `任务 "${params.title}" 独立审查未通过且达到升级条件 (${params.reason})，请拍板决定。`,
+          ``,
+          `- **发生了什么**：代码审查达到最大轮次上限后仍有未关闭的意见，系统暂停流转交由你决定是回去继续改，还是由你接管跳过剩余意见往下走。`,
+        ].join("\n"),
     options: [
       {
         id: "opt-rework",
         label: "退回实施继续修复",
         action: "resume",
         target_stage: "implement",
+        cost_note: "把本轮审查意见带回「实施」阶段继续修改，改好后再重新审查（推荐稳妥路径）。",
         recommended: true,
       },
       ...(proceedStage && proceedStage !== "implement" && proceedStage !== "review"
@@ -356,12 +458,19 @@ export function buildStandaloneReviewEscalationDecision(params: {
               label: proceedLabel,
               action: "resume" as const,
               target_stage: proceedStage,
-              cost_note: "由人类接管拍板，跳过剩余非致命审查意见并进入下一阶段",
+              cost_note:
+                "由人类接管拍板，跳过剩余非致命审查意见并进入下一阶段（请确认你已看过并接受风险）。",
               recommended: false,
             },
           ]
         : []),
-      { id: "opt-cancel", label: "取消任务", action: "cancel", recommended: false },
+      {
+        id: "opt-cancel",
+        label: "取消任务",
+        action: "cancel",
+        cost_note: "终止当前任务，不会合入当前未通过审查的改动。",
+        recommended: false,
+      },
     ],
     created_at: new Date().toISOString(),
   });
