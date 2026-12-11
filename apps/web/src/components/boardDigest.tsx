@@ -1,5 +1,52 @@
 import type { DoneCardEvidenceDigest } from "@kiln/protocol/web";
 import type { PeriodFilter } from "../state/store";
+import type { RolledUpRequirement } from "../state/task-rollup";
+
+export interface BoardColumnSpec {
+  key: "waiting" | "active" | "external" | "done";
+  name: string;
+  hint: string;
+  color: string;
+  items: RolledUpRequirement[];
+}
+
+export function buildBoardColumns(cols: {
+  waitingCol: RolledUpRequirement[];
+  activeCol: RolledUpRequirement[];
+  externalCol: RolledUpRequirement[];
+  doneCol: RolledUpRequirement[];
+}): BoardColumnSpec[] {
+  return [
+    {
+      key: "waiting",
+      name: "等你决定",
+      hint: "拍板后自动继续",
+      color: "var(--ask)",
+      items: cols.waitingCol,
+    },
+    {
+      key: "active",
+      name: "进行中",
+      hint: "运行中 · 排队 · 手动暂停",
+      color: "var(--ember-2)",
+      items: cols.activeCol,
+    },
+    {
+      key: "external",
+      name: "外部等待",
+      hint: "上游有回应时唤醒",
+      color: "var(--s-intake)",
+      items: cols.externalCol,
+    },
+    {
+      key: "done",
+      name: "已完成",
+      hint: "已到达交付终点",
+      color: "var(--ok)",
+      items: cols.doneCol,
+    },
+  ];
+}
 
 export const PERIOD_OPTIONS: ReadonlyArray<[PeriodFilter, string]> = [
   ["week", "本周"],

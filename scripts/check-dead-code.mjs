@@ -61,7 +61,7 @@ export const LEGACY_APP_EXPORT_ALLOWLIST = [
   "apps/web/src/state/format.ts:parseMarkdownBlocks",
   "apps/web/src/state/intake-attachments.ts:collectSentAttachmentIds",
   "apps/web/src/state/pricing.ts:extractAgentQuotas",
-  "apps/web/src/state/store.ts:createFallbackWorkflowsConfig",
+  // Legacy allowlist entries removed when dead exports are cleaned up
   "apps/web/src/state/store.ts:createDefaultIntakeForm",
   "apps/web/src/state/store.ts:createEmptyIntakeForm",
   "apps/web/src/state/theme.ts:getSystemTheme",

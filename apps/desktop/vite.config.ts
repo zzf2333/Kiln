@@ -26,6 +26,7 @@ export default defineConfig({
       format: ["esm"],
       platform: "node",
       dts: false,
+      minify: true,
       clean: false,
       fixedExtension: true,
       deps: {
@@ -42,6 +43,7 @@ export default defineConfig({
       format: ["esm"],
       platform: "node",
       dts: false,
+      minify: true,
       clean: false,
       fixedExtension: true,
       deps: {

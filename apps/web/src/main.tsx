@@ -13,6 +13,7 @@ import "./styles/v010-orchestration.css";
 import "./styles/workflow-v7.css";
 import "./styles/board-v7.css";
 import "./styles/views-v7.css";
+import "./styles/background-pause.css";
 import { App } from "./app";
 import { applyThemeToDocument, readStoredThemePreference } from "./state/theme";
 

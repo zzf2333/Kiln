@@ -9,6 +9,7 @@ import { ViewFrame } from "../components/ViewFrame";
 import {
   DoneCardDigestRow,
   PERIOD_OPTIONS,
+  buildBoardColumns,
   formatBoardRef,
   isInPeriod,
   waitingCategoryLabel,
@@ -23,7 +24,7 @@ import {
   summarizeDecisionQuestion,
 } from "../state/format";
 import { diagnoseDispatchErrorCard, summarizeProviderReadiness } from "../state/readiness";
-import { getProjectSpaces, useKilnStore } from "../state/store";
+import { getProjectSpaces, useKilnLiveRates, useKilnStore } from "../state/store";
 import {
   collectWaitingTasks,
   describeQueuedRequirement,
@@ -36,6 +37,7 @@ import {
 
 export function BoardView() {
   const { store, state } = useKilnStore();
+  const { ratesByTask } = useKilnLiveRates();
   const {
     tasks,
     pendingDecisions,
@@ -43,7 +45,6 @@ export function BoardView() {
     spaceFilter,
     periodFilter,
     priorityFilter,
-    ratesByTask,
     pricing,
     limits,
     mergeQueue,
@@ -77,36 +78,7 @@ export function BoardView() {
     },
   );
 
-  const cols: Array<{
-    key: "waiting" | "active" | "external" | "done";
-    name: string;
-    hint: string;
-    color: string;
-    items: RolledUpRequirement[];
-  }> = [
-    {
-      key: "waiting",
-      name: "等你决定",
-      hint: "拍板后自动继续",
-      color: "var(--ask)",
-      items: waitingCol,
-    },
-    {
-      key: "active",
-      name: "进行中",
-      hint: "运行中 · 排队 · 手动暂停",
-      color: "var(--ember-2)",
-      items: activeCol,
-    },
-    {
-      key: "external",
-      name: "外部等待",
-      hint: "上游有回应时唤醒",
-      color: "var(--s-intake)",
-      items: externalCol,
-    },
-    { key: "done", name: "已完成", hint: "已到达交付终点", color: "var(--ok)", items: doneCol },
-  ];
+  const cols = buildBoardColumns({ waitingCol, activeCol, externalCol, doneCol });
 
   const renderCard = (req: RolledUpRequirement) => {
     const t = req.task;

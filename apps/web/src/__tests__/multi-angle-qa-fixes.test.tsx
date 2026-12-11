@@ -443,9 +443,8 @@ describe("MULTI-ANGLE QA UI fixes", () => {
       expect(screen.getByText("cli_proj")).toBeTruthy();
     });
 
-    // Verify IntakeView weak acceptance warning & require_review forwarding
     fireEvent.click(screen.getAllByRole("button", { name: /新需求/ })[0]!);
-    fireEvent.click(screen.getByRole("tab", { name: /立项设置/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: /立项设置/ }));
     fireEvent.change(screen.getByLabelText("标题"), { target: { value: "README 任务" } });
     fireEvent.click(screen.getByRole("button", { name: "手动编辑" }));
     fireEvent.change(screen.getByLabelText("交付终点"), { target: { value: "补充说明" } });

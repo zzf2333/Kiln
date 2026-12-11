@@ -1,0 +1,7 @@
+/* Pause all CSS animations and transitions while the workbench is hidden or unfocused in the background. */
+:root[data-bg-paused="true"] *,
+:root[data-bg-paused="true"] *::before,
+:root[data-bg-paused="true"] *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

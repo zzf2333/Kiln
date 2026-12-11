@@ -1,6 +1,19 @@
 import { formatSteerToast } from "../components/detail/detailHelpers";
+import { DEFAULT_LIMITS, DEFAULT_ROSTER, createFallbackWorkflowsConfig } from "./defaults";
 import { formatPricingSyncSource } from "./pricing";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  EMPTY_LIVE_RATES,
+  LIVE_USAGE_RELOAD_THROTTLE_MS,
+  NOOP_UNSUBSCRIBE,
+  RUN_EVENT_BATCH_MS,
+  applyRunEventBatchToTaskDetails,
+  areLiveRatesEqual,
+  collectPinnedTaskFamilyIds,
+  pruneTaskDetailsLru,
+  type LiveRatesSnapshot,
+} from "./store-perf";
+import { parseLocationHash } from "./store-routing";
 import {
   buildOptimisticBootstrapTask,
   computeRunningLeafCount,
@@ -13,12 +26,9 @@ import {
 } from "./decision-feedback";
 import {
   ATTACHMENT_MIME_TYPES,
-  DEFAULT_MAX_CARD_TOKENS,
   MAX_ATTACHMENT_BYTES,
-  WORKFLOW_BINDING_KEYS,
   buildCustomWorkflow,
   buildWorkflowPreset,
-  createDefaultWorkflowTemplates,
   extractLocalPreviewUrls,
   extractWorkflowToggles,
   hasCompleteHostTwoPhaseWorkflow,
@@ -36,15 +46,14 @@ import {
   type PendingDecision,
   type PricingConfig,
   type Priority,
+  type RunEvent,
   type SpaceConfig,
   type SseEvent,
   type StageId,
   type Track,
   type WorkflowAgentNode,
   type WorkflowAgentStage,
-  type WorkflowBindingKey,
   type WorkflowBlueprint,
-  type WorkflowNodeBinding,
   type WorkflowPreset,
   type WorkflowTemplate,
   type WorkflowsConfig,
@@ -379,130 +388,6 @@ export interface KilnStoreState {
   remoteDevicesSeq: number;
 }
 
-const VALID_VIEWS = new Set<MvpView>([
-  "board",
-  "lineup",
-  "detail",
-  "inbox",
-  "intake",
-  "resolve",
-  "usage",
-  "ledger",
-  "settings",
-]);
-
-const VALID_SETTINGS_TABS = new Set<SettingsTab>([
-  "providers",
-  "spaces",
-  "limits",
-  "pricing",
-  "remote",
-  "conn",
-]);
-
-const DEFAULT_LIMITS: LimitsConfig = {
-  schema_version: 1,
-  max_concurrent_slots: 5,
-  p0_extra_slot: true,
-  max_waiting_wip: 5,
-  retries_per_stage: 2,
-  review_rounds: 2,
-  advisor_calls: 3,
-  max_card_tokens: DEFAULT_MAX_CARD_TOKENS,
-};
-
-const DEFAULT_ROSTER: RosterConfig = {
-  schema_version: 2,
-  heterogeneous_review: true,
-  pm_orchestration: {
-    enabled: true,
-    allow_auto_tester: true,
-    prefer_unthrottled: true,
-    require_review_for_core: true,
-  },
-  roster: {},
-};
-
-const BINDING_TO_ROSTER_KEY: Record<WorkflowBindingKey, string> = {
-  intake: "pm",
-  research: "researcher",
-  plan: "architect",
-  implement: "main_dev",
-  review: "reviewer",
-  accept: "verifier",
-  advisor: "advisor",
-  resolver: "resolver",
-  triage: "triage",
-  retro: "retro",
-};
-
-export function createFallbackWorkflowsConfig(roster?: RosterConfig | null): WorkflowsConfig {
-  const stage_bindings: Partial<Record<WorkflowBindingKey, WorkflowNodeBinding>> = {};
-  const stage_fallbacks: Partial<Record<WorkflowBindingKey, WorkflowNodeBinding[]>> = {};
-  const allow_full_access_fallback: Partial<Record<WorkflowBindingKey, boolean>> = {};
-
-  for (const key of WORKFLOW_BINDING_KEYS) {
-    const rKey = BINDING_TO_ROSTER_KEY[key];
-    const rEntry = roster?.roster?.[rKey];
-    if (
-      rEntry?.primary &&
-      (key === "intake" ||
-        key === "implement" ||
-        key === "review" ||
-        key === "accept" ||
-        key === "advisor" ||
-        rEntry.enabled)
-    ) {
-      stage_bindings[key] = {
-        provider: rEntry.primary.provider,
-        model: rEntry.primary.model,
-        effort: rEntry.primary.effort,
-      };
-      if (rEntry.fallbacks && rEntry.fallbacks.length > 0) {
-        stage_fallbacks[key] = rEntry.fallbacks.map((fb) => ({
-          provider: fb.provider,
-          model: fb.model,
-          effort: fb.effort,
-        }));
-      }
-      if (rEntry.allow_full_access_fallback) {
-        allow_full_access_fallback[key] = true;
-      }
-    }
-  }
-
-  const deliverEntry = roster?.roster?.deliverer;
-  const deliver_mode: WorkflowsConfig["deliver_mode"] =
-    deliverEntry?.mode === "agent"
-      ? "agent"
-      : deliverEntry?.mode === "on_conflict"
-        ? "on_conflict"
-        : "kernel";
-
-  return {
-    schema_version: 1,
-    default_template_id: "standard_dev",
-    heterogeneous_review: roster?.heterogeneous_review ?? false,
-    stage_bindings,
-    stage_fallbacks,
-    allow_full_access_fallback,
-    verifier_capabilities: roster?.roster?.verifier?.verifier_capabilities
-      ? [...roster.roster.verifier.verifier_capabilities]
-      : ["cli"],
-    deliver_mode,
-    ...(deliverEntry?.primary
-      ? {
-          deliver_binding: {
-            provider: deliverEntry.primary.provider,
-            model: deliverEntry.primary.model,
-            effort: deliverEntry.primary.effort,
-          },
-        }
-      : {}),
-    templates: createDefaultWorkflowTemplates(),
-  };
-}
-
 const DEFAULT_PRICING: PricingConfig = {
   schema_version: 1,
   models: {},
@@ -773,132 +658,6 @@ function findSpaceByRepoPath(
   return Object.values(spaces).find((sp) => isProjectSpace(sp) && sp.repo_path === repoPath);
 }
 
-function parseLocationHash(): {
-  view: MvpView;
-  taskId: string | null;
-  settingsTab: SettingsTab;
-  hadInvalidRoute: boolean;
-  pairToken: string | null;
-} {
-  if (typeof window === "undefined") {
-    return {
-      view: "board",
-      taskId: null,
-      settingsTab: "providers",
-      hadInvalidRoute: false,
-      pairToken: null,
-    };
-  }
-  const raw = window.location.hash.startsWith("#")
-    ? window.location.hash.slice(1)
-    : window.location.hash;
-  if (!raw) {
-    // Support push notification deep links like /tasks/<taskId>
-    const pathMatch = /^\/tasks\/([^/]+)$/.exec(window.location.pathname);
-    if (pathMatch && pathMatch[1]) {
-      try {
-        return {
-          view: "detail",
-          taskId: decodeURIComponent(pathMatch[1]),
-          settingsTab: "providers",
-          hadInvalidRoute: false,
-          pairToken: null,
-        };
-      } catch {
-        // Ignore malformed URI encoding
-      }
-    }
-    return {
-      view: "board",
-      taskId: null,
-      settingsTab: "providers",
-      hadInvalidRoute: false,
-      pairToken: null,
-    };
-  }
-  const params = new URLSearchParams(raw);
-  const pairParam = params.get("pair")?.trim() ?? "";
-  if (pairParam.length > 0) {
-    return {
-      view: "board",
-      taskId: null,
-      settingsTab: "providers",
-      hadInvalidRoute: false,
-      pairToken: pairParam,
-    };
-  }
-  const rawTab = params.get("tab");
-  const settingsTab: SettingsTab =
-    rawTab && VALID_SETTINGS_TABS.has(rawTab as SettingsTab)
-      ? (rawTab as SettingsTab)
-      : "providers";
-
-  const taskParam = params.get("task");
-  if (taskParam) {
-    return {
-      view: "detail",
-      taskId: taskParam,
-      settingsTab,
-      hadInvalidRoute: false,
-      pairToken: null,
-    };
-  }
-  const resolveParam = params.get("resolve");
-  if (resolveParam) {
-    return {
-      view: "resolve",
-      taskId: resolveParam,
-      settingsTab,
-      hadInvalidRoute: false,
-      pairToken: null,
-    };
-  }
-  const viewParam = params.get("view");
-  if (viewParam) {
-    // Redirect legacy role configuration URLs directly to the unified Workflow view.
-    if (
-      viewParam === "workflow" ||
-      viewParam === "roles" ||
-      (viewParam === "settings" && rawTab === "roles")
-    ) {
-      return {
-        view: "lineup",
-        taskId: null,
-        settingsTab: "providers",
-        hadInvalidRoute: false,
-        pairToken: null,
-      };
-    }
-    if (
-      viewParam !== "detail" &&
-      viewParam !== "resolve" &&
-      VALID_VIEWS.has(viewParam as MvpView)
-    ) {
-      return {
-        view: viewParam as MvpView,
-        taskId: null,
-        settingsTab,
-        hadInvalidRoute: false,
-        pairToken: null,
-      };
-    }
-    return {
-      view: "board",
-      taskId: null,
-      settingsTab,
-      hadInvalidRoute: true,
-      pairToken: null,
-    };
-  }
-  return {
-    view: "board",
-    taskId: null,
-    settingsTab,
-    hadInvalidRoute: false,
-    pairToken: null,
-  };
-}
-
 function normalizeLedgers(
   raw: BootstrapResponse["ledgers"] | undefined,
 ): Record<string, LedgerEntry[]> {
@@ -954,6 +713,13 @@ function stripHostTwoPhaseWorkflow(
 export class KilnWebStore {
   private state: KilnStoreState;
   private readonly listeners = new Set<() => void>();
+  private readonly rateListeners = new Set<() => void>();
+  private liveRatesSnapshot: LiveRatesSnapshot = { ratesByTask: {}, liveTotals: null };
+  private taskDetailOrder: string[] = [];
+  private queuedRunEvents: Array<{ taskId: string; runId: string; event: RunEvent }> = [];
+  private runEventFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastUsageBootstrapAt = 0;
+  private lastUsageDetailAt = 0;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private sseCleanup: (() => void) | null = null;
   private networkListenersCleanup: (() => void) | null = null;
@@ -1107,6 +873,45 @@ export class KilnWebStore {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  subscribeRates(listener: () => void): () => void {
+    this.rateListeners.add(listener);
+    return () => {
+      this.rateListeners.delete(listener);
+    };
+  }
+
+  getLiveRatesSnapshot(): LiveRatesSnapshot {
+    return this.liveRatesSnapshot;
+  }
+
+  private emitRates(): void {
+    for (const listener of this.rateListeners) {
+      listener();
+    }
+  }
+
+  private clearRunEventBatch(): void {
+    if (this.runEventFlushTimer !== null) {
+      clearTimeout(this.runEventFlushTimer);
+      this.runEventFlushTimer = null;
+    }
+    this.queuedRunEvents = [];
+  }
+
+  private flushRunEventBatch(): void {
+    if (this.runEventFlushTimer !== null) {
+      clearTimeout(this.runEventFlushTimer);
+      this.runEventFlushTimer = null;
+    }
+    if (this.queuedRunEvents.length === 0) return;
+    const batch = this.queuedRunEvents;
+    this.queuedRunEvents = [];
+    const nextDetails = applyRunEventBatchToTaskDetails(this.state.taskDetails, batch);
+    if (nextDetails) {
+      this.setState({ taskDetails: nextDetails });
+    }
   }
 
   private emit(): void {
@@ -1456,6 +1261,7 @@ export class KilnWebStore {
     return () => {
       setUnauthorizedHandler(null);
       this.disconnectSse();
+      this.clearRunEventBatch();
       this.systemThemeCleanup?.();
       this.systemThemeCleanup = null;
       if (this.toastTimer) {
@@ -1692,6 +1498,11 @@ export class KilnWebStore {
             ratesByTask: nextRates,
             ...(data.liveRates?.totals !== undefined ? { liveTotals: data.liveRates.totals } : {}),
           });
+          this.liveRatesSnapshot = {
+            ratesByTask: this.state.ratesByTask,
+            liveTotals: this.state.liveTotals,
+          };
+          this.emitRates();
 
           this.enforceRouteGuard();
 
@@ -1768,10 +1579,22 @@ export class KilnWebStore {
       this.state = { ...this.state, lastConnectedAt: nowIso };
     }
     if (event.type === "rate.tick") {
-      this.setState({
+      if (areLiveRatesEqual(this.liveRatesSnapshot, event.rates, event.totals)) {
+        return;
+      }
+      const nextSnap: LiveRatesSnapshot = {
         ratesByTask: { ...event.rates },
         liveTotals: { ...event.totals },
-      });
+      };
+      this.liveRatesSnapshot = nextSnap;
+      this.state = {
+        ...this.state,
+        ratesByTask: nextSnap.ratesByTask,
+        liveTotals: nextSnap.liveTotals,
+      };
+      if (typeof document === "undefined" || !document.hidden) {
+        this.emitRates();
+      }
       return;
     }
 
@@ -2012,26 +1835,41 @@ export class KilnWebStore {
           ++this.providerStatusesEpoch;
         }
       }
-      const detail = this.state.taskDetails[event.taskId];
-      if (detail) {
-        const nextRuns = detail.runs.map((run) => {
-          if (run.meta?.run_id !== event.runId) return run;
-          return {
-            ...run,
-            events: [...run.events, event.event],
-            eventsCount: run.eventsCount + 1,
-          };
+      if (this.state.taskDetails[event.taskId]) {
+        this.queuedRunEvents.push({
+          taskId: event.taskId,
+          runId: event.runId,
+          event: event.event,
         });
-        this.setState({
-          taskDetails: {
-            ...this.state.taskDetails,
-            [event.taskId]: { ...detail, runs: nextRuns },
-          },
-        });
+        const urgent =
+          event.event.kind === "exit" ||
+          event.event.kind === "stall_warning" ||
+          event.event.kind === "rate_limited";
+        if (urgent) {
+          this.flushRunEventBatch();
+        } else if (this.runEventFlushTimer === null) {
+          this.runEventFlushTimer = setTimeout(() => {
+            this.runEventFlushTimer = null;
+            this.flushRunEventBatch();
+          }, RUN_EVENT_BATCH_MS);
+        }
       }
-      if (event.event.kind === "usage" || event.event.kind === "exit") {
+      if (event.event.kind === "exit") {
         void this.bootstrap();
         if (this.state.taskId === event.taskId) {
+          void this.loadTaskDetail(event.taskId);
+        }
+      } else if (event.event.kind === "usage") {
+        const nowMs = Date.now();
+        if (nowMs - this.lastUsageBootstrapAt >= LIVE_USAGE_RELOAD_THROTTLE_MS) {
+          this.lastUsageBootstrapAt = nowMs;
+          void this.bootstrap();
+        }
+        if (
+          this.state.taskId === event.taskId &&
+          nowMs - this.lastUsageDetailAt >= LIVE_USAGE_RELOAD_THROTTLE_MS
+        ) {
+          this.lastUsageDetailAt = nowMs;
           void this.loadTaskDetail(event.taskId);
         }
       }
@@ -2406,10 +2244,20 @@ export class KilnWebStore {
     this.setState({ taskDetailLoading: true, taskDetailError: null });
     try {
       const detail = await apiFetchTaskDetail(taskId);
-      const nextDetails = {
+      this.flushRunEventBatch();
+      const mergedDetails = {
         ...this.state.taskDetails,
         [taskId]: detail,
       };
+      this.taskDetailOrder = [...this.taskDetailOrder.filter((id) => id !== taskId), taskId];
+      const pinnedIds = collectPinnedTaskFamilyIds(this.state.tasks, this.state.taskId ?? taskId);
+      pinnedIds.add(taskId);
+      const { nextDetails, nextOrder } = pruneTaskDetailsLru(
+        mergedDetails,
+        this.taskDetailOrder,
+        pinnedIds,
+      );
+      this.taskDetailOrder = nextOrder;
       const patch: Partial<KilnStoreState> = {
         taskDetails: nextDetails,
         taskDetailLoading: false,
@@ -4542,4 +4390,12 @@ export function useKilnStore(): {
   }, [store]);
 
   return { store, state };
+}
+
+export function useKilnLiveRates(): LiveRatesSnapshot {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(
+    (cb) => (store ? store.subscribeRates(cb) : NOOP_UNSUBSCRIBE),
+    () => (store ? store.getLiveRatesSnapshot() : EMPTY_LIVE_RATES),
+  );
 }

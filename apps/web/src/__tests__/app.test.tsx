@@ -1093,13 +1093,12 @@ describe("@kiln/web M2-S3 MVP Workbench", () => {
 
     await waitFor(() => {
       expect(document.body.classList.contains("in-converse")).toBe(true);
+      expect(document.body.querySelector(".converse")).toBeTruthy();
     });
 
-    // Issue #5: Zero <select> dropdowns in IntakeView
-    const { container } = { container: document.body.querySelector(".converse")! };
+    const container = document.body.querySelector(".converse")!;
     expect(container.querySelectorAll("select")).toHaveLength(0);
 
-    // Default right panel opens 产品方案 tab; switch to 立项设置 tab to verify track & workspace controls
     fireEvent.click(screen.getByRole("tab", { name: /立项设置/ }));
     const trackGroup = screen.getByRole("radiogroup", { name: "轨道" });
     const trackRadios = within(trackGroup).getAllByRole("radio");

@@ -1,25 +1,63 @@
-import { useEffect, useMemo } from "react";
+import { Component, Suspense, lazy, useEffect, useMemo, type ReactNode } from "react";
 import { CommandPalette } from "./components/CommandPalette";
 import { IntakeDock } from "./components/IntakeDock";
 import { Sidebar } from "./components/Sidebar";
 import { SpaceModal } from "./components/SpaceModal";
 import { Statusbar } from "./components/Statusbar";
 import { Tabbar } from "./components/Tabbar";
+import { useBackgroundAnimationPause } from "./lib/backgroundVisibility";
 import { useDecisionNotifications } from "./lib/decisionNotifications";
 import { KilnWebStore, StoreContext, useKilnStore } from "./state/store";
 import { BoardView } from "./views/BoardView";
-import { DetailView } from "./views/DetailView";
 import { InboxView } from "./views/InboxView";
-import { IntakeView } from "./views/IntakeView";
 import { LedgerView } from "./views/LedgerView";
 import { RemoteAuthView } from "./views/RemoteAuthView";
 import { ResolveView } from "./views/ResolveView";
-import { SettingsView } from "./views/SettingsView";
 import { UsageView } from "./views/UsageView";
-import { WorkflowView } from "./views/WorkflowView";
+
+const DetailView = lazy(() =>
+  import("./views/DetailView").then((m) => ({ default: m.DetailView })),
+);
+const IntakeView = lazy(() =>
+  import("./views/IntakeView").then((m) => ({ default: m.IntakeView })),
+);
+const SettingsView = lazy(() =>
+  import("./views/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
+const WorkflowView = lazy(() =>
+  import("./views/WorkflowView").then((m) => ({ default: m.WorkflowView })),
+);
+
+class ViewChunkErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  override state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <main className="main auth-loading" style={{ gap: "10px", flexDirection: "column" }}>
+          <span>视图资源已更新或加载失败</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-light"
+            onClick={() => window.location.reload()}
+          >
+            重新加载页面
+          </button>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function AppShell() {
   const { store, state } = useKilnStore();
+
+  useBackgroundAnimationPause();
 
   useDecisionNotifications({
     pendingDecisions: state.pendingDecisions,
@@ -138,7 +176,11 @@ function AppShell() {
     <>
       <div className="app">
         <Sidebar />
-        {renderView()}
+        <ViewChunkErrorBoundary>
+          <Suspense fallback={<main className="main auth-loading">加载视图中…</main>}>
+            {renderView()}
+          </Suspense>
+        </ViewChunkErrorBoundary>
         <Statusbar />
       </div>
       <div className="nav-mask" onClick={() => store.setNavOpen(false)} />

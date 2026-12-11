@@ -1,5 +1,6 @@
 import type { TaskAttachment } from "../../api/types";
 import { fmtTokens, fmtUsd } from "../../state/format";
+import { useKilnLiveRates } from "../../state/store";
 import { DetailStageEvidence } from "./DetailStageEvidence";
 import { TerminalGlyph } from "./DetailStageIcons";
 import { DetailStageSpotlight } from "./DetailStageSpotlight";
@@ -44,6 +45,9 @@ export function DetailStageLedgerBody({
   onQuickSteer,
   onOpenCustomLightbox,
 }: DetailStageLedgerBodyProps) {
+  const liveRates = useKilnLiveRates();
+  const effectiveRates =
+    ratesByTask && Object.keys(ratesByTask).length > 0 ? ratesByTask : liveRates.ratesByTask;
   const isRemote = authMode === "remote";
   const canOpenTui = !isRemote && activeItem.tuiSupported && Boolean(activeItem.sourceDirName);
   const tuiTooltip = isRemote
@@ -59,7 +63,7 @@ export function DetailStageLedgerBody({
   const sliceTotalLiveRate = Math.round(
     sliceItems.reduce((sum, item) => {
       if (item.task.status !== "running") return sum;
-      const rate = ratesByTask?.[item.task.id];
+      const rate = effectiveRates?.[item.task.id];
       return sum + (typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : 0);
     }, 0),
   );
@@ -298,7 +302,7 @@ export function DetailStageLedgerBody({
       {slices ? (
         <DetailStageSubtaskSlices
           slices={slices}
-          ratesByTask={ratesByTask}
+          ratesByTask={effectiveRates}
           onOpenTask={onOpenTask}
         />
       ) : null}
