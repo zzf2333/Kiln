@@ -50,15 +50,15 @@ Most AI coding tools trap you inside a "one conversation window, one manually pi
 
 ## Interface Showcase
 
-|                                                  Kanban Board (Dark Theme)                                                  |                                                 Anti-Drift Task Detail & Stage Gates                                                 |
-| :-------------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------: |
-|                            ![Kiln Kanban Board in Dark Theme](assets/screenshots/board-dark.png)                            |                               ![Kiln Anti-Drift Task Detail View](assets/screenshots/detail-dark.png)                                |
-| **4-Column Autonomous Board**: Waiting, Active (with isolated `paused`), External, and Done, paired with live sidebar spend | **Input → Alignment → Output & 4 Hard Gates**: Shows `BRIEF.md`, `PLAN.md`, implicit checkpoints, and 1-click **Native TUI** handoff |
+|                                                     V7 Kanban Board (Dark Theme)                                                     |                                               2D Kinetic Flow & Subtask Wave Ledger                                               |
+| :----------------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------: |
+|                               ![Kiln V7 Kanban Board in Dark Theme](assets/screenshots/board-dark.png)                               |                           ![Kiln 2D Kinetic Flow Task Detail View](assets/screenshots/detail-dark.png)                            |
+| **4-Column Autonomous Board**: Waiting, Active (with isolated `paused`), External, and Done with parent rollup & `DoneCardDigestRow` | **2D SVG Kinetic Flow + V7 Ledger**: Embedded serial/parallel slice waves, advisor bypass, hard gates, and 1-click **Native TUI** |
 
-|                                     17-Role Roster Lineup & Fallback Chains                                      |                                 5-Field Billing, Net Cache Savings & USD Caps (Light Theme)                                  |
-| :--------------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------------------------: |
-|                        ![Kiln 17-Role Roster Lineup](assets/screenshots/lineup-dark.png)                         |                  ![Kiln Usage and Cache Efficiency View in Light Theme](assets/screenshots/usage-light.png)                  |
-| **Single Pool + PM Assignment**: Role traits, `[1 → 2 → 3]` fallback chains, and honest provider quota telemetry | **Transparent Cost Telemetry**: Tracks `uncached / cache_read / cache_write / output`, net savings, USD caps, and warm reuse |
+|                                        Unified Workflow Canvas & Slice Review Policy                                         |                                  V7 5-Field Billing, Cache Savings & USD Caps (Light Theme)                                   |
+| :--------------------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------------------: |
+|                             ![Kiln Unified Workflow Canvas](assets/screenshots/lineup-dark.png)                              |                  ![Kiln Usage and Cache Efficiency View in Light Theme](assets/screenshots/usage-light.png)                   |
+| **3-Tier Quick Fill + Guardrails**: 2D stage canvas, opt-in token cap switch, `final_only` default slice review, & fallbacks | **Transparent Cost Telemetry**: Tracks `uncached / cache_read / cache_write / output`, net savings, USD budgets, & warm reuse |
 
 ---
 

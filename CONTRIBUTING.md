@@ -62,10 +62,11 @@ Key invariants every PR must preserve:
 Run the full verification suite locally before submitting your pull request:
 
 ```sh
-pnpm check         # Oxfmt format check + Oxlint (typeAware/typeCheck) + tsrs
-pnpm build         # Build all workspace packages, Web UI, and Electron runtime/
+pnpm check         # Oxfmt format check + Oxlint (typeAware/typeCheck) + architecture & dead-code guards
+pnpm build         # Build all workspace packages, route-split Web UI, and minified Electron runtime/
 pnpm typecheck     # Workspace-wide TypeScript 7 typecheck
-pnpm test          # Full non-socket Vitest suite (64 files / 599 tests)
+pnpm test          # Full unit/integration Vitest suite (164 files / 920 tests)
+pnpm smoke         # Isolated real-daemon CLI/HTTP/fail-closed baseline smoke check
 pnpm test:socket   # Real loopback UDS / dual-port / accept_entry smoke suite (5 files / 12 tests)
 ```
 
