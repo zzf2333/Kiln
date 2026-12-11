@@ -1,15 +1,28 @@
 import { useEffect, useState } from "react";
-import { DEFAULT_MAX_CARD_TOKENS } from "@kiln/protocol/web";
+import {
+  DEFAULT_MAX_CARD_TOKENS,
+  DEFAULT_SLICE_REVIEW_POLICY,
+  type SliceReviewPolicy,
+} from "@kiln/protocol/web";
 import { DEFAULT_LIMITS } from "../../state/defaults";
 import { useKilnStore } from "../../state/store";
+import { KilnSelect } from "../KilnSelect";
 
 const MIN_CARD_TOKENS = 50_000;
 
+const SLICE_REVIEW_POLICY_OPTIONS: ReadonlyArray<{ value: SliceReviewPolicy; label: string }> = [
+  { value: "final_only", label: "仅最终统一审查（默认）" },
+  { value: "tiered_dedup", label: "分层去重（底座审 + 叶子合审）" },
+  { value: "every_slice", label: "每片必审（干净合入免父审）" },
+];
+
 export function WorkflowTokenLimitControl() {
   const { store, state } = useKilnStore();
-  const { limits } = state;
+  const { limits, workflows } = state;
   const enabled = Boolean(limits.enforce_card_token_limit);
   const currentCap = limits.max_card_tokens ?? DEFAULT_MAX_CARD_TOKENS;
+  const sliceReviewPolicy: SliceReviewPolicy =
+    workflows.slice_review_policy ?? DEFAULT_SLICE_REVIEW_POLICY;
 
   const [inputText, setInputText] = useState<string>(String(currentCap));
   const [saving, setSaving] = useState(false);
@@ -21,6 +34,21 @@ export function WorkflowTokenLimitControl() {
   const parsedVal = Number(inputText.trim());
   const isValidVal = Number.isFinite(parsedVal) && Math.trunc(parsedVal) >= MIN_CARD_TOKENS;
   const hasNumericDiff = isValidVal && Math.trunc(parsedVal) !== currentCap;
+
+  const handleSliceReviewPolicyChange = async (nextVal: string): Promise<void> => {
+    if (saving) return;
+    const nextPolicy = nextVal as SliceReviewPolicy;
+    if (nextPolicy === sliceReviewPolicy) return;
+    setSaving(true);
+    try {
+      await store.saveSettingsSection("workflows", {
+        ...state.workflows,
+        slice_review_policy: nextPolicy,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleToggle = async (nextEnabled: boolean): Promise<void> => {
     if (saving) return;
@@ -79,36 +107,47 @@ export function WorkflowTokenLimitControl() {
         </span>
       </div>
 
-      {enabled ? (
-        <div className="wf-v7-token-limit-right">
-          <input
-            type="number"
-            className="input input-sm mono wf-v7-token-limit-input"
-            aria-label="单卡 Token 软上限数值"
-            min={MIN_CARD_TOKENS}
-            step={500_000}
-            value={inputText}
-            disabled={saving}
-            onChange={(e) => setInputText((e.currentTarget as HTMLInputElement).value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && hasNumericDiff) {
-                void handleApplyCap();
-              }
-            }}
-          />
-          <span className="wf-v7-token-limit-unit">tokens</span>
-          {hasNumericDiff ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-light"
-              disabled={saving || !isValidVal}
-              onClick={() => void handleApplyCap()}
-            >
-              {saving ? "保存中…" : "应用"}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <div className="wf-v7-token-limit-right">
+        <span className="wf-v7-token-limit-title">切片审查</span>
+        <KilnSelect
+          className="select select-sm"
+          ariaLabel="切片审查策略"
+          disabled={saving}
+          value={sliceReviewPolicy}
+          options={SLICE_REVIEW_POLICY_OPTIONS}
+          onChange={(val) => void handleSliceReviewPolicyChange(val)}
+        />
+        {enabled ? (
+          <>
+            <input
+              type="number"
+              className="input input-sm mono wf-v7-token-limit-input"
+              aria-label="单卡 Token 软上限数值"
+              min={MIN_CARD_TOKENS}
+              step={500_000}
+              value={inputText}
+              disabled={saving}
+              onChange={(e) => setInputText((e.currentTarget as HTMLInputElement).value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && hasNumericDiff) {
+                  void handleApplyCap();
+                }
+              }}
+            />
+            <span className="wf-v7-token-limit-unit">tokens</span>
+            {hasNumericDiff ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-light"
+                disabled={saving || !isValidVal}
+                onClick={() => void handleApplyCap()}
+              >
+                {saving ? "保存中…" : "应用"}
+              </button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
     </section>
   );
 }

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { AutonomyModeSchema } from "./autonomy.js";
-import { VERIFIER_CAPABILITIES, type BuiltinRosterRoleId } from "./constants.js";
+import {
+  SLICE_REVIEW_POLICIES,
+  VERIFIER_CAPABILITIES,
+  type BuiltinRosterRoleId,
+} from "./constants.js";
 import {
   PROVIDER_OR_ROLE_ID_RE,
   RosterConfigSchema,
@@ -65,6 +69,7 @@ export const WorkflowsConfigSchema = z
     deliver_mode: z.enum(["kernel", "on_conflict", "agent"]).default("kernel"),
     deliver_binding: WorkflowNodeBindingSchema.optional(),
     default_autonomy: AutonomyModeSchema.optional(),
+    slice_review_policy: z.enum(SLICE_REVIEW_POLICIES).optional(),
     templates: z.array(WorkflowTemplateSchema).min(1),
   })
   .strict()

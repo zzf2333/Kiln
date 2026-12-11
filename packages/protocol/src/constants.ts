@@ -316,6 +316,10 @@ export const MAX_ACTIVE_LEDGER_INJECT = 20;
 
 export const DEFAULT_MAX_CARD_TOKENS = 5_000_000;
 
+export const SLICE_REVIEW_POLICIES = ["final_only", "tiered_dedup", "every_slice"] as const;
+export type SliceReviewPolicy = (typeof SLICE_REVIEW_POLICIES)[number];
+export const DEFAULT_SLICE_REVIEW_POLICY: SliceReviewPolicy = "final_only";
+
 export const PRICING_SYNC_SOURCES = ["openrouter", "models.dev", "litellm", "builtin"] as const;
 export type PricingSyncSource = (typeof PRICING_SYNC_SOURCES)[number];
 

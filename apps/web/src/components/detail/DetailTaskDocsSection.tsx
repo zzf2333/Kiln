@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { TaskAttachment, TaskDetailResponse } from "../../api/types";
 import { MarkdownContent } from "../MarkdownContent";
 import { fmtTime, isSafeHttpUrl, stageMeta } from "../../state/format";
+import { formatFastForwardReasonLabel } from "./detailGovernanceHelpers";
 import { LedgerFold } from "./LedgerFold";
 
 export interface DetailTaskDocsSectionProps {
@@ -208,7 +209,7 @@ export function DetailTaskDocsSection({
                             : ev.type === "subtasks_spawned"
                               ? ` · 裂变 ${ev.child_task_ids.length} 张子卡 (${ev.child_task_ids.join(", ")}) → 集成屏障 ${stageMeta(ev.resume_stage).label}`
                               : ev.type === "stage_fast_forwarded"
-                                ? ` · 跳过 ${stageMeta(ev.skipped_stage).label} → ${stageMeta(ev.to_stage).label} (${ev.reason === "docs_only" ? "纯文档变更" : "纯测试变更"})`
+                                ? ` · 跳过 ${stageMeta(ev.skipped_stage).label} → ${stageMeta(ev.to_stage).label} (${formatFastForwardReasonLabel(ev.reason)})`
                                 : ev.type === "contract_tests_locked"
                                   ? ` · 锁定 ${ev.test_files.length} 个红灯考卷测试 (${ev.test_files.join(", ")})`
                                   : `${"reason" in ev && ev.reason ? ` · ${ev.reason}` : ""}${"stage" in ev && ev.stage ? ` · ${stageMeta(ev.stage).label}` : ""}`}

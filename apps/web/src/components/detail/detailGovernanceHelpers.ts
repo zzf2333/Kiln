@@ -14,6 +14,32 @@ export interface FastForwardSummary {
   acceptSkippedByFastForward: boolean;
 }
 
+export function formatFastForwardReasonLabel(
+  reason: "docs_only" | "tests_only" | "all_slices_reviewed",
+): string {
+  switch (reason) {
+    case "docs_only":
+      return "纯文档变更";
+    case "tests_only":
+      return "纯测试变更";
+    case "all_slices_reviewed":
+      return "全部子切片已通过审查";
+  }
+}
+
+export function formatFastForwardSkippedLabel(
+  reason: "docs_only" | "tests_only" | "all_slices_reviewed",
+): string {
+  switch (reason) {
+    case "docs_only":
+      return "已跳过：独立审查 + 真实验收";
+    case "tests_only":
+      return "已跳过：真实验收";
+    case "all_slices_reviewed":
+      return "已跳过：父卡重复审查";
+  }
+}
+
 export function deriveActiveFastForwards(
   detail: TaskDetailResponse | undefined,
 ): FastForwardSummary {

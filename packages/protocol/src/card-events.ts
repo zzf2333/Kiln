@@ -140,7 +140,7 @@ export const StateEventSchema = z.discriminatedUnion("type", [
     skipped_step_index: z.number().int().nonnegative().optional(),
     to_stage: StageIdSchema,
     to_step_index: z.number().int().nonnegative().optional(),
-    reason: z.enum(["docs_only", "tests_only"]),
+    reason: z.enum(["docs_only", "tests_only", "all_slices_reviewed"]),
     changed_paths: z.array(z.string()),
   }),
   z.object({

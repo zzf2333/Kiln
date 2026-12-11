@@ -77,5 +77,9 @@ describe("WorkflowTokenLimitControl", () => {
       daily_budget_usd: 25,
       stall_timeout_sec: 900,
     });
+
+    // Slice review policy defaults to final_only ("仅最终统一审查（默认）")
+    const policyBtn = screen.getByRole("combobox", { name: "切片审查策略" });
+    expect(policyBtn.textContent).toContain("仅最终统一审查（默认）");
   });
 });

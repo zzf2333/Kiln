@@ -1,15 +1,19 @@
 import type {
-  AutonomyMode,
   ReasoningEffort,
   RosterPermission,
   StageId,
   Track,
-  VerifierCapability,
   WorkflowPreset,
   WorkspaceMode,
 } from "./constants.js";
 import { getAllowedStagesForRosterRole, isReadOnlyRosterPermission } from "./constants.js";
 export { createDefaultWorkflowTemplates } from "./workflow-templates.js";
+export {
+  WORKFLOW_BINDING_KEYS,
+  type WorkflowBindingKey,
+  type WorkflowTemplate,
+  type WorkflowsConfig,
+} from "./workflow-types.js";
 
 export const WORKFLOW_AGENT_STAGES = ["plan", "research", "implement", "review", "accept"] as const;
 export type WorkflowAgentStage = (typeof WORKFLOW_AGENT_STAGES)[number];
@@ -197,45 +201,6 @@ function cloneNode<T extends WorkflowStep>(step: T): T {
     };
   }
   return { ...step };
-}
-
-export const WORKFLOW_BINDING_KEYS = [
-  "intake",
-  "research",
-  "plan",
-  "implement",
-  "review",
-  "accept",
-  "advisor",
-  "resolver",
-  "triage",
-  "retro",
-] as const;
-export type WorkflowBindingKey = (typeof WORKFLOW_BINDING_KEYS)[number];
-
-export interface WorkflowTemplate {
-  id: string;
-  name: string;
-  description?: string;
-  builtin?: boolean;
-  blueprint: WorkflowBlueprint;
-}
-
-type WorkflowStageMap<T> = Partial<Record<WorkflowBindingKey, T>>;
-
-export interface WorkflowsConfig {
-  schema_version: 1;
-  default_template_id: string;
-  heterogeneous_review: boolean;
-  stage_bindings: WorkflowStageMap<WorkflowNodeBinding>;
-  stage_fallbacks: WorkflowStageMap<WorkflowNodeBinding[]>;
-  allow_full_access_fallback: WorkflowStageMap<boolean>;
-  disabled_stages?: WorkflowStageMap<boolean>;
-  verifier_capabilities: VerifierCapability[];
-  deliver_mode: "kernel" | "on_conflict" | "agent";
-  deliver_binding?: WorkflowNodeBinding;
-  default_autonomy?: AutonomyMode;
-  templates: WorkflowTemplate[];
 }
 
 export function ensureWorkflowAcceptStep(bp: WorkflowBlueprint): WorkflowBlueprint {

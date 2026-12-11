@@ -26,6 +26,8 @@ import {
   deriveActiveFastForwards,
   deriveAlignHeadline,
   deriveAntiDriftGates,
+  formatFastForwardReasonLabel,
+  formatFastForwardSkippedLabel,
 } from "../components/detail/detailGovernanceHelpers";
 import { deriveStageLedgerModel } from "../components/detail/stageLedgerModel";
 import {
@@ -705,12 +707,10 @@ export function DetailView() {
               {latestFastForward ? (
                 <>
                   <span className="chip chip-ok">
-                    {`0-Token 快进 · ${latestFastForward.reason === "docs_only" ? "纯文档变更" : "纯测试变更"}`}
+                    {`0-Token 快进 · ${formatFastForwardReasonLabel(latestFastForward.reason)}`}
                   </span>
                   <span className="chip" data-fast-forward-skipped="true">
-                    {latestFastForward.reason === "docs_only"
-                      ? "已跳过：独立审查 + 真实验收"
-                      : "已跳过：真实验收"}
+                    {formatFastForwardSkippedLabel(latestFastForward.reason)}
                   </span>
                 </>
               ) : null}

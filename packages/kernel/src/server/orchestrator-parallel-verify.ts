@@ -25,10 +25,10 @@ import type { DispatchPlan, ResolvedRoleAssignment } from "../scheduler/index.js
 import { ensureDir, writeFileAtomic, writeYamlAtomic } from "../store/index.js";
 
 import { resolveRunAttachmentInputs } from "./attachments.js";
-import { shouldPreferSequentialAcceptBeforeReview } from "./accept-guidance.js";
 import { recordParallelVerifyBoardOutcomes } from "./orchestrator-board-log.js";
 import { resolveParallelAcceptAndReviewOutcome } from "./parallel-verify-resolve.js";
 import { resolveServerRunIsolation } from "./run-dispatch-policy.js";
+import { shouldSkipParallelVerifyDispatch } from "./slice-review-policy.js";
 import {
   buildParallelMcpMount,
   isParallelRateLimitErrorMessage as isRateLimitErrorMessage,
@@ -45,14 +45,7 @@ export async function dispatchParallelAcceptReviewStageRun(
   acceptAssign: ResolvedRoleAssignment,
   pair: ParallelVerifyPair,
 ): Promise<boolean> {
-  const ep =
-    plan.card.contract.evidence_policy ?? host.store.readSpace(plan.card.space)?.evidence_policy;
-  if (
-    shouldPreferSequentialAcceptBeforeReview({
-      card: plan.card,
-      ...(ep !== undefined ? { evidencePolicy: ep } : {}),
-    })
-  ) {
+  if (await shouldSkipParallelVerifyDispatch({ store: host.store, card: plan.card })) {
     return false;
   }
 

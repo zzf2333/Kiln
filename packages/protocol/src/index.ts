@@ -4,9 +4,12 @@ export * from "./card.js";
 export * from "./config.js";
 export {
   DEFAULT_ROSTER_KEY_BY_STAGE,
+  DEFAULT_SLICE_REVIEW_POLICY,
+  SLICE_REVIEW_POLICIES,
   getAllowedStagesForRosterRole,
   isGateReportPassed,
   type GateReportPassFields,
+  type SliceReviewPolicy,
 } from "./constants.js";
 export * from "./diagnose.js";
 export * from "./events.js";

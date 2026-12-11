@@ -79,8 +79,6 @@ import {
   createGitWorktreeCheckpoint,
   detectFrozenFilesChanged,
   evaluateDeterministicFastForward,
-  evaluateSubtaskVerifyGate,
-  formatVerifyFailureTailSnippet,
   inspectGitWorktreeChanges,
   isChildScopeSubsetOfParent,
   isHostTargetWithinScope,
@@ -159,6 +157,15 @@ import {
   canSalvageRawTokenBreakerRun,
   resolveGatePassedProceedStage,
 } from "./raw-token-salvage.js";
+import {
+  runSubtaskBarrierVerifyStage,
+  tryFastForwardReviewedParentStep,
+} from "./orchestrator-subtask-barrier.js";
+import {
+  mergeIncrementalReviewInstructions,
+  resolveChildSliceIncludeReview,
+  resolveEffectiveSliceReviewPolicy,
+} from "./slice-review-policy.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import { captureHostEnvironmentSnapshot } from "./host-snapshot.js";
 import type { RemoteNotifier } from "./remote-notify.js";
@@ -245,7 +252,6 @@ import {
   buildAcceptFailureDeltaSummary,
   buildAcceptMissingEvidenceEscalation,
   buildGateFailureDeltaSummary,
-  buildIntegrationVerifyFailureQuestion,
   countConsecutiveAcceptFailures,
   isReceiptSchemaOnlyGateFailure,
   shouldForceColdImplementSession,
@@ -1945,6 +1951,12 @@ export class KilnOrchestrator {
     return buildHandoffPayload({
       store: this.store,
       ...params,
+      customInstructions: mergeIncrementalReviewInstructions(
+        this.store,
+        params.card,
+        params.stage,
+        params.customInstructions,
+      ),
       advisorReq,
       previousFailureSummary,
       previousReviewSummary,
@@ -8890,6 +8902,29 @@ export class KilnOrchestrator {
           "accept",
           card.track,
         );
+        if (
+          nextStep?.stage === "review" &&
+          (await tryFastForwardReviewedParentStep({
+            host: {
+              store: this.store,
+              stopped: this.stopped,
+              isRunStillCurrent: (id, rid, cv) => this.isRunStillCurrent(id, rid, cv),
+              getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
+              collectTaskChangedPathsForFastForward: (c) =>
+                this.collectTaskChangedPathsForFastForward(c),
+              evictWarmTask: (id) => this.warmPool.evictTask(id),
+              syncCaffeinate: () => this.syncCaffeinate(),
+              publishTaskUpdated: (id, p) => this.publishTaskUpdated(id, p),
+              wake: () => void this.wake(),
+            },
+            taskId,
+            card,
+            reviewStep: nextStep,
+            guard,
+          }))
+        ) {
+          return;
+        }
         if (nextStep?.stage === "review") {
           this.refreshLatestImplementWarmSessionForRework(taskId, card);
         }
@@ -10139,254 +10174,32 @@ export class KilnOrchestrator {
     }
 
     if (activeSubtaskBarrier !== null) {
-      const now = new Date().toISOString();
-      const runDirName = this.allocateRunDirName(plan.taskId, "verify");
-      const verifyRunId = `run-${plan.taskId}-verify-r${plan.round}-v${plan.contractVersion}`;
-      const barrierWorktreePath =
-        plan.card.workspace_mode === "git_worktree"
-          ? this.getGitWorktreeDir(plan.taskId)
-          : undefined;
-      const barrierRunMeta: RunMeta = {
-        schema_version: 1,
-        run_id: verifyRunId,
-        task_id: plan.taskId,
-        stage: "verify",
-        ...(plan.stepIndex !== null ? { step_index: plan.stepIndex } : {}),
-        round: plan.round,
-        role: "verifier",
-        contract_version: plan.contractVersion,
-        backend_id: "deterministic",
-        agent: "kilnd-gate",
-        model: "deterministic",
-        session_ref: { backendId: "deterministic", sessionId: verifyRunId },
-        ...(barrierWorktreePath !== undefined ? { cwd: barrierWorktreePath } : {}),
-        ...(activeSubtaskBarrier.base_ref_sha !== undefined
-          ? { input_ref: activeSubtaskBarrier.base_ref_sha }
-          : {}),
-        started_at: now,
-      };
-      ensureDir(this.store.paths.runDir(plan.taskId, runDirName));
-      writeYamlAtomic(
-        this.store.paths.runYaml(plan.taskId, runDirName),
-        barrierRunMeta,
-        RunMetaSchema,
-      );
-      this.store.appendStateEvent(plan.taskId, {
-        type: "running",
-        at: now,
-        stage: "verify",
-        ...(plan.stepIndex !== null ? { step_index: plan.stepIndex } : {}),
-        round: plan.round,
-        run_id: verifyRunId,
-      });
-      this.syncCaffeinate();
-      this.publishTaskUpdated(plan.taskId, {
-        status: "running",
-        stage: "verify",
-        round: plan.round,
-        contractVersion: plan.contractVersion,
-      });
-
-      await this.runTrackedStageOperation(plan.taskId, verifyRunId, async (signal) => {
-        if (
-          signal.aborted ||
-          !this.isRunStillCurrent(plan.taskId, verifyRunId, plan.contractVersion)
-        ) {
-          this.syncCaffeinate();
-          return;
-        }
-
-        const card = this.store.readTaskCard(plan.taskId);
-        const space = this.store.readSpace(card.space);
-        const worktreePath =
-          card.workspace_mode === "git_worktree" ? this.getGitWorktreeDir(plan.taskId) : undefined;
-        let acceptCwd = this.store.paths.taskDir(plan.taskId);
-        let changedPaths: string[] = [];
-        let subtaskBaseRef: string | undefined;
-
-        if (card.workspace_mode === "scratch_dir") {
-          const parentWsDir = this.store.paths.workspaceDir(plan.taskId);
-          ensureDir(parentWsDir);
-          for (const childId of activeSubtaskBarrier.child_task_ids) {
-            const childWsDir = this.store.paths.workspaceDir(childId);
-            if (!fs.existsSync(childWsDir)) {
-              continue;
-            }
-            for (const relPath of collectRelativeFiles(childWsDir)) {
-              const src = path.join(childWsDir, relPath);
-              const dst = path.join(parentWsDir, relPath);
-              ensureDir(path.dirname(dst));
-              fs.copyFileSync(src, dst);
-            }
-          }
-          acceptCwd = parentWsDir;
-          changedPaths = collectRelativeFiles(parentWsDir);
-        } else if (worktreePath && fs.existsSync(worktreePath)) {
-          acceptCwd = worktreePath;
-          const baseRef = activeSubtaskBarrier.base_ref_sha ?? space?.default_branch ?? "main";
-          subtaskBaseRef = baseRef;
-          const gitChanges = await inspectGitWorktreeChanges(worktreePath, baseRef);
-          changedPaths = gitChanges.changedPaths;
-        }
-
-        const scopeCheck = checkScope(changedPaths, card.contract.scope);
-        const freezePatterns = space?.freeze_patterns ?? [];
-        const baselineSnapshot = this.readSavedFrozenBaseline(plan.taskId, card);
-        let frozenFilesChanged: string[] = [];
-        if (freezePatterns.length > 0 || baselineSnapshot !== undefined) {
-          const frozenCheck = detectFrozenFilesChanged({
-            rootDir: acceptCwd,
-            freezePatterns,
-            acceptCmd: card.contract.accept_cmd,
-            baselineHash: card.contract.accept_files_hash,
-            changedPaths,
-            baselineSnapshot,
-          });
-          frozenFilesChanged = frozenCheck.frozenFilesChanged;
-        }
-
-        const startedMs = Date.now();
-        const cmdResult = await runIsolatedCommand(card.contract.accept_cmd, {
-          cwd: acceptCwd,
-          signal,
-        });
-        if (
-          signal.aborted ||
-          !this.isRunStillCurrent(plan.taskId, verifyRunId, card.contract_version)
-        ) {
-          this.syncCaffeinate();
-          return;
-        }
-
-        const acceptExitCode = cmdResult.timedOut ? 124 : cmdResult.exitCode;
-        const escalatedToL2 = frozenFilesChanged.length > 0 && card.track === "L1";
-        const { probesOk, probeResults, gateReport } = await evaluateSubtaskVerifyGate({
+      await runSubtaskBarrierVerifyStage(
+        {
           store: this.store,
-          taskId: plan.taskId,
-          runId: verifyRunId,
-          contractVersion: card.contract_version,
-          workspaceMode: card.workspace_mode,
-          scopeOk: scopeCheck.ok,
-          outOfScopePaths: scopeCheck.outOfScopePaths,
-          frozenFilesChanged,
-          acceptExitCode,
-          acceptCwd,
-          acceptDurationMs: Date.now() - startedMs,
-          escalatedToL2,
-          ...(card.contract.invariants && subtaskBaseRef
-            ? { invariants: card.contract.invariants, inputRef: subtaskBaseRef, changedPaths }
-            : {}),
-          signal,
-        });
-        if (
-          signal.aborted ||
-          !this.isRunStillCurrent(plan.taskId, verifyRunId, card.contract_version)
-        ) {
-          this.syncCaffeinate();
-          return;
-        }
-        writeYamlAtomic(
-          this.store.paths.gateYaml(plan.taskId, runDirName),
-          gateReport,
-          GateReportSchema,
-        );
-
-        if (escalatedToL2) {
-          const escState = this.stateMachine.escalateTrackToL2(plan.taskId, "frozen_files_changed");
-          this.publishTaskUpdated(plan.taskId, {
-            contractVersion: escState.contractVersion,
-          });
-        }
-
-        const latestCard = this.store.readTaskCard(plan.taskId);
-        const verifyGuard: ExpectedRunGuard = {
-          runId: verifyRunId,
-          contractVersion: latestCard.contract_version,
-        };
-        if (isGateReportPassed(gateReport)) {
-          if (worktreePath && fs.existsSync(worktreePath)) {
-            await this.commitVerifiedWorktreeChanges(latestCard, worktreePath, plan.round);
-          }
-          const afterVerify = nextWorkflowStepAfter(
-            latestCard,
-            plan.stepIndex,
-            "verify",
-            latestCard.track,
-          );
-          if (
-            afterVerify !== null &&
-            (afterVerify.stage === "review" || afterVerify.stage === "accept")
-          ) {
-            const fastForwarded = await this.tryApplyDeterministicFastForward({
-              taskId: plan.taskId,
-              card: latestCard,
-              fromStage: "verify",
-              candidateStep: afterVerify,
-              gateReport,
-              guard: verifyGuard,
-            });
-            if (fastForwarded) {
-              return;
-            }
-          }
-          await this.advanceToNextStage(
-            plan.taskId,
-            afterVerify?.stage ?? "deliver",
-            verifyGuard,
-            afterVerify?.stepIndex ?? null,
-          );
-          return;
-        }
-
-        const tailSnippet = formatVerifyFailureTailSnippet({
-          stderr: cmdResult.stderr,
-          stdout: cmdResult.stdout,
-          probesOk,
-          probeResults,
-        });
-        const decision = PendingDecisionSchema.parse({
-          id: `dec-${randomUUID().slice(0, 8)}`,
-          task_id: plan.taskId,
-          run_id: verifyRunId,
-          contract_version: latestCard.contract_version,
-          reason: "integration_verify_failed",
-          category: "gate_failure",
-          question: buildIntegrationVerifyFailureQuestion({
-            scopeOk: scopeCheck.ok,
-            outOfScopePaths: scopeCheck.outOfScopePaths,
-            acceptExitCode,
-            probesOk,
-            ...(gateReport.invariants_ok !== undefined
-              ? { invariantsOk: gateReport.invariants_ok }
-              : {}),
-            tailSnippet,
-          }),
-          options: [
-            {
-              id: "opt-retry-verify",
-              label: "重跑父卡总集成 verify",
-              action: "resume",
-              target_stage: "verify",
-              recommended: true,
-            },
-            {
-              id: "opt-reimplement",
-              label: "退回父卡实施阶段手工/单卡收尾修复",
-              action: "resume",
-              target_stage: "implement",
-              recommended: false,
-            },
-            {
-              id: "opt-cancel",
-              label: "取消任务",
-              action: "cancel",
-              recommended: false,
-            },
-          ],
-          created_at: new Date().toISOString(),
-        });
-        this.transitionTaskToWaiting(plan.taskId, decision, verifyGuard);
-      });
+          stopped: this.stopped,
+          isRunStillCurrent: (id, rid, cv) => this.isRunStillCurrent(id, rid, cv),
+          getGitWorktreeDir: (id) => this.getGitWorktreeDir(id),
+          collectTaskChangedPathsForFastForward: (c) =>
+            this.collectTaskChangedPathsForFastForward(c),
+          evictWarmTask: (id) => this.warmPool.evictTask(id),
+          syncCaffeinate: () => this.syncCaffeinate(),
+          publishTaskUpdated: (id, p) => this.publishTaskUpdated(id, p),
+          wake: () => void this.wake(),
+          allocateRunDirName: (id, st) => this.allocateRunDirName(id, st),
+          runTrackedStageOperation: (id, rid, fn) => this.runTrackedStageOperation(id, rid, fn),
+          readSavedFrozenBaseline: (id, c) => this.readSavedFrozenBaseline(id, c),
+          escalateTrackToL2: (id, reason) => this.stateMachine.escalateTrackToL2(id, reason),
+          commitVerifiedWorktreeChanges: (c, wt, r) => this.commitVerifiedWorktreeChanges(c, wt, r),
+          tryApplyDeterministicFastForward: (p) => this.tryApplyDeterministicFastForward(p),
+          isAdvisorConfigured: () => this.isAdvisorConfigured(),
+          writeAdvisorRequest: (id, req) => this.writeAdvisorRequest(id, req),
+          advanceToNextStage: (id, st, g, idx) => this.advanceToNextStage(id, st, g, idx),
+          transitionTaskToWaiting: (id, dec, g) => this.transitionTaskToWaiting(id, dec, g),
+        },
+        plan,
+        activeSubtaskBarrier,
+      );
       return;
     }
 
@@ -10976,6 +10789,7 @@ export class KilnOrchestrator {
     const parentResearchText = readOptionalText(this.store.paths.researchMd(card.id)) ?? "";
     const rosterEntries = this.store.readEffectiveRosterConfig().roster;
 
+    const sliceReviewPolicy = resolveEffectiveSliceReviewPolicy(this.store.readConfig("workflows"));
     const now = new Date().toISOString();
     const createdChildIds: string[] = [];
 
@@ -10987,7 +10801,13 @@ export class KilnOrchestrator {
           preset: "custom",
           includeResearch: false,
           includePlan: false,
-          includeReview: spec.include_review && spec.track === "L2",
+          includeReview: resolveChildSliceIncludeReview({
+            policy: sliceReviewPolicy,
+            tempId,
+            allSubtasks: subtasks,
+            specIncludeReview: spec.include_review,
+            track: spec.track,
+          }),
           includeAccept: false,
           deliverApproval: false,
           hostTwoPhase: false,
