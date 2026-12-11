@@ -66,7 +66,7 @@ Most AI coding tools trap you inside a "one conversation window, one manually pi
 
 ### 1. Open Multi-CLI Adapters & 17-Role Roster Lineup
 
-- **`CompositeBackend` Adapter Matrix**: Supports standard ACP (`agy acp`, `gemini --experimental-acp`, `opencode acp`, `claude-agent-acp`, `codex-acp`, and custom `--acp` binaries) alongside direct native adapters (`codex app-server`, `pi --mode rpc`, `claude stream-json`), with optional Paseo compatibility. Read-only roles enforce permission downscoping plus kernel worktree tamper guards.
+- **`CompositeBackend` Adapter Matrix**: Supports 4 built-in adapters—standard ACP (`agy acp`, `gemini --experimental-acp`, `opencode acp`, `claude-agent-acp`, `codex-acp`, and custom `--acp` binaries) alongside direct native adapters (`codex app-server`, `pi --mode rpc`, `claude stream-json`)—with cross-backend headless isolation, read-only permission downscoping, and kernel worktree tamper guards.
 - **Single Roster Pool + PM On-Demand Assignment**: Ships with **17 built-in roles** (9 core: `pm`, `researcher`, `architect`, `advisor`, `main_dev`, `fast_fix`, `reviewer`, `verifier`, `retro`; 4 specialists: `frontend_ui`, `debugger`, `ops_sec`, `doc_writer`; 4 kernel helpers: `tester`, `deliverer`, `triage`, `resolver`; plus custom roles). `pm` reads only enabled roles, inspects live cooldowns, picks the right subset with a clear rationale, and lets you confirm in one glance.
 
 ### 2. Prompt-Cache Maximization & Cognitive Tiering
@@ -80,23 +80,23 @@ Most AI coding tools trap you inside a "one conversation window, one manually pi
 - **Composable Blueprints & Four Workspace Modes**: Built-in `quick`, `host_op`, `standard_dev`, and `full_delivery` presets plus `custom` blueprints across `git_worktree` (APFS copy-on-write), `host_scoped` (two-phase `staged/` with single human approval, SHA-256 verification & rollback), `scratch_dir`, and `external_only`.
 - **Managed `accept_entry` Environments & Visual Evidence Gates**: Spawns isolated single/multi-process test environments inside the worktree with dynamic ports, transparent observer proxies, and magic-byte/screenshot evidence validation—without bundling a browser driver inside Kiln.
 - **Anti-Drift Task Details & Implicit Checkpoints**: Every step displays an `Input → Alignment Summary → Output` timeline, 4 deterministic gate lights, `Agent · Session` badges, and a local one-click **`Open Native TUI`** launcher (`codex resume`, `pi --session`, `claude --resume`, `opencode --session`). Write stages automatically record hidden Git refs (`refs/kiln/checkpoints/...`) for one-click rollback.
-- **Unattended Operations & Post-Task `RETRO`**: Includes a **Witness** stall watchdog, **Refinery** serial merge queue, streaming project script drawer (`setup`/`dev`/`test`/`lint`/`deliver`) with local port detection, one-click GitHub Issue import + on-demand PR CI/review feedback loops, structured review defect checklists, and a bounded **RETRO** learning engine (`MAX_ACTIVE_LEDGER_INJECT = 20`) with human-approved, rollback-safe proposals.
+- **Advisor Sovereignty, Slice Review Policy & Unattended Resilience**: Routes technical blockers and agent questions to `advisor` first (reserving human interrupts for the 5 Human-Only Redlines) with bounded `contract_amendment` support; mid-flight sliced tasks default to **`final_only`** unified review (configurable in Workflow between `final_only`, `tiered_dedup`, and `every_slice`) with fail-closed Git-verified parent review deduplication and automatic parent integration self-heal. Includes a **Witness** stall watchdog, **Refinery** serial merge queue, streaming project script drawer (`setup`/`dev`/`test`/`lint`/`deliver`), one-click GitHub Issue import + PR feedback loops, and bounded **RETRO** learning (`MAX_ACTIVE_LEDGER_INJECT = 20`).
 
 ### 4. 5-Field Orthogonal Billing, USD Budget Circuit Breakers & Honest Quotas
 
 - **Orthogonal `RunUsage` V2**: Separately accounts for `uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, and `reasoningTokens`, computing **net cache savings after write premiums**. Live context-window meters (`usage_update`) stay strictly isolated from billing tables.
-- **Zero-Config Pricing Sync & USD Limits**: Automatically syncs 5-field rates and context limits from `~/.pi/agent/models.json`, `models.dev`, and `LiteLLM`; enforces per-task and daily/monthly USD soft warnings & hard pauses; displays official quota bars only where providers natively expose them (`codex`) and local usage elsewhere without fabricating progress bars.
+- **Zero-Config Pricing Sync, Opt-In Token Caps & USD Limits**: Automatically syncs 5-field rates and context limits from `~/.pi/agent/models.json`, `models.dev`, `LiteLLM`, and OpenRouter; leaves per-card/subtask token soft caps **off by default** (opt-in switch in Workflow & Settings with capped dynamic resume headroom) while supporting per-task and daily/monthly USD soft warnings & hard pauses; displays official quota bars only where providers natively expose them (`codex`) and local usage elsewhere without fabricating progress bars.
 
-### 5. Local-First Multi-Surface Delivery & Tunnel-Agnostic Remote Access
+### 5. Local-First Multi-Surface Delivery, Native Alerts & Tunnel-Agnostic Remote Access
 
-- **Electron Desktop · Standalone CLI · Responsive PWA**: One `kilnd` daemon powers an **Electron tray app** (destroys `BrowserWindow` on close to free renderer RAM; `Cmd/Ctrl+Shift+K` quick toggle), a zero-dependency single-binary CLI, and a Graphite + Kiln Copper light/dark Web workbench (`<= 820px` mobile PWA ready).
+- **Electron Desktop · Standalone CLI · Responsive PWA**: One `kilnd` daemon powers an **Electron tray app** (destroys `BrowserWindow` on close to free renderer RAM, fires native OS notifications with click-to-task deep links `/#task=<id>` when unfocused, freezes background CSS animations when hidden/unfocused, and bundles minified E1 runtimes; `Cmd/Ctrl+Shift+K` quick toggle, `Cmd+R` reload), a zero-dependency single-binary CLI, and a Graphite + Kiln Copper light/dark Web workbench (`React.lazy` route-split UI, live `(N 待决) Kiln` tab badges, and `<= 820px` mobile PWA).
 - **Fail-Closed Dual-Port Remote Access**: Local `127.0.0.1:4310` validates loopback `Host`/`Origin` and rejects reverse-proxy headers (`403 remote_port_required`); remote `127.0.0.1:4311` is off by default and enforces `HttpOnly` `kiln_session` cookies even on loopback (`tailscale serve`, Cloudflare Tunnel, or HTTPS reverse proxies), with `#pair=` QR onboarding, instant SSE revocation, Bark/ntfy/Webhook P0/P1 push, and AC-only sleep prevention.
 
 ---
 
 ## Installation
 
-> **Release Status**: **`v0.0.11`** builds on [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest) with 4 native adapters (`codex_app_server`, `acp`, `pi_rpc`, `claude_direct`), zero-step Express (`⌘K` / `kiln run`), batch DAG scheduling (`kiln dispatch` / `kiln watch`), zero-kill Soft Steer (`interruptTurn` + `900s` waiting warm pool), three-tier autonomy guardrails (`copilot` / `cruise` / `overnight`), 3-tier quick lineup (`WorkflowQuickTierBar`), and `BoardView` acceptance evidence digests, alongside standalone CLI binaries (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe` + `SHA256SUMS`) and macOS `.dmg` desktop bundles. The Windows NSIS `.exe` desktop installer (built via `.github/workflows/release.yml` Windows runner) and Apple/Windows code-signed **`0.1.0`** GA follow once signing credentials are configured.
+> **Release Status**: **`v0.0.11`** on [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest) delivers the V7 2D kinetic flow & precision ledger UI, advisor sovereignty (5 Human-Only Redlines) with bounded `contract_amendment`, cross-backend headless isolation (`codex_app_server`, `acp`, `pi_rpc`, `claude_direct`), configurable slice review policies (default `final_only`) with parent review deduplication & integration self-heal, opt-in card token caps, native Desktop/Web background approval notifications, true in-place Soft Steer, and Tier 2 runtime/UI performance optimizations—alongside standalone CLI binaries (`darwin-arm64`, `darwin-x64`, `linux-x64`, `windows-x64.exe` + `SHA256SUMS`) and macOS `.dmg` desktop bundles. The Windows NSIS `.exe` desktop installer (built via `.github/workflows/release.yml` Windows runner) and Apple/Windows code-signed **`0.1.0`** GA follow once signing credentials are configured.
 
 ### 1. Electron Desktop App (macOS `.dmg` / Windows NSIS `.exe`, Zero Prerequisites)
 
@@ -133,10 +133,11 @@ brew install --cask --no-quarantine zzf2333/tap/kiln-app  # macOS menu bar app
 
 ```sh
 pnpm install       # Install monorepo dependencies (zero C++ native builds)
-pnpm check         # Oxfmt format check + Oxlint (typeAware/typeCheck) + tsrs
-pnpm build         # Build all packages, Web UI, and Electron runtime/
+pnpm check         # Oxfmt format check + Oxlint (typeAware/typeCheck) + architecture & dead-code guards
+pnpm build         # Build all packages, route-split Web UI, and minified Electron runtime/
 pnpm typecheck     # Workspace-wide TypeScript 7 type checking
-pnpm test          # Run 71 non-socket unit/integration test suites (613 tests)
+pnpm test          # Run 164 unit/integration test suites (920 tests)
+pnpm smoke         # Run isolated real-daemon CLI/HTTP/fail-closed baseline smoke check
 pnpm test:socket   # Run 5 real UDS / dual-port / accept_entry smoke suites (12 tests)
 ```
 
@@ -181,12 +182,15 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 
 | Command                                                                                                                                 | Description                                                                                                  |
 | :-------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------- |
-| `kiln up [--port <port>] [--host <host>] [--foreground] [--kiln-home <dir>] [--paseo-url <url>] [--no-paseo]`                           | Idempotently start the `kilnd` daemon                                                                        |
+| `kiln up [--port <port>] [--host <host>] [--foreground] [--kiln-home <dir>]`                                                            | Idempotently start the `kilnd` daemon                                                                        |
 | `kiln down [--kiln-home <dir>]`                                                                                                         | Gracefully stop the managed `kilnd` daemon via local IPC `POST /rpc/shutdown`                                |
 | `kiln open [--port <port>] [--host <host>]`                                                                                             | Open the Kiln Web workbench in your default browser                                                          |
+| `kiln run "<prompt>" [--space <id>] [--autonomy <copilot\|cruise\|overnight>]`                                                          | Zero-step Express task launch directly from the terminal                                                     |
+| `kiln dispatch <spec.yaml\|json>` / `kiln watch <task-id...>`                                                                           | Submit a batch DAG of tasks atomically or watch tasks to completion (exits `0/2/1`)                          |
 | `kiln status [--port <port>] [--host <host>] [--json]`                                                                                  | Print active tasks, pending decisions, drafts, and usage snapshot                                            |
 | `kiln draft "<idea>" [--space <id>] [--priority <P0\|P1\|P2\|P3>] [--track <L1\|L2>] [--mode <git_worktree\|host_scoped\|scratch_dir>]` | Quickly drop a draft task card from the terminal                                                             |
 | `kiln decide [task-id] [--option <id>] [--decision <id>] [--rationale <text>] [--apply-ledger]`                                         | List or submit pending human decisions                                                                       |
+| `kiln diagnose [task-id] [--json]`                                                                                                      | Read-only telemetry & survival diagnostics across runs and isolation modes                                   |
 | `kiln rm <task-id> [--purge-usage] [--json]`                                                                                            | Delete a non-running task (preserves billing usage by default unless `--purge-usage`)                        |
 | `kiln space <list\|add [path]\|rm <id>> [...]`                                                                                          | List, auto-detect & register, or remove project spaces                                                       |
 | `kiln remote <status\|enable\|disable\|pair\|devices\|revoke\|tailscale> [...]`                                                         | Manage the `:4311` remote port, pairing tokens, devices, and revocation                                      |

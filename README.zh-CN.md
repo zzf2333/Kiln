@@ -66,7 +66,7 @@
 
 ### 1. 多 CLI 开放接入与 17 角色常备阵容池
 
-- **`CompositeBackend` 开放适配矩阵**：同时覆盖标准 ACP（`agy acp`、`gemini --experimental-acp`、`opencode acp`、`claude-agent-acp`、`codex-acp`、任意自定义 `--acp`）与原生直连（`codex app-server`、`pi --mode rpc`、`claude stream-json`），并向后兼容 Paseo；只读角色在底层会权限降级并叠加内核工作树防篡改兜底。
+- **`CompositeBackend` 开放适配矩阵**：内置 4 类原生适配——标准 ACP（`agy acp`、`gemini --experimental-acp`、`opencode acp`、`claude-agent-acp`、`codex-acp`、任意自定义 `--acp`）与原生直连（`codex app-server`、`pi --mode rpc`、`claude stream-json`），支持跨后端无头隔离、只读角色权限降级与内核工作树防篡改兜底。
 - **单一阵容池 + PM 自主点将**：内置 **17 名常备角色**（9 核心：`立项 PM`、`调研侦察`、`架构方案`、`技术顾问`、`主力开发`、`快修开发`、`异构审查`、`真实验收`、`任务复盘`；4 专长：`前端视觉精修`、`疑难排障专家`、`本机运维安全`、`文档变更同步`；4 内核协同：`独立测试`、`合并交付`、`异常研判`、`讨论对话`，另支持自定义专长）。PM 根据任务复杂度与实时限流冷却，按需点将并给出排兵理由；人一眼确认或微调单棒即可开工。
 
 ### 2. 缓存最大化与认知分级省钱引擎
@@ -80,23 +80,23 @@
 - **可组合蓝图与四工作区隔离**：内置 `quick`、`host_op`、`standard_dev`、`full_delivery` 四套预设及自定义蓝图，覆盖 `git_worktree`（APFS 克隆）、`host_scoped`（两阶段 `staged/` 暂存 + 单次人类审批 + SHA256 防篡改与失败回滚）、`scratch_dir` 与 `external_only`。
 - **真实验收环境托管与防假门禁**：支持在隔离工作树内按需拉起单/多进程被测服务（`accept_entry` + 动态端口互连 + 流量代理观测 + 视觉截图证据校验），Kiln 不内置浏览器驱动，但会用内核门禁守住「只读验收」与「真实证据」。
 - **防跑偏详情页与阶段 Checkpoint**：详情页置顶展示每次执行的「输入 → 核心对齐摘要 → 输出」、4 项硬门禁灯、`Agent · Session` 标识与本机一键直达 **`原生 TUI`**（`codex resume` / `pi --session` / `claude --resume` / `opencode --session`）；每次写阶段自动生成隐藏 Git Checkpoint（`refs/kiln/checkpoints/...`），支持一键无痛回滚。
-- **无人值守稳健性与任务后复盘**：内置 **Witness** 心跳停滞巡检、**Refinery** 多切片串行合并队列、空间脚本（`setup`/`dev`/`test`/`lint`/`deliver`）流式抽屉与本机端口探测、GitHub Issue 一键导入及 PR CI/评论按需回流、结构化审查缺陷清单，以及任务结束后的 **RETRO** 复盘进化飞轮（有界经验记忆上限 20 条，人工批准后生效并支持一键回滚）。
+- **顾问主权兜底、切片审查策略与无人值守闭环**：技术阻塞与 Agent 疑问默认优先路由至 `advisor` 技术顾问（支持有界 `contract_amendment`），仅 5 条人类专属红线打扰用户；多切片任务默认采用 **「仅最终统一审查（`final_only`）」**（工作流页支持切为「分层去重」或「每片必审」），父卡基于 Git 提交覆盖自动去重快进，且纯技术集成门禁失败自动自愈。内置 **Witness** 心跳停滞巡检、**Refinery** 串行合并队列、空间脚本流式抽屉、GitHub Issue 一键导入与 PR 反馈回流，以及有界 **RETRO** 复盘学习（上限 20 条）。
 
 ### 4. 5 字段正交计费、USD 预算熔断与诚实额度
 
 - **精确核算**：按 `uncachedIn / cacheRead / cacheWrite / output / reasoning` 五字段独立计费并核算**扣除缓存写溢价后的净节省**；实时上下文窗口水位（`usage_update`）与计费账本严格解耦。
-- **后台单价自动同步与 USD 熔断**：自动扫描配置与历史记录从 `~/.pi/agent/models.json`、`models.dev`、`LiteLLM` 同步 5 字段单价与窗口上限；支持单任务与全局日/月 USD 金额软预警与硬暂停；仅对原生公开余量的订阅展示官方额度百分比，其余订阅诚实显示本机统计，绝不编造进度条。
+- **单价自动同步、可选 Token 软上限与 USD 熔断**：自动从 `~/.pi/agent/models.json`、`models.dev`、`LiteLLM` 与 OpenRouter 同步 5 字段单价与窗口上限；单卡/子卡 Token 软上限**默认关闭不限**（可在「工作流」顶部随时开启并带封顶动态步进），同时支持单卡及全局日/月 USD 金额软预警与硬暂停；仅对原生公开余量的订阅展示官方额度百分比，其余诚实显示本机统计。
 
-### 5. 一核多端本地优先与隧道无关远程访问
+### 5. 一核多端本地优先、后台原生审批提醒与隧道无关远程访问
 
-- **Electron 桌面端 · 单文件 CLI · 自适应 PWA**：单一 `kilnd` 驱动 Electron 托盘壳（按需创建/销毁 `BrowserWindow` 释放渲染内存、`Cmd/Ctrl+Shift+K` 呼出）、零依赖单文件 CLI，以及桌面/手机自适应双主题 Web 工作台（石墨冷灰深色 / 冷白浅色 + 窑火铜强调色）。
+- **Electron 桌面端 · 单文件 CLI · 自适应 PWA**：单一 `kilnd` 驱动 Electron 托盘壳（按需创建/销毁窗口释放内存、失焦/后台待审批原生系统通知并点击直达 `/#task=<id>`、后台自动冻结 CSS 动画、压缩 E1 内置运行时、`Cmd/Ctrl+Shift+K` 呼出与 `Cmd+R` 刷新）、零依赖单文件 CLI，以及桌面/手机自适应双主题 Web 工作台（`React.lazy` 按路由拆包、标签页 `(N 待决) Kiln` 角标、石墨冷灰深色 / 冷白浅色 + 窑火铜强调色）。
 - **Fail-Closed 双端口远程访问**：本地 `:4310` 校验回环 Host/Origin 并拒收反向代理头；远程 `:4311` 默认关闭、开启后**零回环免登**且全量校验 `kiln_session` Cookie；搭配 `tailscale serve`、Cloudflare Tunnel 或任意 HTTPS 反代即可用手机扫码 `#pair=` 安全访问，并支持 Bark / ntfy / Webhook P0/P1 推送与仅交流电防休眠保活。
 
 ---
 
 ## 安装方式
 
-> **版本状态说明**：**`v0.0.11`** 在 `v0.0.9` 基础上收敛 4 类原生底座（`codex_app_server`、`acp`、`pi_rpc`、`claude_direct`），新增 `⌘K` / `kiln run` 零步骤极速直发、`kiln dispatch` / `kiln watch` 批量 DAG 调度、零杀热切 `interruptTurn` 软纠偏与 `900s` 等待热池、`copilot` / `cruise` / `overnight` 三档自主护栏、工作流三档快速配流条及完成卡真实验收摘要；配套四端单文件 CLI 与 macOS `arm64`/`x64` `.dmg` 桌面包详见 [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest)。Windows NSIS `.exe` 桌面安装器与代码签名公证 **`0.1.0`** 正式版将在签名证书就绪后发布。
+> **版本状态说明**：**`v0.0.11`** 集成 V7 2D 闭环流转图与精密台账视图、顾问优先主权（5 条人类红线）与有界契约修订、跨后端无头隔离（`codex_app_server`、`acp`、`pi_rpc`、`claude_direct`）、工作流可配切片审查策略（默认「仅最终统一审查」）与父卡覆盖去重自愈、单卡 Token 软上限默认不限开关、Desktop/Web 后台审批原生提醒、同轮原地软纠偏以及前后端内存/体积深度优化；配套四端单文件 CLI 与 macOS `arm64`/`x64` `.dmg` 桌面包详见 [GitHub Releases](https://github.com/zzf2333/Kiln/releases/latest)。Windows NSIS `.exe` 桌面安装器与代码签名公证 **`0.1.0`** 正式版将在签名证书就绪后发布。
 
 ### 方式 1：Electron 桌面应用（macOS `.dmg` / Windows NSIS `.exe`，零前置依赖）
 
@@ -133,10 +133,11 @@ brew install --cask --no-quarantine zzf2333/tap/kiln-app  # macOS 菜单栏桌�
 
 ```sh
 pnpm install       # 安装 Monorepo 全部工作区依赖（零 C++ 原生编译）
-pnpm check         # Oxfmt 格式检查 + Oxlint (typeAware/typeCheck) + tsrs 类型校验
-pnpm build         # 构建全部分包、Web 工作台与 Electron runtime/
+pnpm check         # Oxfmt 格式检查 + Oxlint (typeAware/typeCheck) + 架构与死代码门禁
+pnpm build         # 构建全部分包、按路由拆包的 Web 工作台与压缩后的 Electron runtime/
 pnpm typecheck     # 全仓 TypeScript 7 类型检查
-pnpm test          # 运行全部 71 组（613 条）非 Socket 单元与集成测试
+pnpm test          # 运行全部 164 组（920 条）单元与集成测试
+pnpm smoke         # 运行隔离守护进程真实入口基线冒烟检验
 pnpm test:socket   # 运行 5 组（12 条）真实 Socket / 双端口 / accept_entry 冒烟测试
 ```
 
@@ -181,12 +182,15 @@ ruby -c packaging/homebrew/Formula/kiln.rb && ruby -c packaging/homebrew/Casks/k
 
 | 命令                                                                                                                                    | 用途说明                                                                                                  |
 | :-------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
-| `kiln up [--port <port>] [--host <host>] [--foreground] [--kiln-home <dir>] [--paseo-url <url>] [--no-paseo]`                           | 幂等启动 `kilnd` 守护进程                                                                                 |
+| `kiln up [--port <port>] [--host <host>] [--foreground] [--kiln-home <dir>]`                                                            | 幂等启动 `kilnd` 守护进程                                                                                 |
 | `kiln down [--kiln-home <dir>]`                                                                                                         | 优先经本地 IPC `POST /rpc/shutdown` 优雅停止托管中的 `kilnd`                                              |
 | `kiln open [--port <port>] [--host <host>]`                                                                                             | 在系统默认浏览器打开工作台                                                                                |
+| `kiln run "<需求描述>" [--space <id>] [--autonomy <copilot\|cruise\|overnight>]`                                                        | 终端零步骤极速直发任务                                                                                    |
+| `kiln dispatch <spec.yaml\|json>` / `kiln watch <task-id...>`                                                                           | 原子派发批量 DAG 任务或阻塞监听任务终态（退出码 `0/2/1`）                                                 |
 | `kiln status [--port <port>] [--host <host>] [--json]`                                                                                  | 查看在跑任务、待决事项、草稿与费用快照                                                                    |
 | `kiln draft "<idea>" [--space <id>] [--priority <P0\|P1\|P2\|P3>] [--track <L1\|L2>] [--mode <git_worktree\|host_scoped\|scratch_dir>]` | 终端速记丢入任务草稿卡                                                                                    |
 | `kiln decide [task-id] [--option <id>] [--decision <id>] [--rationale <text>] [--apply-ledger]`                                         | 在终端查看或拍板待决决策                                                                                  |
+| `kiln diagnose [task-id] [--json]`                                                                                                      | 只读诊断任务遥测、隔离模式与阶段存活率                                                                    |
 | `kiln rm <task-id> [--purge-usage] [--json]`                                                                                            | 安全删除非运行中任务（默认保留账单统计，加 `--purge-usage` 一并清理）                                     |
 | `kiln space <list\|add [path]\|rm <id>> [...]`                                                                                          | 列出、自动探测登记或移除项目空间                                                                          |
 | `kiln remote <status\|enable\|disable\|pair\|devices\|revoke\|tailscale> [...]`                                                         | 管理 `:4311` 远程访问开关、配对挑战、设备列表与即时吊销                                                   |

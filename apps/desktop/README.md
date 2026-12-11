@@ -6,10 +6,10 @@ Kiln 桌面客户端基于 Electron 构建，定位为「常驻系统托盘 + �
 
 - **默认无窗常驻**：
   - `main.ts` 启动后仅常驻系统托盘（macOS 上执行 `app.dock.hide()`，仅驻留菜单栏，不占 Dock）。
-  - 注册全局快捷键 `CommandOrControl+Shift+K` 打开/聚焦主窗口，以及原生通知（决策 / 卡住触发并支持点击回跳 `/?task=<id>`）。
-  - 关闭主窗口时直接 `destroy` `BrowserWindow`（仅在无窗口时释放独立渲染进程内存），托盘与后台 `kilnd` 继续运行。
+  - 注册全局快捷键 `CommandOrControl+Shift+K` 打开/聚焦主窗口、`Cmd+R` / `Shift+Cmd+R` 刷新工作台，以及按 `decision.id` 去重的原生系统通知（失焦/隐藏时带提示音触发并支持点击直达 `/#task=<id>`）。
+  - 关闭主窗口时直接 `destroy` `BrowserWindow`（释放独立渲染进程内存），托盘与后台 `kilnd` 继续运行；全平台窗口 UA 标记 `KilnDesktop` 以抑制 Web 端重复通知。
 - **方案 E1 内置 Node 运行时**：
-  - `pnpm build` 先由 `vp pack` 编译 `dist/main.js`，再由 `scripts/stage-runtime.mjs` 将单文件自包含 JS 运行时 `kiln-cli.mjs`、`kiln-mcp.mjs`、可重定位 CLI 启动脚本 `bin/{kiln,kl,kiln.cmd,kl.cmd}` 与编译后的 Web UI `public/` 写入 `runtime/`。
+  - `pnpm build` 先由 `vp pack` 编译 `dist/main.js` 及压缩后的单文件自包含运行时 `kiln-cli.mjs` / `kiln-mcp.mjs`，再由 `scripts/stage-runtime.mjs` 将可重定位 CLI 启动脚本 `bin/{kiln,kl,kiln.cmd,kl.cmd}` 与编译后的 Web UI `public/` 写入 `runtime/`。
   - `electron-builder` 将 `runtime/` 打包到应用资源目录 `kiln-runtime/`（macOS 为 `Contents/Resources/kiln-runtime`，Windows 为 `resources/kiln-runtime`）。
   - 桌面端和 CLI/MCP 子进程通过 `ELECTRON_RUN_AS_NODE=1` 直接复用 Electron 内置 Node 运行上述脚本，无需额外安装 Node.js 或 Bun，也无独立原生二进制 Sidecar。
 - **安全边界**：
@@ -26,12 +26,14 @@ apps/desktop/
 │   └── stage-runtime.mjs     # 打包 runtime/{kiln-cli.mjs, kiln-mcp.mjs, bin/, public/}
 ├── src/
 │   ├── main.ts               # Electron 主进程入口（单实例锁、全局快捷键、SSE、托盘、通知）
+│   ├── decision-notifier.ts  # 按 decision.id 去重的原生系统通知、强引用保活与任务深链
 │   ├── model.ts              # URL 校验、JSON/SSE 解析、托盘文案与状态机等纯逻辑
 │   ├── daemon-client.ts      # kilnd HTTP/SSE 客户端、运行时解析与 CLI 包装脚本安装
-│   ├── window-manager.ts     # BrowserWindow 按需创建、销毁与回环导航守卫
+│   ├── window-manager.ts     # BrowserWindow 按需创建、销毁、任务深链与回环导航守卫
 │   ├── tray.ts               # 菜单栏/系统托盘菜单组装与状态更新
 │   └── __tests__/
 │       ├── daemon-client.socket.test.ts  # Loopback 超时与长空闲 SSE 断线重连 Socket 测试
+│       ├── decision-notifier.test.ts     # 原生通知去重、强引用回收与深链回归单测
 │       └── desktop.test.ts   # Vitest 单元测试（URL 守卫、SSE 解析、E1 路径解析与 CLI 包装器）
 ├── electron-builder.yml      # macOS (.dmg) 与 Windows (user-level NSIS .exe) 打包配置
 ├── tsconfig.json

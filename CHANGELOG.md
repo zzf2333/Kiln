@@ -10,25 +10,52 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-## [0.0.11] - 2026-12-04
+## [0.0.11] - 2026-12-10
+
+### Added
+
+- **Slice Review Policy (Default `final_only`), Parent Coverage Deduplication & Integration Self-Heal**:
+  - Added `SLICE_REVIEW_POLICIES` (`final_only` default / `tiered_dedup` / `every_slice`) in `@kiln/protocol`, persisted in `workflows.yaml` (`slice_review_policy`) and configurable from the `WorkflowView` top control strip.
+  - Added `slice-review-policy.ts` and `orchestrator-subtask-barrier.ts`: fail-closed Git-verified parent review coverage (`base_ref_sha..HEAD` ancestor + zero-merge-commit check) emits `stage_fast_forwarded(reason="all_slices_reviewed")` to skip redundant parent `review` while targeting `nextWorkflowStepAfter("review")` (never skipping `accept`); partial coverage injects incremental review guidance.
+  - Upgraded technical parent `integration_verify_failed` failures (`scopeOk && frozenFilesChanged.length === 0 && invariantsOk !== false`) to auto-recover through parent `implement` → `advisor` before escalating to human waiting.
+- **Opt-In Card/Subtask Token Soft Cap (Default Off)**:
+  - Added `LimitsConfig.enforce_card_token_limit` (default off) and optional `CardLimits.max_tokens` (`token-cap-policy.ts`) with synchronized switches in `WorkflowView` and `SettingsView → Limits`.
+  - Removed `* 0.8 / count` child token starvation (children remain unlimited by default or inherit parent cap when opted in), replaced fixed `+250k` resume bumps with capped dynamic headroom (`<= 2M`), added `raw-token-salvage.ts` with dynamic `computeRawTokenBump`, and corrected review/accept token-cap escalation copy.
+- **Background Approval Notifications (Desktop Native + Web Badge)**:
+  - Added `DesktopDecisionNotifier` (`apps/desktop/src/decision-notifier.ts`): seeds existing pending decisions on startup, deduplicates across SSE reconnects via a 500-ID LRU set, retains strong references to active Electron `Notification` instances until `click`/`close`, triggers native notifications + macOS Dock bounce / window flash when unfocused, and deep-links clicks straight to `/#task=<taskId>`.
+  - Added `useDecisionNotifications` (`apps/web/src/lib/decisionNotifications.ts`) for live `(N 待决) Kiln` browser tab titles and background Web Notifications (suppressed inside `KilnDesktop` Electron hosts to avoid duplicate banners).
+- **Advisor Sovereignty, Cross-Backend Headless Isolation & `kiln diagnose`**:
+  - Inverted escalation sovereignty (`sovereignty.ts`) to default technical blockers and agent questions to `advisor`, reserving human waiting for the 5 Human-Only Redlines, with bounded advisor `contract_amendment` and plain-language `DecisionBox` / `decision-copy.ts` prompts.
+  - Added cross-backend headless isolation across `codex_app_server`, `claude_direct`, `pi_rpc`, and `acp`, plus read-only `kiln diagnose` telemetry, `probe-check-proxy`, and OpenRouter pricing sync.
+- **V7 Precision Ledger UI, 2D Kinetic Flow & Subtask Wave Rollup**:
+  - Rebuilt task details around a 2D SVG kinetic flow rail with embedded subtask topology waves, parent requirement rollup (hiding internal child slices on outer views while surfacing child decisions atop parent `DetailView`), V7 stage/usage ledgers, full-width adaptive workspace layout, and Desktop `Cmd+R` / `Shift+Cmd+R` reload shortcuts.
+- **True In-Place Same-Run Soft Steer, Overnight Cold Advisor & Draft PR Hold**:
+  - Added `orchestrator-in-place-steer.ts` keeping the same `runDir`, `runId`, `KILN_RUN_TOKEN`, and SQLite lease across live `Enter` (`即时切入`) interrupts, plus `overnight` cold advisor timeout routing (`overnight-advisor.ts`), `PR_DRAFT.md`, and `--draft` PR creation.
+  - Added zero-paid-token release gate `scripts/accept-gate.mjs` and monotonic dead-code / architecture checks (`scripts/check-dead-code.mjs`, `scripts/check-architecture.mjs`).
 
 ### Changed
 
 - **V1 `roles.yaml` Complete Removal & Roster/Workflow Convergence**:
-  - Removed all V1 `roles.yaml` config files, upgrade/read/write branches, API fields (`role_overrides`), and `createDefaultRolesConfig`; runtime routing now resolves exclusively through `workflows.yaml` + `roster.yaml` without altering existing Web UI layouts.
+  - Removed all V1 `roles.yaml` config files, upgrade/read/write branches, API fields (`role_overrides`), and `createDefaultRolesConfig`; runtime routing now resolves exclusively through `workflows.yaml` + `roster.yaml`.
 - **SQLite Persistent Done Digest & Zero-Scan `/api/bootstrap`**:
-  - Added `done_digest_json`, `last_agent`, and `last_model` columns (100% rebuildable from `card.yaml` / `GATE.yaml` / `accept/report.json` / `runs/*/meta.yaml`) to SQLite `tasks_index` (modularized across `sqlite-schema.ts`, `done-digest.ts`, `task-projection.ts`, and `rebuild-index.ts`), eliminating synchronous `fs.readdirSync` disk scans from `GET /api/bootstrap` and adding startup backfill.
+  - Added `done_digest_json`, `last_agent`, and `last_model` columns (100% rebuildable from disk) to SQLite `tasks_index` (`sqlite-schema.ts`, `done-digest.ts`, `task-projection.ts`, `rebuild-index.ts`), eliminating synchronous directory scans from `GET /api/bootstrap`.
+- **Stage Ordering & Atomic Git Delivery**:
+  - Aligned default L2 automation order to `implement → verify → accept → review` (with `parallel_verify` support) and switched local branch merge to atomic `update-ref` CAS + `merge --ff-only`.
 - **Unified Task Commit Pipeline & `RunRuntimeTracker`**:
-  - Extracted `commitTaskCardsBatch` (`task-commit.ts`) across `/api/drafts/:id/commit`, `commit-split`, `express`, and `dispatch`, and consolidated six parallel `runId`-indexed orchestrator maps into `RunRuntimeTracker` (`run-runtime-tracker.ts`).
+  - Extracted `commitTaskCardsBatch` (`task-commit.ts`) and consolidated `runId`-indexed orchestrator maps into `RunRuntimeTracker`.
 
-### Added
+### Performance
 
-- **True In-Place Same-Run Soft Steer & Default `Enter` Live Interrupt**:
-  - Added `orchestrator-in-place-steer.ts` and the `inPlaceSteerWaiter` continuation handshake in `attachSessionConsumer`: interrupting a reusable persistent session keeps the exact same `runDir` (`001-implement`), `runId`, `KILN_RUN_TOKEN`, and active SQLite lease across `interruptTurn` → `probeSessionWithTimeout` → read-only worktree tamper check (`keepBaseline = true`) → `backend.send()`, while failing closed to cold rework (`interrupt_rework`) on non-reusable backends or tampered read-only runs.
-  - Updated `DetailActiveRunStage` quick-steer input so plain `Enter` triggers `interrupt: true` (`即时切入`) and `Shift+Enter` queues `interrupt: false` (`发送纠偏`).
-- **Overnight Cold Advisor Routing, `PR_DRAFT.md` Hold & Draft PR Creation**:
-  - Routed expired `overnight` allowlisted waiting decisions (except `plan_need_decision`) to a cold read-only `advisor` pass (`trigger: "overnight_timeout"`, falling back to conservative auto-adoption when unavailable or over budget).
-  - Pre-wrote `tasks/<id>/PR_DRAFT.md` before `deliver_overnight_hold`, surfaced held `merge_main` tasks in `mergeQueue` (`state: "queued"`, `overnightHold: true`), and passed `--draft` to `gh pr create` for `overnight` tasks.
+- **Server Run Projection Cache & On-Demand Raw Runs**:
+  - Added 256-slot 6-file `(mtimeMs, size)` LRU cache (`run-detail-projection.ts`) and compact default `GET /api/tasks/:id` responses (`667 KB → 244 KB`, `-63.4%` on a 10-run slice; `?includeRaw=1` preserves full output), paired with on-demand `GET /api/tasks/:id/runs/:dirName` (`~3 ms`) for expanded `HANDOFF.md` / raw event streams.
+- **Renderer CPU/Memory Relief & Bundle Minification**:
+  - Added `useBackgroundAnimationPause` + `background-pause.css` to freeze all 34 infinite CSS animations when hidden or unfocused past a 2s grace period.
+  - Isolated `rate.tick` into `useKilnLiveRates()` (`useSyncExternalStore` + shallow equality no-op), batched streaming `run.event` frames (100ms, 200-item cap with delta/thinking coalescing), throttled `usage` reloads to 10s, and added active-family pinned 16-card `taskDetails` LRU.
+  - Split `DetailView`, `WorkflowView`, `SettingsView`, and `IntakeView` with `React.lazy` + error boundary (Web entry JS `1,118 KB → 429 KB`, gzip `324 KB → 132 KB`) and enabled `minify: true` for Desktop bundled runtimes (`kiln-cli.mjs` `3.37 MB → 1.83 MB`, `kiln-mcp.mjs` `981 KB → 496 KB`).
+
+### Verification
+
+- Full workspace gate green: **164 test files / 920 tests** (`pnpm test`), `pnpm check` (Oxfmt + Oxlint + architecture + dead-code), `pnpm typecheck`, `pnpm build`, and `pnpm smoke` (`5/5`).
 
 ---
 
