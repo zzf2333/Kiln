@@ -124,6 +124,7 @@ import {
   evaluateWorkerStageOutcome,
   getTaskPipelineStages,
   handleExecutionFailure,
+  isCardTokenLimitExceeded,
   nextTaskStageAfter,
   resolveEffectiveMaxRawTokens,
   type ContractUpdateInput,
@@ -150,6 +151,7 @@ import {
   evaluateStreamingUsageGuard,
   formatGatePassedTokenCapQuestion,
   isConvergenceLimitReason,
+  resolveChildCardMaxTokens,
 } from "./convergence-guards.js";
 import type { CaffeinateController } from "./caffeinate.js";
 import { captureHostEnvironmentSnapshot } from "./host-snapshot.js";
@@ -6600,7 +6602,7 @@ export class KilnOrchestrator {
     const { counters } = this.computeStageCounters(taskId, card, currentStage, currentRunId);
     return (
       counters.advisorCalls < card.limits.advisor_calls &&
-      counters.totalTokens < card.limits.max_tokens &&
+      !isCardTokenLimitExceeded(counters, card.limits) &&
       (counters.totalRawTokens ?? 0) < resolveEffectiveMaxRawTokens(card.limits) &&
       (card.limits.max_cost_usd === undefined ||
         (counters.totalCostUsd ?? 0) < card.limits.max_cost_usd)
@@ -8720,6 +8722,8 @@ export class KilnOrchestrator {
         workspaceMode: card.workspace_mode,
         reason: reviewDecision.reason,
         proceedStage,
+        totalTokens: counters.totalTokens,
+        ...(card.limits.max_tokens !== undefined ? { maxTokens: card.limits.max_tokens } : {}),
       }),
       guard,
     );
@@ -10951,11 +10955,7 @@ export class KilnOrchestrator {
     }
 
     const count = subtasks.length;
-    const totals = this.store.getTaskTotalTokens(card.id);
-    const spentTokens =
-      Math.max(0, totals.input_tokens - totals.cached_input_tokens) + totals.output_tokens;
-    const remainingTokens = Math.max(50_000, card.limits.max_tokens - spentTokens);
-    const childMaxTokens = Math.max(50_000, Math.floor((remainingTokens * 0.8) / count));
+    const childMaxTokens = resolveChildCardMaxTokens(card.limits);
     const spentUsd = computeTaskSpentUsd(this.store, card.id);
     const childMaxCostUsd =
       card.limits.max_cost_usd !== undefined
@@ -11066,7 +11066,7 @@ export class KilnOrchestrator {
             retries_per_stage: card.limits.retries_per_stage,
             review_rounds: card.limits.review_rounds,
             advisor_calls: card.limits.advisor_calls,
-            max_tokens: childMaxTokens,
+            ...(childMaxTokens !== undefined ? { max_tokens: childMaxTokens } : {}),
             ...(childMaxCostUsd !== undefined ? { max_cost_usd: childMaxCostUsd } : {}),
           },
           created_at: now,

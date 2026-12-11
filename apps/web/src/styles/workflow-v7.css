@@ -18,6 +18,38 @@
     gap: 8px 12px;
     font-variant-numeric: tabular-nums;
   }
+  .wf-v7-token-limit-strip {
+    padding: 6px 20px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .wf-v7-token-limit-left,
+  .wf-v7-token-limit-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .wf-v7-token-limit-title {
+    font-weight: 600;
+    color: var(--t1);
+    white-space: nowrap;
+  }
+  .wf-v7-token-limit-hint,
+  .wf-v7-token-limit-unit {
+    color: var(--t2);
+    font-size: 11px;
+  }
+  .wf-v7-token-limit-input {
+    width: 124px;
+    height: 26px;
+    padding: 2px 8px;
+  }
   .wf-v7-pool-empty {
     font-size: 12px;
     color: var(--t2);

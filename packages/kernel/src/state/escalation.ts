@@ -1,21 +1,15 @@
 import {
   getWorkflowLoopPolicy,
   isGateReportPassed,
-  type CardLimits,
   type GateReport,
-  type ReceiptValidationResult,
-  type ReviewerReceiptFrontmatter,
-  type RoleId,
   type StageId,
   type TaskCard,
   type Track,
-  type VerifierReceiptFrontmatter,
-  type WorkerReceiptFrontmatter,
 } from "@kiln/protocol";
 import {
-  assertNonNegativeFinite,
   checkCircuitBreaker,
   detectStreamingBreakerFailureReason,
+  isCardTokenLimitExceeded,
   isLifetimeImplementLimitExceeded,
   isRawTokenLimitExceeded,
   resolveEffectiveMaxRawTokens,
@@ -24,10 +18,19 @@ import {
   type CircuitBreakerResult,
   type StageCounters,
 } from "./circuit-breaker.js";
+import {
+  canInvokeStuckAdvisor,
+  handleExecutionFailure,
+  isValidationResult,
+  type ExecutionFailureDecision,
+  type WorkerReceiptInput,
+} from "./escalation-core.js";
 import { getTaskPipelineStages, nextTaskStageAfter } from "./transitions.js";
+
 export {
   checkCircuitBreaker,
   detectStreamingBreakerFailureReason,
+  isCardTokenLimitExceeded,
   isLifetimeImplementLimitExceeded,
   isRawTokenLimitExceeded,
   resolveEffectiveMaxRawTokens,
@@ -41,7 +44,6 @@ export {
   computeReviewerFailureFingerprint,
   computeVerifierFailureFingerprint,
 } from "./failure-fingerprints.js";
-
 export {
   evaluateAdvisorAuthorityGuard,
   evaluateAdvisorContractAmendmentGuard,
@@ -50,231 +52,23 @@ export {
   type AdvisorContractAmendmentGuardResult,
   type EvaluateAdvisorContractAmendmentGuardInput,
 } from "./advisor-contract-amendment.js";
-
-/**
- * Raised when a role other than `"kernel"` or `"triage"` attempts to invoke `advisor`.
- */
-export class UnauthorizedAdvisorCallError extends Error {
-  readonly caller: RoleId | "kernel";
-
-  constructor(caller: RoleId | "kernel") {
-    super(
-      `Role "${caller}" is forbidden from invoking advisor; only "kernel" or "triage" may invoke advisor`,
-    );
-    this.name = "UnauthorizedAdvisorCallError";
-    this.caller = caller;
-  }
-}
-
-/**
- * Enforces `docs/workflow-and-protocol.md §5.2`: only `"kernel"` or `"triage"` may wake `advisor`.
- */
-export function assertCanInvokeAdvisor(caller: RoleId | "kernel"): void {
-  if (caller !== "kernel" && caller !== "triage") {
-    throw new UnauthorizedAdvisorCallError(caller);
-  }
-}
-
-export type ExecutionFailureReason =
-  | { kind: "rate_limited"; retryAfterMs: number; message?: string }
-  | { kind: "timeout"; message?: string }
-  | { kind: "schema_invalid"; errors: readonly string[]; message?: string }
-  | { kind: "runtime_error"; message: string };
-
-export interface HandleExecutionFailureInput {
-  stage: StageId;
-  failure: ExecutionFailureReason;
-  counters: StageCounters;
-  limits: CardLimits;
-  triageAttempted?: boolean;
-}
-
-export type ExecutionFailureDecision =
-  | {
-      action: "cooldown_requeue";
-      level: "none";
-      retryAfterMs: number;
-      countAsFailure: false;
-      incrementRetry: false;
-      reason: string;
-    }
-  | {
-      action: "retry_stage";
-      level: "L0";
-      stage: StageId;
-      countAsFailure: true;
-      incrementRetry: true;
-      nextRetryCount: number;
-      reason: string;
-    }
-  | {
-      action: "invoke_triage";
-      level: "L2";
-      countAsFailure: true;
-      incrementRetry: false;
-      reason: string;
-      breaker: CircuitBreakerResult;
-    }
-  | {
-      action: "wait_human";
-      level: "L3";
-      countAsFailure: true;
-      incrementRetry: false;
-      reason: string;
-      breaker: CircuitBreakerResult;
-    };
-
-function formatFailureMessage(
-  failure: Exclude<ExecutionFailureReason, { kind: "rate_limited" }>,
-): string {
-  switch (failure.kind) {
-    case "timeout":
-      return failure.message ?? "stage_timeout";
-    case "schema_invalid":
-      return failure.message ?? (failure.errors.join("; ") || "receipt_schema_invalid");
-    case "runtime_error":
-      return failure.message;
-  }
-}
-
-/** Routes failures through L0 retry -> L2 triage -> L3 human waiting (`rate_limited` cools down uncounted). */
-export function handleExecutionFailure(
-  input: HandleExecutionFailureInput,
-): ExecutionFailureDecision {
-  if (input.failure.kind === "rate_limited") {
-    assertNonNegativeFinite(input.failure.retryAfterMs, "failure.retryAfterMs");
-    return {
-      action: "cooldown_requeue",
-      level: "none",
-      retryAfterMs: input.failure.retryAfterMs,
-      countAsFailure: false,
-      incrementRetry: false,
-      reason: input.failure.message ?? "rate_limited",
-    };
-  }
-
-  const breaker = checkCircuitBreaker(input.counters, input.limits);
-  const failureMessage = formatFailureMessage(input.failure);
-
-  if (input.counters.totalTokens >= input.limits.max_tokens) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      countAsFailure: true,
-      incrementRetry: false,
-      reason: "max_tokens_exceeded",
-      breaker,
-    };
-  }
-  const streamBreaker =
-    input.failure.kind === "runtime_error"
-      ? detectStreamingBreakerFailureReason(input.failure.message)
-      : null;
-  if (streamBreaker !== null) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      countAsFailure: true,
-      incrementRetry: false,
-      reason: streamBreaker,
-      breaker,
-    };
-  }
-  if (isRawTokenLimitExceeded(input.counters, input.limits)) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      countAsFailure: true,
-      incrementRetry: false,
-      reason: "max_raw_tokens_exceeded",
-      breaker,
-    };
-  }
-  if (
-    input.stage === "implement" &&
-    isLifetimeImplementLimitExceeded(input.counters, input.limits)
-  ) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      countAsFailure: true,
-      incrementRetry: false,
-      reason: "max_total_implement_rounds_exceeded",
-      breaker,
-    };
-  }
-
-  if (input.counters.stageRetries < input.limits.retries_per_stage) {
-    return {
-      action: "retry_stage",
-      level: "L0",
-      stage: input.stage,
-      countAsFailure: true,
-      incrementRetry: true,
-      nextRetryCount: input.counters.stageRetries + 1,
-      reason: failureMessage,
-    };
-  }
-
-  if (!input.triageAttempted) {
-    return {
-      action: "invoke_triage",
-      level: "L2",
-      countAsFailure: true,
-      incrementRetry: false,
-      reason: failureMessage,
-      breaker,
-    };
-  }
-
-  return {
-    action: "wait_human",
-    level: "L3",
-    countAsFailure: true,
-    incrementRetry: false,
-    reason: failureMessage,
-    breaker,
-  };
-}
-
-export type WorkerReceiptInput =
-  | ReceiptValidationResult<WorkerReceiptFrontmatter>
-  | WorkerReceiptFrontmatter;
-
-export type ReviewerReceiptInput =
-  | ReceiptValidationResult<ReviewerReceiptFrontmatter>
-  | ReviewerReceiptFrontmatter;
-
-function isValidationResult<T>(
-  input: ReceiptValidationResult<T> | T,
-): input is ReceiptValidationResult<T> {
-  return typeof input === "object" && input !== null && "ok" in input;
-}
-
-function canInvokeStuckAdvisor(
-  card: TaskCard,
-  counters: StageCounters,
-  loopPolicy: { maxRounds: number; stuckThreshold: number } | null,
-  options?: {
-    consecutiveSameFailureCount?: number;
-    advisorAvailable?: boolean;
-    completedRounds?: number;
-  },
-): boolean {
-  if (!options?.advisorAvailable || counters.advisorCalls >= card.limits.advisor_calls) {
-    return false;
-  }
-  if (loopPolicy === null || counters.advisorCalls === 0) {
-    return true;
-  }
-  if (
-    (options.consecutiveSameFailureCount ?? 0) >=
-    Math.max(loopPolicy.maxRounds, loopPolicy.stuckThreshold + 1)
-  ) {
-    return false;
-  }
-  return (options.completedRounds ?? 0) < loopPolicy.maxRounds;
-}
+export {
+  UnauthorizedAdvisorCallError,
+  assertCanInvokeAdvisor,
+  handleExecutionFailure,
+  type ExecutionFailureDecision,
+  type ExecutionFailureReason,
+  type HandleExecutionFailureInput,
+  type ReviewerReceiptInput,
+  type WorkerReceiptInput,
+} from "./escalation-core.js";
+export {
+  evaluateReviewerStageOutcome,
+  evaluateVerifierFailureOutcome,
+  type EvaluateReviewerStageOptions,
+  type ReviewerStageDecision,
+  type VerifierFailureDecision,
+} from "./escalation-review.js";
 
 export type WorkerStageEscalateReason = "frozen_files_changed" | "complexity_escalate";
 
@@ -391,7 +185,6 @@ export function evaluateWorkerStageOutcome(
   counters: StageCounters,
   options?: EvaluateWorkerStageOptions,
 ): WorkerStageDecision {
-  // Reject L3 Post-MVP track upfront and validate blueprint pipeline.
   getTaskPipelineStages(card, card.track);
 
   const currentStage = options?.currentStage ?? "implement";
@@ -444,7 +237,7 @@ export function evaluateWorkerStageOutcome(
 
   if (receipt.outcome === "need_decision") {
     const escalateMeta = escalateReason !== undefined ? { escalateReason } : {};
-    if (counters.totalTokens >= card.limits.max_tokens || options?.triageAttempted) {
+    if (isCardTokenLimitExceeded(counters, card.limits) || options?.triageAttempted) {
       return {
         action: "wait_human",
         level: "L3",
@@ -520,7 +313,7 @@ export function evaluateWorkerStageOutcome(
     if (
       loopPolicy !== null &&
       (options?.consecutiveSameFailureCount ?? 0) >= loopPolicy.stuckThreshold &&
-      counters.totalTokens < card.limits.max_tokens
+      !isCardTokenLimitExceeded(counters, card.limits)
     ) {
       const escalateMeta = escalateReason !== undefined ? { escalateReason } : {};
       const stuckReason = `stuck_same_failure (${gateFailureReason})`;
@@ -563,7 +356,7 @@ export function evaluateWorkerStageOutcome(
       : mapped;
   }
 
-  if (counters.totalTokens >= card.limits.max_tokens) {
+  if (isCardTokenLimitExceeded(counters, card.limits)) {
     return {
       action: "wait_human",
       level: "L3",
@@ -602,357 +395,4 @@ export function evaluateWorkerStageOutcome(
     effectiveTrack,
     nextStage,
   };
-}
-
-export type ReviewerStageDecision =
-  | {
-      action: "advance_stage";
-      level: "none";
-      passed: true;
-      forgedPassIgnored: false;
-      nextStage: StageId | null;
-    }
-  | {
-      action: "rework_implement";
-      level: "L1";
-      passed: false;
-      forgedPassIgnored: boolean;
-      targetStage: "implement";
-      nextReviewRound: number;
-      reason: string;
-    }
-  | {
-      action: "retry_stage";
-      level: "L0";
-      stage: "review";
-      passed: false;
-      forgedPassIgnored: false;
-      nextRetryCount: number;
-      reason: string;
-    }
-  | {
-      action: "invoke_triage";
-      level: "L2";
-      passed: boolean;
-      forgedPassIgnored: boolean;
-      reason: string;
-      breaker: CircuitBreakerResult;
-    }
-  | {
-      action: "invoke_advisor";
-      level: "L2";
-      passed: boolean;
-      forgedPassIgnored: boolean;
-      reason: string;
-      breaker: CircuitBreakerResult;
-    }
-  | {
-      action: "wait_human";
-      level: "L3";
-      passed: boolean;
-      forgedPassIgnored: boolean;
-      reason: string;
-      breaker: CircuitBreakerResult;
-    };
-
-export interface EvaluateReviewerStageOptions {
-  triageAttempted?: boolean;
-  consecutiveSameFailureCount?: number;
-  advisorAvailable?: boolean;
-}
-
-function escalateReviewerThreshold(
-  reason: string,
-  forgedPassIgnored: boolean,
-  loopPolicy: { maxRounds: number; stuckThreshold: number } | null,
-  counters: StageCounters,
-  card: TaskCard,
-  breaker: CircuitBreakerResult,
-  options?: EvaluateReviewerStageOptions,
-): ReviewerStageDecision {
-  if (
-    canInvokeStuckAdvisor(card, counters, loopPolicy, {
-      ...options,
-      completedRounds: counters.reviewRounds + 1,
-    })
-  ) {
-    return {
-      action: "invoke_advisor",
-      level: "L2",
-      passed: false,
-      forgedPassIgnored,
-      reason,
-      breaker,
-    };
-  }
-  return options?.triageAttempted
-    ? { action: "wait_human", level: "L3", passed: false, forgedPassIgnored, reason, breaker }
-    : { action: "invoke_triage", level: "L2", passed: false, forgedPassIgnored, reason, breaker };
-}
-
-/** Evaluates `reviewer` outcome; any `p0 > 0 || p1 > 0` blocks advancement (`REVIEW.md §4`). */
-export function evaluateReviewerStageOutcome(
-  card: TaskCard,
-  receiptResult: ReviewerReceiptInput,
-  counters: StageCounters,
-  options?: EvaluateReviewerStageOptions,
-): ReviewerStageDecision {
-  const pipeline = getTaskPipelineStages(card, card.track);
-  const reviewTrack: Track =
-    card.track === "L1" && !pipeline.includes("review") ? "L2" : card.track;
-  const breaker = checkCircuitBreaker(counters, card.limits);
-
-  if (isValidationResult(receiptResult) && !receiptResult.ok) {
-    const failureDecision = handleExecutionFailure({
-      stage: "review",
-      failure: { kind: "schema_invalid", errors: receiptResult.errors },
-      counters,
-      limits: card.limits,
-      triageAttempted: options?.triageAttempted,
-    });
-    if (failureDecision.action === "cooldown_requeue") {
-      throw new Error("Unexpected cooldown_requeue for schema_invalid receipt");
-    }
-    if (failureDecision.action === "retry_stage") {
-      return {
-        action: "retry_stage",
-        level: "L0",
-        stage: "review",
-        passed: false,
-        forgedPassIgnored: false,
-        nextRetryCount: failureDecision.nextRetryCount,
-        reason: failureDecision.reason,
-      };
-    }
-    return failureDecision.action === "wait_human"
-      ? {
-          action: "wait_human",
-          level: "L3",
-          passed: false,
-          forgedPassIgnored: false,
-          reason: failureDecision.reason,
-          breaker: failureDecision.breaker,
-        }
-      : {
-          action: "invoke_triage",
-          level: "L2",
-          passed: false,
-          forgedPassIgnored: false,
-          reason: failureDecision.reason,
-          breaker: failureDecision.breaker,
-        };
-  }
-
-  const receipt = isValidationResult(receiptResult) ? receiptResult.frontmatter : receiptResult;
-
-  const hasBlockingIssues = receipt.p0 > 0 || receipt.p1 > 0;
-  const forgedPassIgnored = receipt.verdict === "pass" && hasBlockingIssues;
-  const effectivePassed = receipt.verdict === "pass" && !hasBlockingIssues;
-
-  if (effectivePassed) {
-    return {
-      action: "advance_stage",
-      level: "none",
-      passed: true,
-      forgedPassIgnored: false,
-      nextStage: nextTaskStageAfter(card, "review", reviewTrack),
-    };
-  }
-
-  if (counters.totalTokens >= card.limits.max_tokens) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      passed: false,
-      forgedPassIgnored,
-      reason: "max_tokens_exceeded",
-      breaker,
-    };
-  }
-  if (isRawTokenLimitExceeded(counters, card.limits)) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      passed: false,
-      forgedPassIgnored,
-      reason: "max_raw_tokens_exceeded",
-      breaker,
-    };
-  }
-  if (isLifetimeImplementLimitExceeded(counters, card.limits)) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      passed: false,
-      forgedPassIgnored,
-      reason: "max_total_implement_rounds_exceeded",
-      breaker,
-    };
-  }
-
-  const reworkReason = forgedPassIgnored
-    ? `reviewer_pass_rejected_due_to_blocking_issues (p0=${receipt.p0}, p1=${receipt.p1})`
-    : "reviewer_changes_requested";
-
-  const loopPolicy = getWorkflowLoopPolicy(card);
-  if (
-    loopPolicy !== null &&
-    (options?.consecutiveSameFailureCount ?? 0) >= loopPolicy.stuckThreshold
-  ) {
-    return escalateReviewerThreshold(
-      `stuck_same_review_feedback (${reworkReason})`,
-      forgedPassIgnored,
-      loopPolicy,
-      counters,
-      card,
-      breaker,
-      options,
-    );
-  }
-
-  const maxReworkRounds = loopPolicy
-    ? Math.max(0, loopPolicy.maxRounds - 1)
-    : card.limits.review_rounds;
-
-  if (counters.reviewRounds < maxReworkRounds) {
-    return {
-      action: "rework_implement",
-      level: "L1",
-      passed: false,
-      forgedPassIgnored,
-      targetStage: "implement",
-      nextReviewRound: counters.reviewRounds + 1,
-      reason: reworkReason,
-    };
-  }
-
-  return escalateReviewerThreshold(
-    "review_rounds_exceeded",
-    forgedPassIgnored,
-    loopPolicy,
-    counters,
-    card,
-    breaker,
-    options,
-  );
-}
-
-export type VerifierFailureDecision =
-  | {
-      action: "rework_implement";
-      level: "L1";
-      targetStage: "implement";
-      nextAcceptRound: number;
-      reason: string;
-    }
-  | {
-      action: "invoke_advisor";
-      level: "L2";
-      reason: string;
-      breaker: CircuitBreakerResult;
-    }
-  | {
-      action: "invoke_triage";
-      level: "L2";
-      reason: string;
-      breaker: CircuitBreakerResult;
-    }
-  | {
-      action: "wait_human";
-      level: "L3";
-      reason: string;
-      breaker: CircuitBreakerResult;
-    };
-
-function escalateVerifierThreshold(
-  reason: string,
-  loopPolicy: { maxRounds: number; stuckThreshold: number } | null,
-  counters: StageCounters,
-  card: TaskCard,
-  breaker: CircuitBreakerResult,
-  options?: EvaluateReviewerStageOptions,
-): VerifierFailureDecision {
-  if (
-    canInvokeStuckAdvisor(card, counters, loopPolicy, {
-      ...options,
-      completedRounds: (counters.acceptRounds ?? 0) + 1,
-    })
-  ) {
-    return { action: "invoke_advisor", level: "L2", reason, breaker };
-  }
-  return options?.triageAttempted
-    ? { action: "wait_human", level: "L3", reason, breaker }
-    : { action: "invoke_triage", level: "L2", reason, breaker };
-}
-
-/**
- * Evaluates a failed `accept` (`verifier`) stage outcome, enforcing independent
- * `loop.max_rounds` rework bounds and `stuck_threshold` escalation.
- */
-export function evaluateVerifierFailureOutcome(
-  card: TaskCard,
-  _receipt: VerifierReceiptFrontmatter,
-  counters: StageCounters,
-  options?: EvaluateReviewerStageOptions,
-): VerifierFailureDecision {
-  const breaker = checkCircuitBreaker(counters, card.limits);
-
-  if (counters.totalTokens >= card.limits.max_tokens) {
-    return { action: "wait_human", level: "L3", reason: "max_tokens_exceeded", breaker };
-  }
-  if (
-    card.limits.max_cost_usd !== undefined &&
-    counters.totalCostUsd !== undefined &&
-    counters.totalCostUsd >= card.limits.max_cost_usd
-  ) {
-    return { action: "wait_human", level: "L3", reason: "max_cost_usd_exceeded", breaker };
-  }
-  if (isRawTokenLimitExceeded(counters, card.limits)) {
-    return { action: "wait_human", level: "L3", reason: "max_raw_tokens_exceeded", breaker };
-  }
-  if (isLifetimeImplementLimitExceeded(counters, card.limits)) {
-    return {
-      action: "wait_human",
-      level: "L3",
-      reason: "max_total_implement_rounds_exceeded",
-      breaker,
-    };
-  }
-
-  const loopPolicy = getWorkflowLoopPolicy(card);
-  const stuckThreshold = loopPolicy?.stuckThreshold ?? 2;
-  if ((options?.consecutiveSameFailureCount ?? 0) >= stuckThreshold) {
-    return escalateVerifierThreshold(
-      "stuck_same_accept_feedback",
-      loopPolicy,
-      counters,
-      card,
-      breaker,
-      options,
-    );
-  }
-
-  const acceptRounds = counters.acceptRounds ?? 0;
-  const maxAcceptReworkRounds = loopPolicy
-    ? Math.max(0, loopPolicy.maxRounds - 1)
-    : card.limits.review_rounds;
-
-  if (acceptRounds < maxAcceptReworkRounds) {
-    return {
-      action: "rework_implement",
-      level: "L1",
-      targetStage: "implement",
-      nextAcceptRound: acceptRounds + 1,
-      reason: "verifier_accept_failed",
-    };
-  }
-
-  return escalateVerifierThreshold(
-    "accept_rounds_exceeded",
-    loopPolicy,
-    counters,
-    card,
-    breaker,
-    options,
-  );
 }

@@ -1934,7 +1934,7 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
     expect(fs.existsSync(nonExistentHostDir)).toBe(false);
   });
 
-  it("uses 5_000_000 as default max_card_tokens and prioritizes forward progression when gatePassed hits max_tokens_exceeded", async () => {
+  it("omits max_tokens by default and prioritizes forward progression when gatePassed hits max_tokens_exceeded", async () => {
     const kilnHome = makeTempDir("kiln-tokencap-gatepass-");
     const { repoPath, baseCommit } = initGitRepo("tokencap-gatepass");
     const acceptCmd =
@@ -2023,7 +2023,7 @@ describe("Orchestrator enhancements: step_index, tester/deliverer agent modes, a
         },
       }),
     );
-    expect(resolveCardLimits(server.store).max_tokens).toBe(5_000_000);
+    expect(resolveCardLimits(server.store).max_tokens).toBeUndefined();
     await server.start();
 
     fakeBackend.enqueueScript(

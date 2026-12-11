@@ -215,8 +215,15 @@ export function buildParallelStageEscalationDecision(params: {
   reason: string;
   stage: "accept" | "review";
   title: string;
+  totalTokens?: number;
+  maxTokens?: number;
 }): PendingDecision {
   const isAccept = params.stage === "accept";
+  const isTokenCap = params.reason === "max_tokens_exceeded";
+  const usageNote =
+    isTokenCap && params.totalTokens !== undefined && params.maxTokens !== undefined
+      ? `（当前累计有效 Token ${params.totalTokens.toLocaleString()} ≥ 上限 ${params.maxTokens.toLocaleString()}）`
+      : "";
   return PendingDecisionSchema.parse({
     id: `dec-${randomUUID().slice(0, 8)}`,
     task_id: params.taskId,
@@ -224,7 +231,14 @@ export function buildParallelStageEscalationDecision(params: {
     contract_version: params.contractVersion,
     reason: params.reason,
     category: isAccept ? "accept_escalation" : "review_escalation",
-    question: `任务 "${params.title}" ${isAccept ? "真实验收未通过" : "独立审查未通过"}且达到升级条件 (${params.reason})，请拍板决定。`,
+    question: isTokenCap
+      ? [
+          `任务 "${params.title}" ${isAccept ? "真实验收未通过" : "独立审查未通过"}，且已触及自定义单卡 Token 软上限${usageNote}，系统暂停并请你确认是否继续。`,
+          ``,
+          `- **发生了什么**：当前卡启用了「单卡 Token 软上限」限制；为避免继续自动返工或调用技术顾问超出你设定的预算，系统先暂停征求确认。`,
+          `- **继续后会怎样**：点选继续后系统会自动为你补充足够的本卡 Token 额度并恢复流转；如需长期不卡预算，可在「工作流」顶部关闭单卡 Token 软上限开关。`,
+        ].join("\n")
+      : `任务 "${params.title}" ${isAccept ? "真实验收未通过" : "独立审查未通过"}且达到升级条件 (${params.reason})，请拍板决定。`,
     options: [
       {
         id: "opt-rework",
@@ -295,8 +309,15 @@ export function buildStandaloneReviewEscalationDecision(params: {
   workspaceMode: string;
   reason: string;
   proceedStage: StageId | null;
+  totalTokens?: number;
+  maxTokens?: number;
 }): PendingDecision {
   const { proceedStage } = params;
+  const isTokenCap = params.reason === "max_tokens_exceeded";
+  const usageNote =
+    isTokenCap && params.totalTokens !== undefined && params.maxTokens !== undefined
+      ? `（当前累计有效 Token ${params.totalTokens.toLocaleString()} ≥ 上限 ${params.maxTokens.toLocaleString()}）`
+      : "";
   const proceedLabel =
     proceedStage === "deliver"
       ? params.workspaceMode === "host_scoped"
@@ -312,7 +333,14 @@ export function buildStandaloneReviewEscalationDecision(params: {
     contract_version: params.contractVersion,
     reason: params.reason,
     category: "review_escalation",
-    question: `任务 "${params.title}" 独立审查未通过且达到升级条件 (${params.reason})，请拍板决定。`,
+    question: isTokenCap
+      ? [
+          `任务 "${params.title}" 本轮独立审查未通过，且已触及自定义单卡 Token 软上限${usageNote}，系统暂停并请你确认是否继续。`,
+          ``,
+          `- **发生了什么**：这不是审查轮次耗尽，而是当前卡启用了「单卡 Token 软上限」限制；触达上限后系统暂停了自动退回实施与技术顾问调用，交由你确认是否放宽额度。`,
+          `- **继续后会怎样**：点选「退回实施继续修复」后系统会自动补充足够额度并恢复流转；如需默认不限，可在「工作流」顶部关闭单卡 Token 软上限开关。`,
+        ].join("\n")
+      : `任务 "${params.title}" 独立审查未通过且达到升级条件 (${params.reason})，请拍板决定。`,
     options: [
       {
         id: "opt-rework",

@@ -15,6 +15,7 @@ import {
   cloneBlueprint,
   defaultRoleForStage,
   normalizeBlueprintSafetyOnly,
+  sanitizeBlueprintForSave,
   type SelectedTarget,
   type SlotSpec,
 } from "../workflowMeta";
@@ -453,5 +454,20 @@ export function deriveWorkflowCanvasLayout(blueprint: WorkflowBlueprint) {
       (x) => x.step.kind === "agent" && !x.step.id && x.step.stage === "plan",
     ),
     hasReviewLoop: Boolean(loopNode),
+  };
+}
+
+export function normalizeWorkflowsForSave(cfg: WorkflowsConfig): WorkflowsConfig {
+  return {
+    ...cfg,
+    templates: cfg.templates.map((tpl) => {
+      const cleaned = sanitizeBlueprintForSave(tpl.blueprint);
+      const preservedPreset = preservedPresetForTemplate(tpl);
+      return {
+        ...tpl,
+        blueprint:
+          cleaned.preset === preservedPreset ? cleaned : { ...cleaned, preset: preservedPreset },
+      };
+    }),
   };
 }

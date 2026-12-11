@@ -286,14 +286,14 @@ export const CardContractSchema = z.object({
 export type CardContract = z.infer<typeof CardContractSchema>;
 
 export const DEFAULT_MAX_TURNS_PER_RUN = 150;
-export const DEFAULT_MAX_RAW_TOKENS = 25_000_000;
+export const DEFAULT_MAX_RAW_TOKENS = 50_000_000;
 export const DEFAULT_MAX_TOTAL_IMPLEMENT_ROUNDS = 12;
 
 export const CardLimitsSchema = z.object({
   retries_per_stage: z.number().int().min(0),
   review_rounds: z.number().int().min(0),
   advisor_calls: z.number().int().min(0),
-  max_tokens: z.number().int().min(1),
+  max_tokens: z.number().int().min(1).optional(),
   max_cost_usd: z.number().finite().positive().optional(),
   max_turns_per_run: z.number().int().min(1).optional(),
   max_raw_tokens: z.number().int().min(1).optional(),

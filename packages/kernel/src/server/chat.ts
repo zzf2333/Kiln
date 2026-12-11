@@ -1539,7 +1539,7 @@ export class KilnChatEngine {
       return {
         applied: true,
         message: updated.maxTokensUpdated
-          ? `decision_patch · 已同步右侧待决方案并提升 max_tokens 至 ${updated.card.limits.max_tokens.toLocaleString()}`
+          ? `decision_patch · 已同步待决方案并提升 max_tokens 至 ${updated.card.limits.max_tokens?.toLocaleString() ?? 0}`
           : "decision_patch · 已同步更新右侧「需要你决定」方案与执行指令",
       };
     } catch (err) {

@@ -2,14 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
-  DEFAULT_MAX_CARD_TOKENS,
   PRIORITY_RANK,
   PendingDecisionSchema,
   RoleIdSchema,
   TaskCardSchema,
   calculateCacheNetSavedUsd,
   calculateOrthogonalTurnCostUsd,
-  type CardLimits,
   type DecisionOption,
   type DecisionRecord,
   type PendingDecision,
@@ -20,6 +18,8 @@ import {
 } from "@kiln/protocol";
 import { readHostBackupManifest } from "../gate/host-scoped.js";
 import type { TaskStateMachine } from "../state/index.js";
+import { resolveCardLimits } from "./token-cap-policy.js";
+export { resolveCardLimits };
 import {
   KilnStore,
   assertSafeSegment,
@@ -115,23 +115,6 @@ export function countRunningLeafTasks(store: KilnStore): number {
     }
   }
   return rows.filter((row) => row.status === "running" && !parentIds.has(row.id)).length;
-}
-
-/** Resolves card limits from override, config, or defaults. */
-export function resolveCardLimits(store: KilnStore, override?: CardLimits): CardLimits {
-  if (override !== undefined) {
-    return override;
-  }
-  const configured = store.readConfig("limits");
-  return {
-    retries_per_stage: configured?.retries_per_stage ?? 2,
-    review_rounds: configured?.review_rounds ?? 2,
-    advisor_calls: configured?.advisor_calls ?? 3,
-    max_tokens: configured?.max_card_tokens ?? DEFAULT_MAX_CARD_TOKENS,
-    ...(configured?.max_card_cost_usd !== undefined
-      ? { max_cost_usd: configured.max_card_cost_usd }
-      : {}),
-  };
 }
 
 /**

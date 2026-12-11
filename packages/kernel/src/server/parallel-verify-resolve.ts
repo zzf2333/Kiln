@@ -452,6 +452,8 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
           reason: acceptDecision.reason,
           stage: "accept",
           title: latestCard.title,
+          totalTokens: accCounts.counters.totalTokens,
+          maxTokens: latestCard.limits.max_tokens,
         }),
         guard,
       );
@@ -541,6 +543,8 @@ export async function resolveParallelAcceptAndReviewOutcome(params: {
         reason: reviewDecision.reason,
         stage: "review",
         title: latestCard.title,
+        totalTokens: revCounts.counters.totalTokens,
+        maxTokens: latestCard.limits.max_tokens,
       }),
       guard,
     );

@@ -44,6 +44,10 @@ export function resolveEffectiveMaxTotalImplementRounds(limits: CardLimits): num
   return limits.max_total_implement_rounds ?? DEFAULT_MAX_TOTAL_IMPLEMENT_ROUNDS;
 }
 
+export function isCardTokenLimitExceeded(counters: StageCounters, limits: CardLimits): boolean {
+  return limits.max_tokens !== undefined && counters.totalTokens >= limits.max_tokens;
+}
+
 export function isRawTokenLimitExceeded(counters: StageCounters, limits: CardLimits): boolean {
   return (
     counters.totalRawTokens !== undefined &&
@@ -116,7 +120,7 @@ export function checkCircuitBreaker(
       `advisorCalls (${counters.advisorCalls}) >= advisor_calls (${limits.advisor_calls})`,
     );
   }
-  if (counters.totalTokens >= limits.max_tokens) {
+  if (isCardTokenLimitExceeded(counters, limits)) {
     reasons.push("max_tokens_exceeded");
     details.push(`totalTokens (${counters.totalTokens}) >= max_tokens (${limits.max_tokens})`);
   }

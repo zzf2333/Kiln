@@ -24,6 +24,25 @@ import {
 } from "../store/index.js";
 import { isParallelSiblingInSlice } from "./advisor-sovereignty.js";
 import { computeTaskSpentUsd } from "./budget.js";
+import {
+  AUTO_BUMP_STEP_TOKENS,
+  MAX_AUTO_BUMPED_TOKENS,
+  MAX_EFFECTIVE_TOKEN_BUMP_STEP,
+  computeEffectiveTokenBump,
+  computeNextBumpedCardMaxTokens,
+  resolveChildCardMaxTokens,
+  resolveLastRunEffectiveTokens,
+} from "./token-cap-policy.js";
+
+export {
+  AUTO_BUMP_STEP_TOKENS,
+  MAX_AUTO_BUMPED_TOKENS,
+  MAX_EFFECTIVE_TOKEN_BUMP_STEP,
+  computeEffectiveTokenBump,
+  computeNextBumpedCardMaxTokens,
+  resolveChildCardMaxTokens,
+  resolveLastRunEffectiveTokens,
+};
 
 export type ConvergenceLimitReason =
   | "run_turns_exceeded"
@@ -100,8 +119,6 @@ export function countLifetimeImplementRuns(
   return count;
 }
 
-export const AUTO_BUMP_STEP_TOKENS = 250_000;
-export const MAX_AUTO_BUMPED_TOKENS = 10_000_000;
 export const MAX_AUTO_BUMPED_RAW_TOKENS = 100_000_000;
 export const MAX_LIFETIME_IMPLEMENT_ROUNDS_CAP = 30;
 
@@ -283,18 +300,17 @@ export function applyConvergenceLimitOverrideOnResume(params: {
       pending.question.includes("max_tokens_exceeded"));
   if (isTokenLimitExceeded) {
     const card = store.readTaskCard(taskId);
+    if (card.limits.max_tokens === undefined) return;
     const totals = store.getTaskTotalTokens(taskId);
     const effectiveTokens =
       Math.max(0, totals.input_tokens - totals.cached_input_tokens) + totals.output_tokens;
     if (card.limits.max_tokens <= effectiveTokens) {
-      const cap = Math.max(card.limits.max_tokens, MAX_AUTO_BUMPED_TOKENS);
-      const nextMaxTokens = Math.min(
-        cap,
-        Math.max(
-          card.limits.max_tokens + AUTO_BUMP_STEP_TOKENS,
-          effectiveTokens + AUTO_BUMP_STEP_TOKENS,
-        ),
-      );
+      const lastRunEffective = resolveLastRunEffectiveTokens(store, taskId, pending.run_id);
+      const nextMaxTokens = computeNextBumpedCardMaxTokens({
+        currentLimit: card.limits.max_tokens,
+        effectiveTokens,
+        ...(lastRunEffective !== undefined ? { lastRunEffectiveTokens: lastRunEffective } : {}),
+      });
       writeYamlAtomic(
         store.paths.cardYaml(taskId),
         TaskCardSchema.parse({

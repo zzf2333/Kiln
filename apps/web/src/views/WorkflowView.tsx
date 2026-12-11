@@ -25,10 +25,12 @@ import { WorkflowBlueprintCanvas } from "../components/workflow/WorkflowBlueprin
 import { WorkflowInspectorDrawer } from "../components/workflow/WorkflowInspectorDrawer";
 import { WorkflowPoolStrip } from "../components/workflow/WorkflowPoolStrip";
 import { WorkflowNewTemplateModal } from "../components/workflow/WorkflowSideInspectors";
+import { WorkflowTokenLimitControl } from "../components/workflow/WorkflowTokenLimitControl";
 import {
   deriveWorkflowCanvasLayout,
   findCustomNodeById,
   insertCustomNodeWithLocation,
+  normalizeWorkflowsForSave,
   preservedPresetForTemplate,
   resolveReviewCollisionInfo,
   toggleOptionalStageInConfig,
@@ -297,19 +299,6 @@ export function WorkflowView() {
     }
   };
 
-  const normalizeWorkflowsForSave = (cfg: WorkflowsConfig): WorkflowsConfig => ({
-    ...cfg,
-    templates: cfg.templates.map((tpl) => {
-      const cleaned = sanitizeBlueprintForSave(tpl.blueprint);
-      const preservedPreset = preservedPresetForTemplate(tpl);
-      return {
-        ...tpl,
-        blueprint:
-          cleaned.preset === preservedPreset ? cleaned : { ...cleaned, preset: preservedPreset },
-      };
-    }),
-  });
-
   const handleSave = async (): Promise<void> => {
     if (saveBusy || batchSaveBusy) return;
     setSaveBusy(true);
@@ -520,6 +509,8 @@ export function WorkflowView() {
             store.showToast("已按三档配流填满流程节点");
           }}
         />
+
+        <WorkflowTokenLimitControl />
       </div>
 
       <div className="wf-split wf-v7-split">
