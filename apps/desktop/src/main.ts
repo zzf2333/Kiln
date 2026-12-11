@@ -21,12 +21,16 @@ import {
   type TrayDisplayState,
   type WorkbenchRoute,
 } from "./model.js";
+import { DesktopDecisionNotifier, fetchPendingDecisionsSnapshot } from "./decision-notifier.js";
 import { DesktopTrayController, setupMacApplicationMenu, type TrayCoordinator } from "./tray.js";
 import {
   applyMacDockIcon,
   destroyMainWindow,
+  flashMainWindowIfUnfocused,
   hasMainWindow,
+  isMainWindowFocused,
   openOrFocusMainWindow,
+  openOrFocusMainWindowTask,
   reloadMainWindow,
   resolveAppIconPath,
 } from "./window-manager.js";
@@ -79,6 +83,11 @@ if (!gotSingleInstanceLock) {
 
 class KilnDesktopApp implements TrayCoordinator {
   private readonly client = new KilndClient(kilndUrl);
+  private readonly decisionNotifier = new DesktopDecisionNotifier({
+    isWindowFocused: () => isMainWindowFocused(),
+    onOpenTask: (taskId) => openOrFocusMainWindowTask(workbenchUrl, taskId),
+    onAttention: () => flashMainWindowIfUnfocused(),
+  });
   private trayController: DesktopTrayController | null = null;
   private startAction: StartActionState = { kind: "idle" };
   private lastEventId: string | null = null;
@@ -280,6 +289,7 @@ class KilnDesktopApp implements TrayCoordinator {
 
       if (isTrayStateOnline(displayState)) {
         this.ensureSseConnected();
+        await this.syncDecisionNotifications(displayState);
       } else {
         this.closeSse();
         this.scheduleOfflinePoll();
@@ -290,6 +300,22 @@ class KilnDesktopApp implements TrayCoordinator {
         this.refreshQueued = false;
         void this.refreshNow();
       }
+    }
+  }
+
+  private async syncDecisionNotifications(state: TrayDisplayState): Promise<void> {
+    if (this.shutdownRequested) return;
+    if (state.kind !== "waiting_decision") {
+      this.decisionNotifier.reconcile([]);
+      return;
+    }
+    try {
+      const items = await fetchPendingDecisionsSnapshot(kilndUrl);
+      if (!this.shutdownRequested) {
+        this.decisionNotifier.reconcile(items);
+      }
+    } catch {
+      // Non-fatal: tray state remains accurate and next SSE/refresh will retry
     }
   }
 

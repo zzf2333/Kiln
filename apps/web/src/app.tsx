@@ -5,6 +5,7 @@ import { Sidebar } from "./components/Sidebar";
 import { SpaceModal } from "./components/SpaceModal";
 import { Statusbar } from "./components/Statusbar";
 import { Tabbar } from "./components/Tabbar";
+import { useDecisionNotifications } from "./lib/decisionNotifications";
 import { KilnWebStore, StoreContext, useKilnStore } from "./state/store";
 import { BoardView } from "./views/BoardView";
 import { DetailView } from "./views/DetailView";
@@ -19,6 +20,13 @@ import { WorkflowView } from "./views/WorkflowView";
 
 function AppShell() {
   const { store, state } = useKilnStore();
+
+  useDecisionNotifications({
+    pendingDecisions: state.pendingDecisions,
+    tasks: state.tasks,
+    bootstrapped: state.lastConnectedAt !== null,
+    onOpenTask: (taskId) => store.openTask(taskId),
+  });
 
   useEffect(() => {
     document.body.classList.toggle("nav-open", state.navOpen);

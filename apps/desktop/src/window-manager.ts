@@ -8,6 +8,7 @@ import {
   type NormalizedKilndUrl,
   type WorkbenchRoute,
 } from "./model.js";
+import { buildTaskDetailUrl } from "./decision-notifier.js";
 
 let mainWindow: BrowserWindow | null = null;
 let dockIconApplied = false;
@@ -39,16 +40,49 @@ export function hasMainWindow(): boolean {
   return mainWindow !== null && !mainWindow.isDestroyed();
 }
 
+export function isMainWindowFocused(): boolean {
+  return (
+    mainWindow !== null &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    mainWindow.isFocused()
+  );
+}
+
+export function flashMainWindowIfUnfocused(): void {
+  if (isMainWindowFocused()) return;
+  if (process.platform === "darwin") {
+    app.dock?.bounce("informational");
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.flashFrame(true);
+  }
+}
+
+export function openOrFocusMainWindowTask(kilndUrl: NormalizedKilndUrl, taskId: string): void {
+  const validated = validateKilndUrl(kilndUrl.baseUrl);
+  const targetUrl = buildTaskDetailUrl(validated, taskId);
+  openOrFocusMainWindowUrl(validated, targetUrl);
+}
+
 export function openOrFocusMainWindow(
   kilndUrl: NormalizedKilndUrl,
   route?: WorkbenchRoute | null,
 ): void {
   const validated = validateKilndUrl(kilndUrl.baseUrl);
   const targetUrl = buildWorkbenchUrl(validated, route);
+  openOrFocusMainWindowUrl(validated, route ? targetUrl : null, targetUrl);
+}
 
+function openOrFocusMainWindowUrl(
+  validated: NormalizedKilndUrl,
+  navigateUrl: string | null,
+  initialUrl = navigateUrl ?? validated.baseUrl,
+): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    if (route) {
-      void mainWindow.loadURL(targetUrl).catch((err) => {
+    if (navigateUrl) {
+      void mainWindow.loadURL(navigateUrl).catch((err) => {
         process.stderr.write(
           `kiln-desktop: failed to navigate main window: ${err instanceof Error ? err.message : String(err)}\n`,
         );
@@ -93,13 +127,15 @@ export function openOrFocusMainWindow(
 
   mainWindow = win;
 
+  const ua = win.webContents.getUserAgent();
+  const desktopUaTag = process.platform === "darwin" ? "KilnDesktop/mac" : "KilnDesktop";
+  if (!ua.includes("KilnDesktop")) {
+    win.webContents.setUserAgent(`${ua} ${desktopUaTag}`);
+  }
+
   if (process.platform === "darwin") {
     applyMacDockIcon();
     void app.dock?.show();
-    const ua = win.webContents.getUserAgent();
-    if (!ua.includes("KilnDesktop/mac")) {
-      win.webContents.setUserAgent(`${ua} KilnDesktop/mac`);
-    }
     const syncFullscreen = (isFs: boolean): void => {
       if (!win.isDestroyed()) {
         void win.webContents
@@ -143,7 +179,7 @@ export function openOrFocusMainWindow(
     }
   });
 
-  void win.loadURL(targetUrl).catch((err) => {
+  void win.loadURL(initialUrl).catch((err) => {
     process.stderr.write(
       `kiln-desktop: failed to load workbench URL: ${err instanceof Error ? err.message : String(err)}\n`,
     );
